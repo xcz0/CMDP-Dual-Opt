@@ -1,28 +1,48 @@
 # CMDP-Dual-Opt
 
-约束马尔可夫决策过程的对偶优化与收敛性分析——以临床重症序贯决策为例
+在 ICU-Sepsis 表格模型中，限制逐状态可选动作、严重器官衰竭滞留时长和高剂量药物暴露，比较精确 LP、PD-PG、NPG-PD、ALM-NPG 与占有测度 ADMM。两项预算取安全医生策略期望代价的 90% 时，精确 LP 得到的模型存活率为 **86.9010%**。数学定义见[项目方案](docs/plan.md)，实测结果与适用范围见[中文实验报告](docs/report.md)。
 
-数学模型、算法和实验设计见 [项目计划](docs/plan.md)。
+## 复现
 
-## 目录结构
+需要 Python 3.12 或更高版本。在仓库根目录安装项目，将官方发布包 `icu-sepsis-csv-tables.tar.gz` 的数据表解压到 `data/`，保留 `extras/` 子目录。数据已在本地就绪时可直接运行实验。[ICU-Sepsis 数据表与下载入口](https://github.com/icu-sepsis/icu-sepsis#model-parameters)
 
-```text
-data/                             # 数据表及 extras/
-src/icu_sepsis_cmdp/
-├── env_loader.py                 # 数据加载、动作网格核验、安全动作集及模型矩阵
-├── mdp_ops.py                    # Bellman 方程、精确策略评估及占有测度
-├── plotting.py                   # 收敛、约束违背、乘子轨迹和 Pareto 前沿绘图
-└── solvers/
-    ├── lp_exact.py               # SciPy HiGHS 基准及对偶验证
-    ├── pd_pg.py                  # 原始–对偶策略梯度
-    ├── npg_pd.py                 # 自然策略梯度原始–对偶法
-    ├── alm_npg.py                # 增广拉格朗日自然策略梯度
-    ├── admm_lp.py                # 占有测度空间 ADMM
-    └── exp_cone_solver.py        # 预留的指数锥求解模块
-experiments/
-├── data_audit.py                 # 数据核验与预算可行域分析
-├── benchmark.py                  # 求解器基准与收敛日志
-└── pareto_scan.py                # 双预算 Pareto 网格扫描
+```bash
+uv sync
+source .venv/bin/activate
+export OPENBLAS_NUM_THREADS=1
+python -m unittest discover -s tests -v
+python -m experiments.data_audit
+python -m experiments.benchmark
+python -m experiments.pareto_scan --jobs 4
 ```
 
-目前各模块和实验脚本只定义职责。后续实现将按该结构组织。
+命令默认将结果写入 Git 忽略的 `results/`。下表链接指向本地运行生成的文件，报告中的图表快照保存在 `docs/figures/`。用 `--out-dir` 指定新的运行目录即可保留已有结果。`--jobs 1` 可串行执行完整扫描。三个入口的 `--help` 列出数据目录和模型参数，基准入口还允许指定预算比例、迭代上限和记录间隔。仅重绘已保存的图表可运行以下命令。
+
+```bash
+python -m experiments.benchmark --plot-only
+python -m experiments.pareto_scan --plot-only
+```
+
+| 实验 | 主要输出 |
+|---|---|
+| 数据审计 | [模型审计](results/audit.json)、[策略基线](results/baselines.csv)、[预算探查](results/budget_probe.csv) |
+| 求解器对照 | [参数与 LP 验证](results/benchmark.json)、[逐步记录](results/trace.csv)、[策略结构与终点指标](results/structure.csv)、[策略概率](results/policies.npz) |
+| Pareto 扫描 | [49 个预算点](results/pareto.csv)、[扫描参数](results/pareto_config.json)、[曲面和等高线](results/pareto.png) |
+
+## 在 Python 中使用
+
+```python
+from icu_sepsis_cmdp.env_loader import load_model
+from icu_sepsis_cmdp.mdp_ops import evaluate
+from icu_sepsis_cmdp.solvers import lp_exact
+
+model = load_model("data")
+budgets = 0.9 * evaluate(model, model.expert).J[1:]
+result = lp_exact.solve(model, budgets, verify_dual=True)
+if result.status == "optimal":
+    print(evaluate(model, result.policy).J, result.multipliers)
+```
+
+策略、动作价值与占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。策略文件包含这两列索引和每种方法的最终策略。`evaluate(...).J` 依次给出收益、SOFA 高风险步数和加权高剂量步数。默认 `gamma=1`，此时收益等于到达存活终态的概率；改变折扣后输出为贴现收益。
+
+数据加载和精确策略评估位于 `src/icu_sepsis_cmdp/`，各算法位于其 `solvers/` 子目录。指数锥模块保留作后续扩展。

@@ -1,0 +1,18 @@
+[project]
+name = "cmdp-dual-opt"
+version = "0.1.0"
+description = "Dual optimization for constrained Markov decision processes on ICU-Sepsis"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "scipy",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -331,40 +331,69 @@ class CMDPTests(unittest.TestCase):
                 self.assertGreater(result.diagnostics["rho_updates"], 0)
 
     def test_benchmark_dual_fields_and_snapshot_timing(self):
-        from experiments.benchmark import run_method
+        from experiments.benchmark_runs import run_method
 
         model = one_step_model()
-        d = np.array([.2, .3])
+        d = np.array([0.2, 0.3])
         ref = lp_exact.solve(model, d)
         rows, summaries, saved, times = run_method(
-            model, d, ref, "NPG-PD", npg_pd, dict(max_iter=5, log_every=2, checkpoints=[3]))
-        self.assertEqual(set(saved), {"NPG-PD", "NPG-PD mean", "NPG-PD tail"})
+            model,
+            d,
+            ref,
+            "NPG-PD",
+            npg_pd,
+            dict(max_iter=5, log_every=2, checkpoints=[3]),
+        )
+        self.assertEqual(
+            {series.label for series in saved}, {"NPG-PD", "NPG-PD mean", "NPG-PD tail"}
+        )
         self.assertEqual(len(summaries), 6)
         for row in rows:
-            self.assertAlmostEqual(row["duality_gap"], row["dual_value"]-row["reward"])
+            self.assertAlmostEqual(
+                row["duality_gap"], row["dual_value"] - row["reward"]
+            )
             self.assertGreaterEqual(row["dual_suboptimality"], -1e-12)
-            self.assertEqual(row["feasible"], max(row["violation1"], row["violation2"]) <= 1e-8)
+            self.assertEqual(
+                row["feasible"], max(row["violation1"], row["violation2"]) <= 1e-8
+            )
             self.assertLessEqual(row["core_s"], row["elapsed_s"])
-        self.assertGreater(times["diagnostic_s"], 0.)
-        self.assertGreater(times["core_s"], 0.)
+        self.assertGreater(times["diagnostic_s"], 0.0)
+        self.assertGreater(times["core_s"], 0.0)
 
     def test_archive_reconstructs_feasible_average_at_its_checkpoint(self):
-        from experiments.benchmark import best_feasible_npg
+        from experiments.benchmark_runs import PolicySeries, best_feasible_npg
 
         model = sequential_model()
-        d = np.array([2., 2.])
+        budgets = np.array([2.0, 2.0])
         params = dict(max_iter=5, normalize=True, checkpoints=[3], log_every=5)
-        trial = npg_pd.solve(model, d, **params)
-        source = next(row for row in trial.trace if row["iteration"] == 3)
-        row = dict(algorithm="NPG-PD normalized tail", iteration=3, duality_gap=.2,
-                   reward=source["tail_reward"], cost1=source["tail_cost1"], cost2=source["tail_cost2"],
-                   violation1=source["tail_cost1"]-d[0], violation2=source["tail_cost2"]-d[1])
-        infeasible = dict(row, reward=row["reward"]+.1, violation1=.01)
-        methods = {"NPG-PD normalized": {"params": params}}
-        policy, summary = best_feasible_npg(model, d, [row, infeasible], methods)
-        assert_allclose(policy, trial.checkpoints[3]["tail"])
-        self.assertEqual(summary["updates"], 3)
-        self.assertEqual(best_feasible_npg(model, d, [infeasible], methods), (None, None))
+        trial = npg_pd.solve(model, budgets, **params)
+        method = "custom NPG label"
+        for variant in ("last", "avg", "tail"):
+            expected = trial.checkpoints[3][variant]
+            reward, cost1, cost2 = evaluate(model, expected).returns
+            row = dict(
+                series=PolicySeries(method, variant),
+                iteration=3,
+                duality_gap=0.2,
+                reward=reward,
+                cost1=cost1,
+                cost2=cost2,
+                feasible=True,
+            )
+            infeasible = dict(row, reward=reward + 0.1, feasible=False)
+            other_solver = dict(
+                row, series=PolicySeries("NPG-PD lookalike"), reward=reward + 0.2
+            )
+            policy, summary = best_feasible_npg(
+                model, budgets, [row, infeasible, other_solver], {method: params}
+            )
+            assert_allclose(policy, expected)
+            self.assertEqual(summary["updates"], 3)
+            self.assertEqual(summary["algorithm"], row["series"].label)
+            self.assertEqual(
+                best_feasible_npg(model, budgets, [infeasible], {method: params}),
+                (None, None),
+            )
 
     def test_alm_checkpoints_count_outer_iterations_and_policy_updates(self):
         model = sequential_model()

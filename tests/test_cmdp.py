@@ -222,6 +222,21 @@ class CMDPTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "positive budgets"):
                 solver.solve(model, [0., .6], normalize=True)
 
+    def test_initial_checkpoint_recovers_mean_and_tail_from_initial_occupancy(self):
+        model = sequential_model()
+        initial = evaluate(model, model.expert)
+        result = npg_pd.solve(model, [.3, .6], max_iter=4, log_every=3, checkpoints=[0])
+        self.assertEqual(set(result.checkpoints), {0, 4})
+        self.assertEqual([row["iteration"] for row in result.trace], [0, 3, 4])
+        row = result.trace[0]
+        self.assertEqual((row["updates"], row["evaluations"]), (0, 1))
+        for variant in ("avg", "tail"):
+            policy = result.checkpoints[0][variant]
+            assert_allclose(policy, model.expert)
+            assert_allclose(evaluate(model, policy).mu, initial.mu)
+            metrics = [row[f"{variant}_{key}"] for key in ("reward", "cost1", "cost2")]
+            assert_allclose(metrics, initial.J)
+
     def test_tail_averages_use_each_endpoints_second_half(self):
         model = sequential_model()
         d = [.3, .6]

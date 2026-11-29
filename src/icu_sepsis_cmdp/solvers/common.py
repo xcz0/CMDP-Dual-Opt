@@ -47,6 +47,73 @@ def trace_row(iteration, start, J, multipliers, budgets):
                 lambda1=float(multipliers[0]), lambda2=float(multipliers[1]))
 
 
+def _project_multipliers(multipliers, step, costs, budgets, scale):
+    scaled_violation = (costs - budgets) / scale
+    return np.maximum(0, multipliers + step * scaled_violation)
+
+
+class _PolicyHistory:
+    """Record outer iterates and recover averaged policies at requested checkpoints."""
+
+    def __init__(self, model, budgets, start, max_iter, log_every, checkpoints, *, mu_sum):
+        self.model = model
+        self.budgets = budgets
+        self.start = start
+        self.milestones = set(checkpoints) | {max_iter}
+        if any(not isinstance(k, (int, np.integer)) or not 0 <= k <= max_iter
+               for k in self.milestones):
+            raise ValueError("checkpoint indices must be integers between zero and max_iter")
+        self.logged = set(range(0, max_iter + 1, log_every)) | self.milestones
+        self.half_steps = {k // 2 for k in self.logged} if mu_sum is not None else set()
+        self.prefixes = {}
+        self.mu_sum = mu_sum
+        self.average_mu = None
+        self.tail_mu = None
+        self.trace = []
+        self.checkpoints = {}
+        self.diagnostic_s = 0.0
+        self.init_s = perf_counter() - start
+
+    def record(self, iteration, updates, policy, evaluation, prices):
+        if self.mu_sum is not None and iteration > 0:
+            self.mu_sum += evaluation.mu
+        if iteration in self.half_steps:
+            self.prefixes[iteration] = self.mu_sum.copy()
+        if iteration not in self.logged:
+            return
+
+        tick = perf_counter()
+        row = trace_row(iteration, self.start, evaluation.J, prices, self.budgets)
+        row.update(evaluations=1 + updates, updates=updates)
+        variants = {"last": policy}
+        save_policy = iteration in self.milestones
+        if self.mu_sum is not None:
+            self._record_averages(iteration, evaluation.mu, row, variants, save_policy)
+        if save_policy:
+            self.checkpoints[iteration] = variants
+
+        row["core_s"] = tick - self.start - self.diagnostic_s - self.init_s
+        self.diagnostic_s += perf_counter() - tick
+        row.update(init_s=self.init_s, diagnostic_s=self.diagnostic_s,
+                   elapsed=perf_counter() - self.start)
+        self.trace.append(row)
+
+    def _record_averages(self, iteration, current_mu, row, variants, save_policy):
+        # At step zero both averages represent the initial policy. Later sums start at step one.
+        if iteration == 0:
+            self.average_mu = self.tail_mu = current_mu
+        else:
+            halfway = iteration // 2
+            self.average_mu = self.mu_sum / iteration
+            self.tail_mu = (self.mu_sum - self.prefixes[halfway]) / (iteration - halfway)
+
+        for key, mu in (("avg", self.average_mu), ("tail", self.tail_mu)):
+            row[f"{key}_reward"] = self.model.r @ mu
+            row[f"{key}_cost1"], row[f"{key}_cost2"] = self.model.C @ mu
+            if save_policy:
+                variants[key] = recover_policy(self.model, mu)
+
+
 def policy_iterations(model, budgets, *, max_iter, log_every, eta, dual_step,
                       natural, inner_steps=1, augmented=False, normalize=False, checkpoints=()):
     budgets = budget_vector(budgets)
@@ -61,63 +128,41 @@ def policy_iterations(model, budgets, *, max_iter, log_every, eta, dual_step,
     # actions with zero clinician count when tau_hard is set to zero.
     logits = np.log(np.where(model.expert > 0., model.expert, 1e-12))
     policy = state_softmax(model, logits)
-    ev = evaluate(model, policy)
-    multipliers = np.zeros(2)
-    trace = []
-    ergodic = natural and not augmented
-    mu_sum = np.zeros_like(logits) if ergodic else None
-    milestones = set(checkpoints) | {max_iter}
-    if any(not isinstance(k, (int, np.integer)) or not 0 <= k <= max_iter for k in milestones):
-        raise ValueError("checkpoint indices must be integers between zero and max_iter")
-    logged = set(range(0, max_iter + 1, log_every)) | milestones
-    halves = {k // 2 for k in logged}
-    prefixes = {}
-    saved = {}
-    init_s = perf_counter() - start
-    diagnostic_s = 0.
-    for k in range(max_iter + 1):
-        if ergodic and k in halves:
-            prefixes[k] = mu_sum.copy()
-        if k in logged:
-            tick = perf_counter()
-            row = trace_row(k, start, ev.J, multipliers / scale, budgets)
-            row["evaluations"] = 1 + k * inner_steps
-            row["updates"] = k * inner_steps
-            variants = {"last": policy}
-            if ergodic:
-                avg = mu_sum / k if k else ev.mu
-                tail = (mu_sum - prefixes[k // 2]) / (k - k // 2) if k else ev.mu
-                for key, mu in (("avg", avg), ("tail", tail)):
-                    j = np.r_[model.r @ mu, model.C @ mu]
-                    row.update(zip((f"{key}_reward", f"{key}_cost1", f"{key}_cost2"), j))
-                    if k in milestones:
-                        variants[key] = recover_policy(model, mu)
-            if k in milestones:
-                saved[k] = variants
-            row["core_s"] = tick - start - diagnostic_s - init_s
-            diagnostic_s += perf_counter() - tick
-            row.update(init_s=init_s, diagnostic_s=diagnostic_s, elapsed=perf_counter()-start)
-            trace.append(row)
-        if k == max_iter:
-            break
+    evaluation = evaluate(model, policy)
+    scaled_multipliers = np.zeros(2)
+    mu_sum = np.zeros_like(logits) if natural and not augmented else None
+    history = _PolicyHistory(model, budgets, start, max_iter, log_every, checkpoints, mu_sum=mu_sum)
+    history.record(0, 0, policy, evaluation, scaled_multipliers / scale)
+
+    for iteration in range(1, max_iter + 1):
         for _ in range(inner_steps):
-            price = (np.maximum(0, multipliers + dual_step * ((ev.J[1:] - budgets) / scale))
-                     if augmented else multipliers)
-            price = price / scale
-            advantage = (ev.Q[0] - price @ ev.Q[1:] -
-                         (ev.V[0] - price @ ev.V[1:])[model.states])
-            gradient = advantage if natural else ev.nu[model.states] * policy * advantage
+            effective_multipliers = scaled_multipliers
+            if augmented:
+                effective_multipliers = _project_multipliers(
+                    scaled_multipliers, dual_step, evaluation.J[1:], budgets, scale
+                )
+            prices = effective_multipliers / scale
+            lagrangian_q = evaluation.Q[0] - prices @ evaluation.Q[1:]
+            lagrangian_v = evaluation.V[0] - prices @ evaluation.V[1:]
+            advantage = lagrangian_q - lagrangian_v[model.states]
+            gradient = advantage if natural else evaluation.nu[model.states] * policy * advantage
+
             logits += eta * gradient
             policy = state_softmax(model, logits)
-            ev = evaluate(model, policy)
-        multipliers = np.maximum(0, multipliers + dual_step * ((ev.J[1:] - budgets) / scale))
-        if ergodic:
-            mu_sum += ev.mu
-    result = SolverResult(policy, ev.mu, multipliers / scale, trace, "iteration_limit",
-                          {"policy_evaluations": 1 + max_iter * inner_steps}, checkpoints=saved)
-    if ergodic:
-        result.average_mu = mu_sum / max_iter
-        result.average_policy = saved[max_iter]["avg"]
-        result.tail_mu = tail
-        result.tail_policy = saved[max_iter]["tail"]
-    return result
+            evaluation = evaluate(model, policy)
+
+        scaled_multipliers = _project_multipliers(
+            scaled_multipliers, dual_step, evaluation.J[1:], budgets, scale
+        )
+        history.record(iteration, iteration * inner_steps, policy, evaluation,
+                       scaled_multipliers / scale)
+
+    final_policies = history.checkpoints[max_iter]
+    return SolverResult(
+        policy=policy, mu=evaluation.mu, multipliers=scaled_multipliers / scale,
+        trace=history.trace, status="iteration_limit",
+        diagnostics={"policy_evaluations": 1 + max_iter * inner_steps},
+        checkpoints=history.checkpoints,
+        average_mu=history.average_mu, average_policy=final_policies.get("avg"),
+        tail_mu=history.tail_mu, tail_policy=final_policies.get("tail"),
+    )

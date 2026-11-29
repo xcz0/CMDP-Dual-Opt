@@ -39,8 +39,8 @@ def action_levels(actions):
     return np.divmod(actions, 5)
 
 
-def _read_table(path, shape):
-    table = np.loadtxt(path, delimiter=",", ndmin=len(shape))
+def _read_table(path: Path, shape: tuple[int] | tuple[int, int]):
+    table = np.loadtxt(path, delimiter=",", ndmin=1 if len(shape) == 1 else 2)
     if table.shape != shape or not np.isfinite(table).all():
         raise ValueError(f"{path.name}: expected finite table of shape {shape}, got {table.shape}")
     return table

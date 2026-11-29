@@ -156,8 +156,10 @@ def plot_pareto(rows, baselines, out_dir):
                                                       alpha=.86, linewidths=0))
             contour.contourf(x, y, np.ma.masked_invalid(z), levels=np.linspace(low, high, 17),
                              cmap=cmap, norm=norm, corner_mask=False)
-        surface.scatter(x[feasible], y[feasible], z[feasible], c=z[feasible],
-                        cmap=cmap, norm=norm, s=8, depthshade=False)
+        # Axes3D.scatter accepts array-like and scalar floats for zs.
+        surface.scatter(x[feasible], y[feasible],
+                        z[feasible],  # pyright: ignore[reportArgumentType]
+                        c=z[feasible], cmap=cmap, norm=norm, s=8, depthshade=False)
         points = contour.scatter(x[feasible], y[feasible], c=z[feasible],
                                  cmap=cmap, norm=norm, s=12)
         fig.colorbar(points, ax=contour, shrink=.76, label="Optimal model reward")
@@ -167,10 +169,13 @@ def plot_pareto(rows, baselines, out_dir):
     for i, row in enumerate(baselines):
         x0, y0, z0 = (float(row[key]) for key in ("cost1", "cost2", "reward"))
         marker = ("o", "s", "^", "D")[i % 4]
-        style = dict(marker=marker, s=54, edgecolors="black",
-                     color=colormaps["Set1"](i % 9), linewidths=.7)
-        contour.scatter(x0, y0, label=row["name"], **style)
-        surface.scatter(x0, y0, z0, depthshade=False, **style)
+        color = colormaps["Set1"](i % 9)
+        contour.scatter(x0, y0, label=row["name"], marker=marker, s=54,
+                        edgecolors="black", color=color, linewidths=.7)
+        surface.scatter(x0, y0,
+                        z0,  # pyright: ignore[reportArgumentType]
+                        depthshade=False, marker=marker, s=54,
+                        edgecolors="black", color=color, linewidths=.7)
     contour.margins(x=0.04, y=0.04)
     contour.use_sticky_edges = False
     contour.autoscale_view()

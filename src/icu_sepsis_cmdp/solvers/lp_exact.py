@@ -54,7 +54,7 @@ def solve(model, budgets=None, *, verify_dual=True):
         constraints = -model.B.T
         objective = model.d0
         bounds = [(None, None)] * model.n
-        if budgets is not None:
+        if C is not None:
             constraints = sparse.hstack((constraints, -C.T), format="csr")
             objective = np.r_[objective, budgets]
             bounds += [(0, None)] * 2

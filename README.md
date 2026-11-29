@@ -2,6 +2,17 @@
 
 在 ICU-Sepsis 表格模型中，限制逐状态可选动作、严重器官衰竭滞留时长和高剂量药物暴露，比较精确 LP、PD-PG、NPG-PD、ALM-NPG 与占有测度 ADMM。两项预算取安全医生策略期望代价的 90% 时，精确 LP 得到的模型存活率为 **86.9010%**。数学定义见[项目方案](docs/plan.md)，实测结果与适用范围见[中文实验报告](docs/report.md)。
 
+## 开发校验
+
+在仓库根目录运行以下命令。Pyright 使用 Node.js，类型检查覆盖 `src/`。测试使用合成数据，无需下载 ICU-Sepsis 数据。
+
+```bash
+uv sync
+uv run ruff check src experiments tests
+OPENBLAS_NUM_THREADS=1 uv run python -m pytest
+uv run pyright
+```
+
 ## 复现
 
 需要 Python 3.12 或更高版本。在仓库根目录安装项目，将官方发布包 `icu-sepsis-csv-tables.tar.gz` 的数据表解压到 `data/`，保留 `extras/` 子目录。数据已在本地就绪时可直接运行实验。[ICU-Sepsis 数据表与下载入口](https://github.com/icu-sepsis/icu-sepsis#model-parameters)
@@ -10,7 +21,6 @@
 uv sync
 source .venv/bin/activate
 export OPENBLAS_NUM_THREADS=1
-python -m unittest discover -s tests -v
 python -m experiments.data_audit
 python -m experiments.benchmark
 python -m experiments.sensitivity

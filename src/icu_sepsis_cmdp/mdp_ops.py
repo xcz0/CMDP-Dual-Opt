@@ -1,6 +1,7 @@
 """Exact Bellman evaluation and occupancy measures on the safe action support."""
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from scipy import sparse
@@ -56,7 +57,7 @@ def evaluate(model: Model, policy):
         raise ValueError("policy must sum to one in each state")
     weights = sparse.csr_matrix((policy, (model.states, np.arange(len(policy)))),
                                 shape=(model.n, len(policy)))
-    state_transition = weights @ model.P
+    state_transition = cast(sparse.csr_matrix, weights @ model.P)
     signals = np.column_stack((model.r, model.C.T))
     rhs = weights @ signals
     # The small ICU system incurs substantial fill-in under sparse LU. Retain

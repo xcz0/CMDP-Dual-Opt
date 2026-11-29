@@ -75,10 +75,11 @@ class _PolicyHistory:
         self.init_s = perf_counter() - start
 
     def record(self, iteration, updates, policy, evaluation, prices):
-        if self.mu_sum is not None and iteration > 0:
-            self.mu_sum += evaluation.mu
-        if iteration in self.half_steps:
-            self.prefixes[iteration] = self.mu_sum.copy()
+        if self.mu_sum is not None:
+            if iteration > 0:
+                self.mu_sum += evaluation.mu
+            if iteration in self.half_steps:
+                self.prefixes[iteration] = self.mu_sum.copy()
         if iteration not in self.logged:
             return
 

@@ -27,8 +27,14 @@ def parser(description):
 
 
 def read_model(args):
-    return load_model(args.data_dir, gamma=args.gamma, tau_hard=args.tau_hard,
-                      tau_sofa=args.tau_sofa, w_vp=args.w_vp, w_iv=args.w_iv)
+    return load_model(
+        args.data_dir,
+        gamma=args.gamma,
+        tau_hard=args.tau_hard,
+        tau_sofa=args.tau_sofa,
+        w_vp=args.w_vp,
+        w_iv=args.w_iv,
+    )
 
 
 def config(args):
@@ -63,8 +69,11 @@ def write_json(path, data):
         raise TypeError(type(value).__name__)
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False,
-                               default=convert) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False, default=convert)
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def baseline_rows(model):
@@ -78,4 +87,22 @@ def baseline_rows(model):
         ("Safe uniform", evaluate(model, uniform).returns),
         ("Reward optimum", evaluate(model, unconstrained.policy).returns),
     ]
-    return [dict(name=name, reward=j[0], cost1=j[1], cost2=j[2]) for name, j in baselines]
+    return [
+        dict(name=name, reward=j[0], cost1=j[1], cost2=j[2]) for name, j in baselines
+    ]
+
+
+def budget_point(model, budgets):
+    """LP outcome shared by the audit and the Pareto grid."""
+    result = lp_exact.solve(model, budgets, verify_dual=False)
+    row = dict(d1=budgets[0], d2=budgets[1], status=result.status)
+    if result.status == "optimal":
+        assert result.budget_multipliers is not None
+        row.update(
+            reward=model.r @ result.edge_occupancy,
+            lambda1=result.budget_multipliers[0],
+            lambda2=result.budget_multipliers[1],
+        )
+    elif result.status != "infeasible":
+        raise RuntimeError(result.diagnostics)
+    return row

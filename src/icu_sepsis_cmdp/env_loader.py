@@ -85,6 +85,53 @@ def _absorption_layers(P, states, terminal_prob, n):
     return layers, 0
 
 
+def _validate_tables(table, d0, reward, clinician):
+    """Check probability and outcome conventions and return the worst row-sum error."""
+    n = len(clinician)
+    transition_error = float(np.max(np.abs(table.sum(axis=2) - 1)))
+    if table.min() < 0 or transition_error > 1e-9:
+        raise ValueError("invalid transition probabilities")
+    if (d0.min() < 0 or not np.isclose(d0.sum(), 1, rtol=0, atol=1e-9)
+            or np.any(d0[n:] != 0)):
+        raise ValueError("initial distribution must be normalized on transient states")
+    if clinician.min() < 0 or not np.allclose(clinician.sum(1), 1, rtol=0, atol=1e-9):
+        raise ValueError("invalid clinician action probabilities")
+    expected_reward = np.zeros_like(reward)
+    expected_reward[n + 1] = 1.0
+    if not np.array_equal(reward, expected_reward):
+        raise ValueError("expected unit arrival reward only at the survival state")
+    if np.any(table[:n, :, -1] != 0) or not np.allclose(table[n:, :, -1], 1):
+        raise ValueError("terminal sentinel must be reached only after an outcome")
+    return transition_error
+
+
+def _safe_clinician_policy(admissible, clinician, tau_hard):
+    """Select safe actions and condition the clinician policy on their support."""
+    safe = admissible & (clinician >= tau_hard)
+    best = np.argmax(np.where(admissible, clinician, -np.inf), axis=1)
+    fallback_states = int(np.count_nonzero(~safe.any(axis=1)))
+    safe[np.arange(len(clinician)), best] = True
+
+    weights = np.where(safe, clinician, 0.0)
+    safe_mass = weights.sum(axis=1)
+    # Keep the original mass for the audit. At zero mass the safe argmax gets probability one.
+    no_mass = safe_mass == 0
+    weights[no_mass, best[no_mass]] = 1.0
+    weights /= np.where(no_mass, 1.0, safe_mass)[:, None]
+    return safe, weights[safe], safe_mass, fallback_states
+
+
+def _raw_clinician_metrics(table, clinician, gamma, d0, high_sofa, dose, safe_mass):
+    """Evaluate the clinician on all published actions, including mean-imputed rows."""
+    n = len(d0)
+    transition = np.einsum("sa,sat->st", clinician, table[:n])
+    flow = sparse.eye(n, format="csc") - gamma * sparse.csc_matrix(transition[:, :n].T)
+    visits = splu(flow).solve(d0)
+    metrics = np.array([visits @ transition[:, n + 1], visits @ high_sofa, visits @ (clinician @ dose)])
+    unsafe_fraction = float(visits @ (1 - safe_mass) / visits.sum())
+    return metrics, unsafe_fraction
+
+
 def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
                w_vp=1.0, w_iv=0.5):
     """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
@@ -101,30 +148,15 @@ def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
         raise ValueError("expected transient states, three terminal rows and a 5x5 action grid")
     d0 = _read_table(root / "initialStateDistribution.csv", (total,))
     reward = _read_table(root / "rewardFunction.csv", (total,))
-    expert_full = _read_table(root / "expertPolicy.csv", (total, n_actions))[:n]
+    clinician = _read_table(root / "expertPolicy.csv", (total, n_actions))[:n]
     sofa = _read_table(root / "extras/sofaScores.csv", (total,))[:n]
-    adm = _admissible(root / "extras/admissibleActions.txt", total, n_actions)[:n]
+    admissible = _admissible(root / "extras/admissibleActions.txt", total, n_actions)[:n]
     rows = _read_table(root / "transitionFunction.csv", (total * n_actions, total))
-    transition_error = float(np.max(np.abs(rows.sum(axis=1) - 1)))
-    if rows.min() < 0 or transition_error > 1e-9:
-        raise ValueError("invalid transition probabilities")
-    if (d0.min() < 0 or not np.isclose(d0.sum(), 1, rtol=0, atol=1e-9)
-            or np.any(d0[n:] != 0)):
-        raise ValueError("initial distribution must be normalized on transient states")
-    if expert_full.min() < 0 or not np.allclose(expert_full.sum(1), 1, rtol=0, atol=1e-9):
-        raise ValueError("invalid clinician action probabilities")
-    expected_reward = np.zeros(total)
-    expected_reward[n + 1] = 1.0
-    if not np.array_equal(reward, expected_reward):
-        raise ValueError("expected unit arrival reward only at the survival state")
     table = rows.reshape(total, n_actions, total)
-    if np.any(table[:n, :, -1] != 0) or not np.allclose(table[n:, :, -1], 1):
-        raise ValueError("terminal sentinel must be reached only after an outcome")
+    transition_error = _validate_tables(table, d0, reward, clinician)
     d0 = d0[:n]
-    safe = adm & (expert_full >= tau_hard)
-    best = np.argmax(np.where(adm, expert_full, -np.inf), axis=1)
-    fallback_states = int(np.count_nonzero(~safe.any(axis=1)))
-    safe[np.arange(n), best] = True
+
+    safe, expert, safe_mass, fallback_states = _safe_clinician_policy(admissible, clinician, tau_hard)
     states, actions = np.nonzero(safe)
     matrix_start = perf_counter()
     selected = table[states, actions]
@@ -141,34 +173,23 @@ def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
                                   shape=(n, len(states)))
     B = (incidence - gamma * P.T).tocsc()
     matrix_s = perf_counter() - matrix_start
-    safe_mass = np.sum(expert_full * safe, axis=1)
-    # A state with no clinician mass on admissible actions uses its safe argmax.
-    expert = np.divide(expert_full[states, actions], safe_mass[states],
-                       out=np.zeros(len(states)), where=safe_mass[states] > 0)
-    no_mass = safe_mass[states] == 0
-    expert[no_mass] = (actions[no_mass] == best[states[no_mass]])
 
     layers, closed_states = _absorption_layers(P, states, selected[:, n:n+2].sum(1), n)
     if gamma == 1 and closed_states:
         raise ValueError(f"undiscounted model admits nonabsorbing policies on {closed_states} states")
 
-    # Evaluate the original clinician on all published actions, including those
-    # with the benchmark's mean-imputed transition rows.
-    clinician_transition = np.einsum("sa,sat->st", expert_full, table[:n])
-    clinician_lu = splu(sparse.eye(n, format="csc") -
-                        gamma * sparse.csc_matrix(clinician_transition[:, :n].T))
-    visits = clinician_lu.solve(d0)
-    raw_metrics = np.array([visits @ clinician_transition[:, n + 1],
-                            visits @ high_sofa, visits @ (expert_full @ dose)])
+    raw_metrics, unsafe_fraction = _raw_clinician_metrics(
+        table, clinician, gamma, d0, high_sofa, dose, safe_mass
+    )
     audit = {
         "metadata": metadata, "model_matrix_s": matrix_s, "n_transient": n, "n_actions": n_actions,
         "death_state": n, "survival_state": n + 1, "absorbing_state": n + 2,
-        "safe_pairs": len(states), "admissible_pairs": int(adm.sum()),
+        "safe_pairs": len(states), "admissible_pairs": int(admissible.sum()),
         "argmax_fallback_states": fallback_states,
         "safe_actions_min": int(safe.sum(1).min()), "safe_actions_max": int(safe.sum(1).max()),
         "high_sofa_states": int(high_sofa.sum()), "max_transition_sum_error": transition_error,
         "closed_safe_states": closed_states, "absorption_layers": layers,
-        "raw_clinician_unsafe_action_fraction": float(visits @ (1 - safe_mass) / visits.sum()),
+        "raw_clinician_unsafe_action_fraction": unsafe_fraction,
         "action_mapping": "IV = action // 5, vasopressor = action % 5",
         "action_grid": [
             {"action": a, "iv_level": int(levels_iv[a]), "vp_level": int(levels_vp[a]),

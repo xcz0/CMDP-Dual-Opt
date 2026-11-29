@@ -55,32 +55,36 @@ def policy_from_logits(model, logits):
     return policy
 
 
+def write_loader_fixture(root, *, second_state_probabilities=(.985, .006, .009)):
+    (root / "extras").mkdir()
+    (root / "metadata.json").write_text(json.dumps({"n_states": 5, "n_actions": 25}))
+    (root / "extras/admissibleActions.txt").write_text(
+        "3 2 1 1 1\n0 3 15\n3 15\n0\n0\n0\n"
+    )
+    expert = np.zeros((5, 25))
+    expert[0, [0, 3, 15, 24]] = [.005, .2, .3, .495]
+    expert[1, [0, 3, 15]] = second_state_probabilities
+    tx = np.zeros((5, 25, 5))
+    tx[:2, :, 2] = 1.
+    tx[:2, [3, 15], 2] = 0.
+    tx[:2, [3, 15], 3] = 1.
+    tx[2:, :, 4] = 1.
+    for filename, data in (
+        ("transitionFunction.csv", tx.reshape(-1, 5)),
+        ("rewardFunction.csv", [[0, 0, 0, 1, 0]]),
+        ("initialStateDistribution.csv", [[.6, .4, 0, 0, 0]]),
+        ("expertPolicy.csv", expert),
+        ("extras/sofaScores.csv", [[10, 9, 0, 0, 0]]),
+    ):
+        np.savetxt(root / filename, data, delimiter=",")
+    return tx
+
+
 class CMDPTests(unittest.TestCase):
     def test_loader_masks_forbidden_actions_and_decodes_doses(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "extras").mkdir()
-            (root / "metadata.json").write_text(json.dumps({"n_states": 5, "n_actions": 25}))
-            (root / "extras/admissibleActions.txt").write_text(
-                "3 2 1 1 1\n0 3 15\n3 15\n0\n0\n0\n"
-            )
-            expert = np.zeros((5, 25))
-            expert[0, [0, 3, 15, 24]] = [.005, .2, .3, .495]
-            # Both admissible actions are below threshold; action 15 is retained.
-            expert[1, [0, 3, 15]] = [.985, .006, .009]
-            tx = np.zeros((5, 25, 5))
-            tx[:2, :, 2] = 1.
-            tx[:2, [3, 15], 2] = 0.
-            tx[:2, [3, 15], 3] = 1.
-            tx[2:, :, 4] = 1.
-            for filename, data in (
-                ("transitionFunction.csv", tx.reshape(-1, 5)),
-                ("rewardFunction.csv", [[0, 0, 0, 1, 0]]),
-                ("initialStateDistribution.csv", [[.6, .4, 0, 0, 0]]),
-                ("expertPolicy.csv", expert),
-                ("extras/sofaScores.csv", [[10, 9, 0, 0, 0]]),
-            ):
-                np.savetxt(root / filename, data, delimiter=",")
+            tx = write_loader_fixture(root)
             model = load_model(root)
             assert_allclose(model.states, [0, 0, 1])
             assert_allclose(model.actions, [3, 15, 15])
@@ -94,6 +98,19 @@ class CMDPTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "nonabsorbing"):
                 load_model(root)
             self.assertEqual(load_model(root, gamma=.9).gamma, .9)
+
+    def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_loader_fixture(root, second_state_probabilities=(1., 0., 0.))
+            model = load_model(root, tau_hard=0.)
+
+        # Both actions pass the zero threshold. Only the first admissible argmax gets mass.
+        second_state = model.states == 1
+        assert_allclose(model.actions[second_state], [3, 15])
+        assert_allclose(model.expert[second_state], [1., 0.])
+        self.assertEqual(model.audit["argmax_fallback_states"], 0)
+        self.assertAlmostEqual(model.audit["raw_clinician_unsafe_action_fraction"], .6 * .495 + .4)
 
     def test_exact_policy_values_and_occupancy(self):
         model = sequential_model()

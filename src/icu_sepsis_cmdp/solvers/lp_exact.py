@@ -16,8 +16,11 @@ def solve(model, budgets=None, *, verify_dual=True):
         budgets = budget_vector(budgets)
     C = sparse.csr_matrix(model.C) if budgets is not None else None
     options = {"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9}
+    setup_s = perf_counter() - start
+    tick = perf_counter()
     primal = linprog(-model.r, A_eq=model.B, b_eq=model.d0,
                      A_ub=C, b_ub=budgets, method="highs-ds", options=options)
+    primal_s = perf_counter() - tick
     if not primal.success:
         status = {1: "iteration_limit", 2: "infeasible", 3: "unbounded"}.get(primal.status, "failed")
         return SolverResult(None, None, None, [], status, {"message": primal.message})
@@ -45,7 +48,9 @@ def solve(model, budgets=None, *, verify_dual=True):
                        complementarity=float(max(cs_budget, np.max(np.abs(mu * dual_slack)))),
                        extra_actions=int(np.maximum(0, supports - 1).sum()),
                        randomized_states=int(np.count_nonzero(supports > 1)))
+    dual_setup_s = dual_s = 0.
     if verify_dual:
+        tick = perf_counter()
         constraints = -model.B.T
         objective = model.d0
         bounds = [(None, None)] * model.n
@@ -53,13 +58,21 @@ def solve(model, budgets=None, *, verify_dual=True):
             constraints = sparse.hstack((constraints, -C.T), format="csr")
             objective = np.r_[objective, budgets]
             bounds += [(0, None)] * 2
+        dual_setup_s = perf_counter() - tick
+        tick = perf_counter()
         dual = linprog(objective, A_ub=constraints, b_ub=-model.r,
                        bounds=bounds, method="highs", options=options)
+        dual_s = perf_counter() - tick
         if not dual.success:
             raise RuntimeError(f"Independent dual failed: {dual.message}")
         diagnostics["explicit_dual_objective"] = float(dual.fun)
         diagnostics["explicit_duality_gap"] = float(dual.fun - reward)
     row = trace_row(0, start, np.r_[reward, costs], prices, budgets)
-    row["evaluations"] = 0
-    return SolverResult(recover_policy(model, mu), mu, prices, [row], "optimal", diagnostics,
+    policy = recover_policy(model, mu)
+    elapsed = perf_counter() - start
+    diagnostics.update(primal_setup_s=setup_s, primal_highs_s=primal_s,
+                       dual_setup_s=dual_setup_s, dual_highs_s=dual_s)
+    row.update(evaluations=0, init_s=setup_s, core_s=primal_s,
+               diagnostic_s=elapsed-setup_s-primal_s, elapsed=elapsed)
+    return SolverResult(policy, mu, prices, [row], "optimal", diagnostics,
                         dual_values=V)

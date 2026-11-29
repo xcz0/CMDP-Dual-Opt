@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import sparse
-from scipy.sparse.linalg import splu
+from scipy.linalg import lu_factor, lu_solve
+from scipy.sparse.linalg import splu, spsolve
 
 from .env_loader import Model
 
@@ -56,10 +57,57 @@ def evaluate(model: Model, policy):
     weights = sparse.csr_matrix((policy, (model.states, np.arange(len(policy)))),
                                 shape=(model.n, len(policy)))
     state_transition = weights @ model.P
-    lu = splu((sparse.eye(model.n, format="csc") - model.gamma * state_transition).tocsc())
     signals = np.column_stack((model.r, model.C.T))
-    values = lu.solve(weights @ signals)
-    nu = lu.solve(model.d0, trans="T")
+    rhs = weights @ signals
+    # The small ICU system incurs substantial fill-in under sparse LU. Retain
+    # sparse storage for larger state spaces to bound the dense working set.
+    if model.n <= 1024:
+        system = state_transition.toarray(order="F")
+        system *= -model.gamma
+        system.flat[::model.n + 1] += 1
+        lu = lu_factor(system, overwrite_a=True, check_finite=False)
+        values = lu_solve(lu, rhs, check_finite=False)
+        nu = lu_solve(lu, model.d0, trans=1, check_finite=False)
+    else:
+        system = sparse.eye(model.n, format="csc") - model.gamma * state_transition.tocsc()
+        factor = splu(system)
+        values = factor.solve(rhs)
+        nu = factor.solve(model.d0, trans="T")
     q_values = signals + model.gamma * (model.P @ values)
     return Evaluation(mu=policy * nu[model.states], nu=nu, J=model.d0 @ values,
                       Q=q_values.T, V=values.T)
+
+
+def fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12):
+    """Howard policy iteration on safe edges. Return g, warm start and residual."""
+    prices = np.asarray(prices, dtype=float)
+    if prices.shape != (2,) or not np.isfinite(prices).all() or (prices < 0).any():
+        raise ValueError("dual prices must be two nonnegative finite numbers")
+    budgets = np.asarray(budgets, dtype=float)
+    if budgets.shape != (2,) or not np.isfinite(budgets).all():
+        raise ValueError("dual evaluation requires two finite budgets")
+    if not np.isfinite(tol) or tol <= 0:
+        raise ValueError("Bellman residual tolerance must be positive and finite")
+    reward = model.r - prices @ model.C
+    starts = np.searchsorted(model.states, np.arange(model.n))
+    if edges is None:
+        edges = starts.copy()
+    else:
+        edges = np.asarray(edges)
+        if (edges.shape != starts.shape or not np.issubdtype(edges.dtype, np.integer)
+                or (edges < 0).any() or (edges >= len(reward)).any()
+                or not np.array_equal(model.states[edges], np.arange(model.n))):
+            raise ValueError("warm start requires one safe edge per state")
+    # B[:, edges].T is the deterministic policy's Bellman system.
+    for _ in range(1000):
+        value = spsolve(model.B[:, edges].T.tocsc(), reward[edges])
+        q = reward + model.gamma * (model.P @ value)
+        best = np.maximum.reduceat(q, starts)
+        residual = float(np.max(np.abs(best - value)))
+        if residual <= tol:
+            return float(model.d0 @ value + prices @ budgets), edges, residual
+        # A stable tie break avoids cycling between equivalent policies.
+        candidates = np.where(q == best[model.states], np.arange(len(q)), len(q))
+        greedy = np.minimum.reduceat(candidates, starts)
+        edges = np.where(best - q[edges] > tol / 4, greedy, edges)
+    raise RuntimeError(f"Dual policy iteration failed Bellman residual check: {residual}")

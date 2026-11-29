@@ -54,12 +54,12 @@ from icu_sepsis_cmdp.mdp_ops import evaluate
 from icu_sepsis_cmdp.solvers import lp_exact
 
 model = load_model("data")
-budgets = 0.9 * evaluate(model, model.expert).J[1:]
+budgets = 0.9 * evaluate(model, model.expert).cost_returns
 result = lp_exact.solve(model, budgets, verify_dual=True)
 if result.status == "optimal":
-    print(evaluate(model, result.policy).J, result.multipliers)
+    print(evaluate(model, result.policy).returns, result.budget_multipliers)
 ```
 
-策略、动作价值与占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。策略文件包含这两列索引和每种方法的最终策略。若存在可行 NPG 检查点，键 `best_feasible_npg` 保存其中收益最高的策略，来源、步数和证书见 `benchmark.json` 的同名字段。`evaluate(...).J` 依次给出收益、SOFA 高风险步数和加权高剂量步数。默认 `gamma=1`，此时收益等于到达存活终态的概率；改变折扣后输出为贴现收益。
+策略、动作价值与占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。策略文件包含这两列索引和每种方法的最终策略。若存在可行 NPG 检查点，键 `best_feasible_npg` 保存其中收益最高的策略，来源、步数和证书见 `benchmark.json` 的同名字段。`evaluate(...).returns` 依次给出收益、SOFA 高风险步数和加权高剂量步数。默认 `gamma=1`，此时收益等于到达存活终态的概率；改变折扣后输出为贴现收益。
 
 数据加载和精确策略评估位于 `src/icu_sepsis_cmdp/`，各算法位于其 `solvers/` 子目录。指数锥模块保留作后续扩展。

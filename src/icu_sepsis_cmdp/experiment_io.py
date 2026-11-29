@@ -74,8 +74,8 @@ def baseline_rows(model):
         raise RuntimeError(f"Unconstrained LP failed: {unconstrained.diagnostics}")
     baselines = [
         ("Raw expert", model.raw_metrics),
-        ("Safe expert", evaluate(model, model.expert).J),
-        ("Safe uniform", evaluate(model, uniform).J),
-        ("Reward optimum", evaluate(model, unconstrained.policy).J),
+        ("Safe expert", evaluate(model, model.expert).returns),
+        ("Safe uniform", evaluate(model, uniform).returns),
+        ("Reward optimum", evaluate(model, unconstrained.policy).returns),
     ]
     return [dict(name=name, reward=j[0], cost1=j[1], cost2=j[2]) for name, j in baselines]

@@ -20,18 +20,18 @@ from icu_sepsis_cmdp.solvers import admm_lp, alm_npg, lp_exact, npg_pd, pd_pg
 
 def summary_row(model, name, policy, ref, budgets, status, elapsed, iterations, evaluations):
     evaluated = evaluate(model, policy)
-    support = evaluated.mu > 1e-9
+    support = evaluated.edge_occupancy > 1e-9
     counts = np.bincount(model.states[support], minlength=model.n)
     extra = np.maximum(0, counts - 1)
-    visited = ref.mu > 0
-    ref_weight = np.bincount(model.states, ref.mu)[model.states[visited]] / ref.mu.sum()
+    visited = ref.edge_occupancy > 0
+    ref_weight = np.bincount(model.states, ref.edge_occupancy)[model.states[visited]] / ref.edge_occupancy.sum()
     kl = np.sum(ref_weight * rel_entr(ref.policy[visited], policy[visited]))
-    j, c1, c2 = evaluated.J
+    j, c1, c2 = evaluated.returns
     return dict(algorithm=name, status=status, iterations=iterations, evaluations=evaluations,
                 elapsed_s=elapsed, reward=j, cost1=c1, cost2=c2, violation1=c1-budgets[0],
-                violation2=c2-budgets[1], abs_reward_error=abs(j-model.r @ ref.mu),
+                violation2=c2-budgets[1], abs_reward_error=abs(j-model.r @ ref.edge_occupancy),
                 randomized_states=np.count_nonzero(extra), extra_actions=extra.sum(),
-                kl_lp_to_policy=kl, flow_residual=np.max(abs(model.B @ evaluated.mu-model.d0)))
+                kl_lp_to_policy=kl, flow_residual=np.max(abs(model.B @ evaluated.edge_occupancy-model.d0)))
 
 
 TIMES = ("init_s", "core_s", "diagnostic_s", "elapsed_s")
@@ -77,7 +77,7 @@ def _checked_summary(model, policy, ref, budgets, status, row):
 def run_method(model, budgets, ref, name, solver, params):
     start = perf_counter()
     result = solver.solve(model, budgets, **params)
-    optimum = float(model.r @ ref.mu)
+    optimum = float(model.r @ ref.edge_occupancy)
     rows, summaries, policies = [], {}, {}
     edges = None
     benchmark_diagnostic_s = 0.0
@@ -151,9 +151,9 @@ def run_reference(model, budgets, repeats):
                     "complementarity", "explicit_duality_gap"):
             if not abs(ref.diagnostics[key]) <= 1e-7:
                 raise ValueError(f"Reference LP fails {key}: {ref.diagnostics[key]}")
-        upper, _, residual = fixed_price_dual(model, budgets, np.maximum(ref.multipliers, 0))
-        reference = dict(reward=model.r @ ref.mu, lambda1=ref.multipliers[0],
-                         lambda2=ref.multipliers[1], dual_value=upper, bellman_residual=residual)
+        upper, _, residual = fixed_price_dual(model, budgets, np.maximum(ref.budget_multipliers, 0))
+        reference = dict(reward=model.r @ ref.edge_occupancy, lambda1=ref.budget_multipliers[0],
+                         lambda2=ref.budget_multipliers[1], dual_value=upper, bellman_residual=residual)
         if abs(upper-reference["reward"]) > 1e-8:
             raise ValueError("LP and fixed-price policy iteration disagree")
         lp = summary_row(model, "LP", ref.policy, ref, budgets, ref.status, 0.,
@@ -195,7 +195,7 @@ def best_feasible_npg(model, budgets, rows, methods):
                   checkpoints=(step,))
     result = npg_pd.solve(model, budgets, **params)
     policy = result.checkpoints[step][variant]
-    j = evaluate(model, policy).J
+    j = evaluate(model, policy).returns
     if (max(j[1:] - budgets) > FEAS_TOL or
             not np.allclose(j, [float(best[k]) for k in METRICS],
                             rtol=0, atol=1e-9)):
@@ -277,7 +277,7 @@ def main():
     start = perf_counter()
     model = read_model(args)
     load_s = perf_counter() - start
-    budgets = args.budget_factor * evaluate(model, model.expert).J[1:]
+    budgets = args.budget_factor * evaluate(model, model.expert).cost_returns
     if args.admm_penalty_scan:
         write_csv(out / "admm_penalty_probe.csv", admm_penalty_scan(model, budgets, args.admm_iterations))
         return

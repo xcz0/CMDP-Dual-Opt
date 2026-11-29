@@ -10,15 +10,15 @@ from ..mdp_ops import evaluate, recover_policy, state_softmax
 @dataclass
 class SolverResult:
     policy: np.ndarray | None
-    mu: np.ndarray | None
-    multipliers: np.ndarray | None
+    edge_occupancy: np.ndarray | None
+    budget_multipliers: np.ndarray | None
     trace: list[dict]
     status: str
     diagnostics: dict = field(default_factory=dict)
     average_policy: np.ndarray | None = None
-    average_mu: np.ndarray | None = None
-    dual_values: np.ndarray | None = None
-    tail_mu: np.ndarray | None = None
+    average_edge_occupancy: np.ndarray | None = None
+    flow_dual: np.ndarray | None = None
+    tail_edge_occupancy: np.ndarray | None = None
     tail_policy: np.ndarray | None = None
     checkpoints: dict = field(default_factory=dict)
 
@@ -67,8 +67,8 @@ class _PolicyHistory:
         self.half_steps = {k // 2 for k in self.logged} if mu_sum is not None else set()
         self.prefixes = {}
         self.mu_sum = mu_sum
-        self.average_mu = None
-        self.tail_mu = None
+        self.average_edge_occupancy = None
+        self.tail_edge_occupancy = None
         self.trace = []
         self.checkpoints = {}
         self.diagnostic_s = 0.0
@@ -77,19 +77,19 @@ class _PolicyHistory:
     def record(self, iteration, updates, policy, evaluation, prices):
         if self.mu_sum is not None:
             if iteration > 0:
-                self.mu_sum += evaluation.mu
+                self.mu_sum += evaluation.edge_occupancy
             if iteration in self.half_steps:
                 self.prefixes[iteration] = self.mu_sum.copy()
         if iteration not in self.logged:
             return
 
         tick = perf_counter()
-        row = trace_row(iteration, self.start, evaluation.J, prices, self.budgets)
+        row = trace_row(iteration, self.start, evaluation.returns, prices, self.budgets)
         row.update(evaluations=1 + updates, updates=updates)
         variants = {"last": policy}
         save_policy = iteration in self.milestones
         if self.mu_sum is not None:
-            self._record_averages(iteration, evaluation.mu, row, variants, save_policy)
+            self._record_averages(iteration, evaluation.edge_occupancy, row, variants, save_policy)
         if save_policy:
             self.checkpoints[iteration] = variants
 
@@ -102,13 +102,13 @@ class _PolicyHistory:
     def _record_averages(self, iteration, current_mu, row, variants, save_policy):
         # At step zero both averages represent the initial policy. Later sums start at step one.
         if iteration == 0:
-            self.average_mu = self.tail_mu = current_mu
+            self.average_edge_occupancy = self.tail_edge_occupancy = current_mu
         else:
             halfway = iteration // 2
-            self.average_mu = self.mu_sum / iteration
-            self.tail_mu = (self.mu_sum - self.prefixes[halfway]) / (iteration - halfway)
+            self.average_edge_occupancy = self.mu_sum / iteration
+            self.tail_edge_occupancy = (self.mu_sum - self.prefixes[halfway]) / (iteration - halfway)
 
-        for key, mu in (("avg", self.average_mu), ("tail", self.tail_mu)):
+        for key, mu in (("avg", self.average_edge_occupancy), ("tail", self.tail_edge_occupancy)):
             row[f"{key}_reward"] = self.model.r @ mu
             row[f"{key}_cost1"], row[f"{key}_cost2"] = self.model.C @ mu
             if save_policy:
@@ -140,30 +140,30 @@ def policy_iterations(model, budgets, *, max_iter, log_every, eta, dual_step,
             effective_multipliers = scaled_multipliers
             if augmented:
                 effective_multipliers = _project_multipliers(
-                    scaled_multipliers, dual_step, evaluation.J[1:], budgets, scale
+                    scaled_multipliers, dual_step, evaluation.cost_returns, budgets, scale
                 )
             prices = effective_multipliers / scale
-            lagrangian_q = evaluation.Q[0] - prices @ evaluation.Q[1:]
-            lagrangian_v = evaluation.V[0] - prices @ evaluation.V[1:]
+            lagrangian_q = evaluation.reward_q - prices @ evaluation.cost_q
+            lagrangian_v = evaluation.reward_value - prices @ evaluation.cost_values
             advantage = lagrangian_q - lagrangian_v[model.states]
-            gradient = advantage if natural else evaluation.nu[model.states] * policy * advantage
+            gradient = advantage if natural else evaluation.state_occupancy[model.states] * policy * advantage
 
             logits += eta * gradient
             policy = state_softmax(model, logits)
             evaluation = evaluate(model, policy)
 
         scaled_multipliers = _project_multipliers(
-            scaled_multipliers, dual_step, evaluation.J[1:], budgets, scale
+            scaled_multipliers, dual_step, evaluation.cost_returns, budgets, scale
         )
         history.record(iteration, iteration * inner_steps, policy, evaluation,
                        scaled_multipliers / scale)
 
     final_policies = history.checkpoints[max_iter]
     return SolverResult(
-        policy=policy, mu=evaluation.mu, multipliers=scaled_multipliers / scale,
+        policy=policy, edge_occupancy=evaluation.edge_occupancy, budget_multipliers=scaled_multipliers / scale,
         trace=history.trace, status="iteration_limit",
         diagnostics={"policy_evaluations": 1 + max_iter * inner_steps},
         checkpoints=history.checkpoints,
-        average_mu=history.average_mu, average_policy=final_policies.get("avg"),
-        tail_mu=history.tail_mu, tail_policy=final_policies.get("tail"),
+        average_edge_occupancy=history.average_edge_occupancy, average_policy=final_policies.get("avg"),
+        tail_edge_occupancy=history.tail_edge_occupancy, tail_policy=final_policies.get("tail"),
     )

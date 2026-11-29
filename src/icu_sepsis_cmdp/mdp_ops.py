@@ -13,20 +13,38 @@ from .env_loader import Model
 
 @dataclass
 class Evaluation:
-    """Rows of J, V and Q follow the order survival reward, SOFA, dose."""
+    """Exact statistics on N transient states and M safe edges.
 
-    mu: np.ndarray
-    nu: np.ndarray
-    J: np.ndarray
-    Q: np.ndarray
-    V: np.ndarray
+    Cost rows are ordered high-SOFA steps, then weighted high-dose steps.
+    State/edge occupancies count expected (discounted) visits.
+    """
+
+    edge_occupancy: np.ndarray  # (M,)
+    state_occupancy: np.ndarray  # (N,)
+    reward_return: float
+    cost_returns: np.ndarray  # (2,)
+    reward_value: np.ndarray  # (N,)
+    cost_values: np.ndarray  # (2, N)
+    reward_q: np.ndarray  # (M,)
+    cost_q: np.ndarray  # (2, M)
+
+    @property
+    def returns(self) -> np.ndarray:
+        """Reward, SOFA exposure, dose exposure in experiment table order."""
+        return np.r_[self.reward_return, self.cost_returns]
 
 
 def state_softmax(model: Model, logits):
     """Normalize edge logits over each state's safe actions, stably."""
     logits = np.asarray(logits, dtype=float)
-    if logits.shape != model.r.shape or np.isnan(logits).any() or np.isposinf(logits).any():
-        raise ValueError("one finite or minus-infinity logit is required per safe action")
+    if (
+        logits.shape != model.r.shape
+        or np.isnan(logits).any()
+        or np.isposinf(logits).any()
+    ):
+        raise ValueError(
+            "one finite or minus-infinity logit is required per safe action"
+        )
     maxima = np.full(model.n, -np.inf)
     np.maximum.at(maxima, model.states, logits)
     if not np.isfinite(maxima).all():
@@ -43,40 +61,62 @@ def recover_policy(model: Model, mu):
         raise ValueError("expected finite, nonnegative edge occupancy")
     mu = np.maximum(mu, 0)
     marginal = np.bincount(model.states, mu, minlength=model.n)[model.states]
-    return np.divide(mu, marginal, out=np.array(model.expert, dtype=float, copy=True),
-                     where=marginal > 0)
+    return np.divide(
+        mu,
+        marginal,
+        out=np.array(model.expert, dtype=float, copy=True),
+        where=marginal > 0,
+    )
 
 
 def evaluate(model: Model, policy):
     """Reuse one LU factorization for three values and the adjoint visit counts."""
     policy = np.asarray(policy, dtype=float)
-    if policy.shape != model.r.shape or not np.isfinite(policy).all() or (policy < 0).any():
-        raise ValueError("policy must contain one nonnegative finite weight per safe action")
+    if (
+        policy.shape != model.r.shape
+        or not np.isfinite(policy).all()
+        or (policy < 0).any()
+    ):
+        raise ValueError(
+            "policy must contain one nonnegative finite weight per safe action"
+        )
     sums = np.bincount(model.states, policy, minlength=model.n)
     if not np.allclose(sums, 1, atol=1e-10, rtol=0):
         raise ValueError("policy must sum to one in each state")
-    weights = sparse.csr_matrix((policy, (model.states, np.arange(len(policy)))),
-                                shape=(model.n, len(policy)))
-    state_transition = cast(sparse.csr_matrix, weights @ model.P)
+    weights = sparse.csr_matrix(
+        (policy, (model.states, np.arange(len(policy)))), shape=(model.n, len(policy))
+    )
+    policy_transition = cast(sparse.csr_matrix, weights @ model.edge_transition)
     signals = np.column_stack((model.r, model.C.T))
     rhs = weights @ signals
     # The small ICU system incurs substantial fill-in under sparse LU. Retain
     # sparse storage for larger state spaces to bound the dense working set.
     if model.n <= 1024:
-        system = state_transition.toarray(order="F")
+        system = policy_transition.toarray(order="F")
         system *= -model.gamma
-        system.flat[::model.n + 1] += 1
+        system.flat[:: model.n + 1] += 1
         lu = lu_factor(system, overwrite_a=True, check_finite=False)
         values = lu_solve(lu, rhs, check_finite=False)
         nu = lu_solve(lu, model.d0, trans=1, check_finite=False)
     else:
-        system = sparse.eye(model.n, format="csc") - model.gamma * state_transition.tocsc()
+        system = (
+            sparse.eye(model.n, format="csc") - model.gamma * policy_transition.tocsc()
+        )
         factor = splu(system)
         values = factor.solve(rhs)
         nu = factor.solve(model.d0, trans="T")
-    q_values = signals + model.gamma * (model.P @ values)
-    return Evaluation(mu=policy * nu[model.states], nu=nu, J=model.d0 @ values,
-                      Q=q_values.T, V=values.T)
+    q_values = signals + model.gamma * (model.edge_transition @ values)
+    returns = model.d0 @ values
+    return Evaluation(
+        edge_occupancy=policy * nu[model.states],
+        state_occupancy=nu,
+        reward_return=float(returns[0]),
+        cost_returns=returns[1:],
+        reward_value=values[:, 0],
+        cost_values=values[:, 1:].T,
+        reward_q=q_values[:, 0],
+        cost_q=q_values[:, 1:].T,
+    )
 
 
 def fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12):
@@ -95,14 +135,18 @@ def fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12):
         edges = starts.copy()
     else:
         edges = np.asarray(edges)
-        if (edges.shape != starts.shape or not np.issubdtype(edges.dtype, np.integer)
-                or (edges < 0).any() or (edges >= len(reward)).any()
-                or not np.array_equal(model.states[edges], np.arange(model.n))):
+        if (
+            edges.shape != starts.shape
+            or not np.issubdtype(edges.dtype, np.integer)
+            or (edges < 0).any()
+            or (edges >= len(reward)).any()
+            or not np.array_equal(model.states[edges], np.arange(model.n))
+        ):
             raise ValueError("warm start requires one safe edge per state")
     # B[:, edges].T is the deterministic policy's Bellman system.
     for _ in range(1000):
         value = spsolve(model.B[:, edges].T.tocsc(), reward[edges])
-        q = reward + model.gamma * (model.P @ value)
+        q = reward + model.gamma * (model.edge_transition @ value)
         best = np.maximum.reduceat(q, starts)
         residual = float(np.max(np.abs(best - value)))
         if residual <= tol:
@@ -111,4 +155,6 @@ def fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12):
         candidates = np.where(q == best[model.states], np.arange(len(q)), len(q))
         greedy = np.minimum.reduceat(candidates, starts)
         edges = np.where(best - q[edges] > tol / 4, greedy, edges)
-    raise RuntimeError(f"Dual policy iteration failed Bellman residual check: {residual}")
+    raise RuntimeError(
+        f"Dual policy iteration failed Bellman residual check: {residual}"
+    )

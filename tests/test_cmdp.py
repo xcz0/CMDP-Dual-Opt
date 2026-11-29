@@ -22,7 +22,7 @@ def make_model(states, actions, transitions, rewards, costs, d0, expert):
     origin = sparse.csr_matrix((np.ones(len(states)), (states, np.arange(len(states)))),
                                shape=(n, len(states)))
     return SimpleNamespace(n=n, states=states, actions=np.asarray(actions),
-                           P=transition, B=(origin - transition.T).tocsc(),
+                           edge_transition=transition, B=(origin - transition.T).tocsc(),
                            r=np.asarray(rewards), C=np.asarray(costs, dtype=float),
                            d0=np.asarray(d0), gamma=1.0, expert=np.asarray(expert))
 
@@ -119,28 +119,30 @@ class CMDPTests(unittest.TestCase):
         nu = np.array([1., .52 / .91])
         mu = nu[model.states] * model.expert
         signals = np.vstack((model.r, model.C))
-        assert_allclose(result.nu, nu)
-        assert_allclose(result.mu, mu)
-        assert_allclose(result.J, signals @ mu)
-        assert_allclose(result.V @ model.d0, result.J)
-        assert_allclose(result.Q, signals + (model.P @ result.V.T).T)
-        assert_allclose(model.B @ result.mu, model.d0, atol=1e-12)
+        assert_allclose(result.state_occupancy, nu)
+        assert_allclose(result.edge_occupancy, mu)
+        assert_allclose(result.returns, signals @ mu)
+        assert_allclose(result.reward_value @ model.d0, result.reward_return)
+        assert_allclose(result.cost_values @ model.d0, result.cost_returns)
+        assert_allclose(result.reward_q, model.r + model.edge_transition @ result.reward_value)
+        assert_allclose(result.cost_q, model.C + (model.edge_transition @ result.cost_values.T).T)
+        assert_allclose(model.B @ result.edge_occupancy, model.d0, atol=1e-12)
 
     def test_basic_optimum_two_budgets_and_unreachable_fallback(self):
         model = one_step_model()
         result = lp_exact.solve(model, [.2, .3])
         self.assertEqual(result.status, "optimal")
-        assert_allclose(result.mu, [.5, .2, .3, 0, 0], atol=1e-8)
-        assert_allclose(result.multipliers, [.6, .8], atol=1e-8)
-        assert_allclose(recover_policy(model, result.mu), [.5, .2, .3, .25, .75])
-        assert_allclose(evaluate(model, result.policy).J, [.46, .2, .3])
-        self.assertEqual(np.count_nonzero(result.mu > 1e-8) - 1, 2)
+        assert_allclose(result.edge_occupancy, [.5, .2, .3, 0, 0], atol=1e-8)
+        assert_allclose(result.budget_multipliers, [.6, .8], atol=1e-8)
+        assert_allclose(recover_policy(model, result.edge_occupancy), [.5, .2, .3, .25, .75])
+        assert_allclose(evaluate(model, result.policy).returns, [.46, .2, .3])
+        self.assertEqual(np.count_nonzero(result.edge_occupancy > 1e-8) - 1, 2)
 
     def test_unconstrained_and_infeasible(self):
         model = one_step_model()
         free = lp_exact.solve(model, None)
         self.assertEqual(free.status, "optimal")
-        assert_allclose(evaluate(model, free.policy).J, [.9, 0, 1])
+        assert_allclose(evaluate(model, free.policy).returns, [.9, 0, 1])
         # Every visit to the initial state costs at least one unit.
         model.C[0] += 1.
         self.assertEqual(lp_exact.solve(model, [.9, 2.]).status, "infeasible")
@@ -152,8 +154,8 @@ class CMDPTests(unittest.TestCase):
         for i in range(len(logits)):
             delta = np.zeros_like(logits)
             delta[i] = 1e-5
-            plus = evaluate(model, policy_from_logits(model, logits + delta)).J[0]
-            minus = evaluate(model, policy_from_logits(model, logits - delta)).J[0]
+            plus = evaluate(model, policy_from_logits(model, logits + delta)).reward_return
+            minus = evaluate(model, policy_from_logits(model, logits - delta)).reward_return
             gradient[i] = (plus - minus) / 2e-5
         result = pd_pg.solve(model, [1., 1.], eta=.7, max_iter=1)
         assert_allclose(result.policy, policy_from_logits(model, logits + .7 * gradient),
@@ -162,25 +164,25 @@ class CMDPTests(unittest.TestCase):
     def test_natural_policy_average_preserves_mean_cost_and_reward(self):
         model = sequential_model()
         iterates = [npg_pd.solve(model, [.3, .6], max_iter=k) for k in range(1, 5)]
-        mean = np.mean([result.mu for result in iterates], axis=0)
+        mean = np.mean([result.edge_occupancy for result in iterates], axis=0)
         result = iterates[-1]
-        assert_allclose(result.average_mu, mean)
+        assert_allclose(result.average_edge_occupancy, mean)
         avg_eval = evaluate(model, result.average_policy)
-        assert_allclose(avg_eval.mu, mean)
-        assert_allclose(avg_eval.J, np.vstack((model.r, model.C)) @ mean)
+        assert_allclose(avg_eval.edge_occupancy, mean)
+        assert_allclose(avg_eval.returns, np.vstack((model.r, model.C)) @ mean)
 
     def test_augmented_effective_multipliers(self):
         model = sequential_model()
         budgets = np.array([.1, .2])
         rho, eta = .5, .3
         ev = evaluate(model, model.expert)
-        effective = np.maximum(0., rho * (ev.J[1:] - budgets))
-        lagrangian_q = ev.Q[0] - effective @ ev.Q[1:]
+        effective = np.maximum(0., rho * (ev.cost_returns - budgets))
+        lagrangian_q = ev.reward_q - effective @ ev.cost_q
         policy = policy_from_logits(model, np.log(model.expert) + eta * lagrangian_q)
         result = alm_npg.solve(model, budgets, rho=rho, eta=eta, max_iter=1, inner_steps=1)
         assert_allclose(result.policy, policy)
-        expected = np.maximum(0., rho * (evaluate(model, policy).J[1:] - budgets))
-        assert_allclose(result.multipliers, expected)
+        expected = np.maximum(0., rho * (evaluate(model, policy).cost_returns - budgets))
+        assert_allclose(result.budget_multipliers, expected)
 
     def test_fixed_price_dual_and_signed_gap(self):
         model = one_step_model()
@@ -189,8 +191,8 @@ class CMDPTests(unittest.TestCase):
         self.assertAlmostEqual(upper, .9)
         self.assertLessEqual(residual, 1e-12)
         ref = lp_exact.solve(model, d)
-        upper, _, _ = fixed_price_dual(model, d, ref.multipliers, edges)
-        self.assertAlmostEqual(upper, ref.mu @ model.r)
+        upper, _, _ = fixed_price_dual(model, d, ref.budget_multipliers, edges)
+        self.assertAlmostEqual(upper, ref.edge_occupancy @ model.r)
         self.assertLess(upper - .9, 0.)  # The reward-only maximizer exceeds budget.
         with self.assertRaises(ValueError):
             fixed_price_dual(model, d, [-.1, 0.])
@@ -202,7 +204,7 @@ class CMDPTests(unittest.TestCase):
         rewards = []
         for a, b in itertools.product((0, 1), repeat=2):
             policy = np.array([a, 1-a, b, 1-b])
-            reward, *costs = evaluate(model, policy).J
+            reward, *costs = evaluate(model, policy).returns
             rewards.append(reward + prices @ (d-costs))
         upper, _, residual = fixed_price_dual(model, d, prices)
         self.assertAlmostEqual(upper, max(rewards))
@@ -216,9 +218,9 @@ class CMDPTests(unittest.TestCase):
             raw = solver.solve(scaled, np.ones(2), max_iter=4)
             norm = solver.solve(model, d, max_iter=4, normalize=True)
             assert_allclose(norm.policy, raw.policy)
-            assert_allclose(norm.multipliers, raw.multipliers / d)
+            assert_allclose(norm.budget_multipliers, raw.budget_multipliers / d)
             assert_allclose([norm.trace[-1]["cost1"], norm.trace[-1]["cost2"]],
-                            model.C @ norm.mu)
+                            model.C @ norm.edge_occupancy)
             with self.assertRaisesRegex(ValueError, "positive budgets"):
                 solver.solve(model, [0., .6], normalize=True)
 
@@ -233,23 +235,23 @@ class CMDPTests(unittest.TestCase):
         for variant in ("avg", "tail"):
             policy = result.checkpoints[0][variant]
             assert_allclose(policy, model.expert)
-            assert_allclose(evaluate(model, policy).mu, initial.mu)
+            assert_allclose(evaluate(model, policy).edge_occupancy, initial.edge_occupancy)
             metrics = [row[f"{variant}_{key}"] for key in ("reward", "cost1", "cost2")]
-            assert_allclose(metrics, initial.J)
+            assert_allclose(metrics, initial.returns)
 
     def test_tail_averages_use_each_endpoints_second_half(self):
         model = sequential_model()
         d = [.3, .6]
         final = npg_pd.solve(model, d, max_iter=6, checkpoints=[3, 4], log_every=6)
-        mus = [npg_pd.solve(model, d, max_iter=k).mu for k in range(1, 7)]
+        mus = [npg_pd.solve(model, d, max_iter=k).edge_occupancy for k in range(1, 7)]
         for k in (3, 4, 6):
             tail = np.mean(mus[k//2:k], axis=0)
             ev = evaluate(model, final.checkpoints[k]["tail"])
-            assert_allclose(ev.mu, tail)
+            assert_allclose(ev.edge_occupancy, tail)
             checkpoint = next(r for r in final.trace if r["iteration"] == k)
             assert_allclose([checkpoint["tail_reward"], checkpoint["tail_cost1"],
-                             checkpoint["tail_cost2"]], ev.J)
-        assert_allclose(final.tail_mu, np.mean(mus[3:], axis=0))
+                             checkpoint["tail_cost2"]], ev.returns)
+        assert_allclose(final.tail_edge_occupancy, np.mean(mus[3:], axis=0))
 
     def test_relaxed_adaptive_admm_rescales_dual(self):
         model = one_step_model()
@@ -257,8 +259,8 @@ class CMDPTests(unittest.TestCase):
             result = admm_lp.solve(model, [.2, .3], rho=.01 if adaptive else 1.,
                                    max_iter=10000, tol=1e-9, alpha=1.6, adaptive=adaptive)
             self.assertEqual(result.status, "converged")
-            assert_allclose(result.multipliers, [.6, .8], atol=1e-7)
-            assert_allclose(evaluate(model, result.policy).J, [.46, .2, .3], atol=1e-7)
+            assert_allclose(result.budget_multipliers, [.6, .8], atol=1e-7)
+            assert_allclose(evaluate(model, result.policy).returns, [.46, .2, .3], atol=1e-7)
             for key in ("primal_residual", "dual_residual"):
                 self.assertLessEqual(result.diagnostics[key], 1e-9)
             if adaptive:
@@ -304,8 +306,8 @@ class CMDPTests(unittest.TestCase):
         model = one_step_model()
         result = admm_lp.solve(model, [.2, .3], max_iter=5000, tol=1e-9)
         self.assertEqual(result.status, "converged")
-        assert_allclose(evaluate(model, result.policy).J, [.46, .2, .3], atol=1e-7)
-        assert_allclose(result.multipliers, [.6, .8], atol=1e-7)
+        assert_allclose(evaluate(model, result.policy).returns, [.46, .2, .3], atol=1e-7)
+        assert_allclose(result.budget_multipliers, [.6, .8], atol=1e-7)
 
 
 if __name__ == "__main__":

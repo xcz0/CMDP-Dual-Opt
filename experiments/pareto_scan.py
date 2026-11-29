@@ -18,8 +18,8 @@ def solve_point(model, point):
     result = lp_exact.solve(model, [d1, d2], verify_dual=False)
     row = dict(factor1=f1, factor2=f2, d1=d1, d2=d2, status=result.status)
     if result.status == "optimal":
-        row.update(reward=model.r @ result.mu, lambda1=result.multipliers[0],
-                   lambda2=result.multipliers[1])
+        row.update(reward=model.r @ result.edge_occupancy, lambda1=result.budget_multipliers[0],
+                   lambda2=result.budget_multipliers[1])
     elif result.status != "infeasible":
         raise RuntimeError(result.diagnostics)
     return row

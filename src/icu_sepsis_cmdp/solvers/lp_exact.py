@@ -75,4 +75,4 @@ def solve(model, budgets=None, *, verify_dual=True):
     row.update(evaluations=0, init_s=setup_s, core_s=primal_s,
                diagnostic_s=elapsed-setup_s-primal_s, elapsed=elapsed)
     return SolverResult(policy, mu, prices, [row], "optimal", diagnostics,
-                        dual_values=V)
+                        flow_dual=V)

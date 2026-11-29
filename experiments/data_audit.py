@@ -11,15 +11,15 @@ def main():
     args = parser(__doc__).parse_args()
     model = read_model(args)
     baselines = baseline_rows(model)
-    costs = evaluate(model, model.expert).J[1:]
+    costs = evaluate(model, model.expert).cost_returns
     scan = []
     for factor in (0.8, 0.85, 0.9, 0.95, 1.0):
         d = factor * costs
         result = lp_exact.solve(model, d, verify_dual=False)
         row = dict(factor=factor, d1=d[0], d2=d[1], status=result.status)
         if result.status == "optimal":
-            row.update(reward=model.r @ result.mu, lambda1=result.multipliers[0],
-                       lambda2=result.multipliers[1])
+            row.update(reward=model.r @ result.edge_occupancy, lambda1=result.budget_multipliers[0],
+                       lambda2=result.budget_multipliers[1])
         elif result.status != "infeasible":
             raise RuntimeError(result.diagnostics)
         scan.append(row)

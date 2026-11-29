@@ -47,7 +47,7 @@ def solve(model, budgets, *, max_iter=5000, log_every=50, rho=1., tol=1e-6,
             policy = recover_policy(model, z[:-2])
             ev = evaluate(model, policy)
             prices = rho * projection_dual[-2:]
-            row = trace_row(k, start, ev.J, prices, budgets)
+            row = trace_row(k, start, ev.returns, prices, budgets)
             row.update(primal_residual=primal_residual, dual_residual=dual_residual,
                        evaluations=len(trace) + 1)
             core_s = tick - start - diagnostic_s - init_s
@@ -70,5 +70,5 @@ def solve(model, budgets, *, max_iter=5000, log_every=50, rho=1., tol=1e-6,
     diagnostics = dict(primal_residual=primal_residual, dual_residual=dual_residual,
                        affine_residual=float(np.max(np.abs(A @ z - b))),
                        policy_evaluations=len(trace), rho_updates=rho_updates, final_rho=rho)
-    return SolverResult(policy, ev.mu, prices, trace, status, diagnostics,
-                        dual_values=rho * projection_dual[:-2])
+    return SolverResult(policy, ev.edge_occupancy, prices, trace, status, diagnostics,
+                        flow_dual=rho * projection_dual[:-2])

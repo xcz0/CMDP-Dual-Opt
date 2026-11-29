@@ -11,7 +11,7 @@ from numpy.testing import assert_allclose
 from scipy import sparse
 
 from icu_sepsis_cmdp.env_loader import load_model
-from icu_sepsis_cmdp.mdp_ops import evaluate, recover_policy
+from icu_sepsis_cmdp.mdp_ops import evaluate, fixed_price_dual, recover_policy
 from icu_sepsis_cmdp.solvers import admm_lp, alm_npg, lp_exact, npg_pd, pd_pg
 
 
@@ -164,6 +164,109 @@ class CMDPTests(unittest.TestCase):
         assert_allclose(result.policy, policy)
         expected = np.maximum(0., rho * (evaluate(model, policy).J[1:] - budgets))
         assert_allclose(result.multipliers, expected)
+
+    def test_fixed_price_dual_and_signed_gap(self):
+        model = one_step_model()
+        d = np.array([.2, .3])
+        upper, edges, residual = fixed_price_dual(model, d, [0., 0.])
+        self.assertAlmostEqual(upper, .9)
+        self.assertLessEqual(residual, 1e-12)
+        ref = lp_exact.solve(model, d)
+        upper, _, _ = fixed_price_dual(model, d, ref.multipliers, edges)
+        self.assertAlmostEqual(upper, ref.mu @ model.r)
+        self.assertLess(upper - .9, 0.)  # The reward-only maximizer exceeds budget.
+        with self.assertRaises(ValueError):
+            fixed_price_dual(model, d, [-.1, 0.])
+
+    def test_dual_bellman_greedy_on_multistep_model(self):
+        import itertools
+        model = sequential_model()
+        d, prices = np.array([.2, .7]), np.array([.1, .3])
+        rewards = []
+        for a, b in itertools.product((0, 1), repeat=2):
+            policy = np.array([a, 1-a, b, 1-b])
+            reward, *costs = evaluate(model, policy).J
+            rewards.append(reward + prices @ (d-costs))
+        upper, _, residual = fixed_price_dual(model, d, prices)
+        self.assertAlmostEqual(upper, max(rewards))
+        self.assertLessEqual(residual, 1e-12)
+
+    def test_normalized_prices_match_explicitly_scaled_model(self):
+        model = sequential_model()
+        d = np.array([.2, .6])
+        scaled = SimpleNamespace(**{**vars(model), "C": model.C / d[:, None]})
+        for solver in (npg_pd, alm_npg):
+            raw = solver.solve(scaled, np.ones(2), max_iter=4)
+            norm = solver.solve(model, d, max_iter=4, normalize=True)
+            assert_allclose(norm.policy, raw.policy)
+            assert_allclose(norm.multipliers, raw.multipliers / d)
+            assert_allclose([norm.trace[-1]["cost1"], norm.trace[-1]["cost2"]],
+                            model.C @ norm.mu)
+            with self.assertRaisesRegex(ValueError, "positive budgets"):
+                solver.solve(model, [0., .6], normalize=True)
+
+    def test_tail_averages_use_each_endpoints_second_half(self):
+        model = sequential_model()
+        d = [.3, .6]
+        final = npg_pd.solve(model, d, max_iter=6, checkpoints=[3, 4], log_every=6)
+        mus = [npg_pd.solve(model, d, max_iter=k).mu for k in range(1, 7)]
+        for k in (3, 4, 6):
+            tail = np.mean(mus[k//2:k], axis=0)
+            ev = evaluate(model, final.checkpoints[k]["tail"])
+            assert_allclose(ev.mu, tail)
+            checkpoint = next(r for r in final.trace if r["iteration"] == k)
+            assert_allclose([checkpoint["tail_reward"], checkpoint["tail_cost1"],
+                             checkpoint["tail_cost2"]], ev.J)
+        assert_allclose(final.tail_mu, np.mean(mus[3:], axis=0))
+
+    def test_relaxed_adaptive_admm_rescales_dual(self):
+        model = one_step_model()
+        for adaptive in (False, True):
+            result = admm_lp.solve(model, [.2, .3], rho=.01 if adaptive else 1.,
+                                   max_iter=10000, tol=1e-9, alpha=1.6, adaptive=adaptive)
+            self.assertEqual(result.status, "converged")
+            assert_allclose(result.multipliers, [.6, .8], atol=1e-7)
+            assert_allclose(evaluate(model, result.policy).J, [.46, .2, .3], atol=1e-7)
+            for key in ("primal_residual", "dual_residual"):
+                self.assertLessEqual(result.diagnostics[key], 1e-9)
+            if adaptive:
+                self.assertGreater(result.diagnostics["rho_updates"], 0)
+
+    def test_benchmark_dual_fields_and_snapshot_timing(self):
+        from experiments.benchmark import run_method
+
+        model = one_step_model()
+        d = np.array([.2, .3])
+        ref = lp_exact.solve(model, d)
+        rows, summaries, saved, times = run_method(
+            model, d, ref, "NPG-PD", npg_pd, dict(max_iter=5, log_every=2, checkpoints=[3]))
+        self.assertEqual(set(saved), {"NPG-PD", "NPG-PD mean", "NPG-PD tail"})
+        self.assertEqual(len(summaries), 6)
+        for row in rows:
+            self.assertAlmostEqual(row["duality_gap"], row["dual_value"]-row["reward"])
+            self.assertGreaterEqual(row["dual_suboptimality"], -1e-12)
+            self.assertEqual(row["feasible"], max(row["violation1"], row["violation2"]) <= 1e-8)
+            self.assertLessEqual(row["core_s"], row["elapsed_s"])
+        self.assertGreater(times["diagnostic_s"], 0.)
+        self.assertGreater(times["core_s"], 0.)
+
+    def test_archive_reconstructs_feasible_average_at_its_checkpoint(self):
+        from experiments.benchmark import best_feasible_npg
+
+        model = sequential_model()
+        d = np.array([2., 2.])
+        params = dict(max_iter=5, normalize=True, checkpoints=[3], log_every=5)
+        trial = npg_pd.solve(model, d, **params)
+        source = next(row for row in trial.trace if row["iteration"] == 3)
+        row = dict(algorithm="NPG-PD normalized tail", iteration=3, duality_gap=.2,
+                   reward=source["tail_reward"], cost1=source["tail_cost1"], cost2=source["tail_cost2"],
+                   violation1=source["tail_cost1"]-d[0], violation2=source["tail_cost2"]-d[1])
+        infeasible = dict(row, reward=row["reward"]+.1, violation1=.01)
+        methods = {"NPG-PD normalized": {"params": params}}
+        policy, summary = best_feasible_npg(model, d, [row, infeasible], methods)
+        assert_allclose(policy, trial.checkpoints[3]["tail"])
+        self.assertEqual(summary["updates"], 3)
+        self.assertEqual(best_feasible_npg(model, d, [infeasible], methods), (None, None))
 
     def test_admm_converges_to_analytic_optimum(self):
         model = one_step_model()

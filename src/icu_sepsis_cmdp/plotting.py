@@ -33,37 +33,64 @@ def plot_benchmark(trace_rows, ref, out_dir):
     if not groups:
         raise ValueError("Benchmark plots require at least one trace row.")
 
-    convergence = Figure(figsize=(9.6, 4.7), layout="constrained")
+    convergence = Figure(figsize=(10.8, 6), layout="constrained")
     errors = convergence.subplots(1, 2, sharey=True)
-    deviations = Figure(figsize=(9.6, 4.7), layout="constrained")
+    deviations = Figure(figsize=(10.8, 6), layout="constrained")
     budgets = deviations.subplots(1, 2)
-    phase = Figure(figsize=(9.6, 4.7), layout="constrained")
+    phase = Figure(figsize=(10.8, 6), layout="constrained")
     dual, detail = phase.subplots(1, 2)
 
-    for index, (name, rows) in enumerate(groups.items()):
+    modern = "core_s" in next(iter(groups.values()))[0]
+    if modern:
+        gap_figure = Figure(figsize=(11, 6), layout="constrained")
+        gaps = gap_figure.subplots(1, 2)
+        gap_figure.suptitle("Fixed-price dual bounds at policy checkpoints")
+        gaps[0].set(ylabel="Dual bound minus feasible policy reward", xlabel="Updates")
+        gaps[1].set(ylabel="Dual bound minus LP optimum", xlabel="Updates")
+        for ax in gaps:
+            ax.set_yscale("log")
+            ax.set_xscale("symlog", linthresh=10)
+            ax.grid(alpha=.2)
+    palette = {}
+    for name, rows in groups.items():
         rows = sorted(rows, key=lambda row: int(row["iteration"]))
+        family = name.replace(" normalized", "")
+        index = palette.setdefault(family, len(palette))
         color = colormaps["tab10"](index % 10)
-        iteration = _column(rows, "iteration")
+        style = "--" if "normalized" in name else "-"
+        iteration = _column(rows, "updates" if modern else "iteration")
         error = np.abs(_column(rows, "reward") - float(ref["reward"]))
         # An exact zero is shown at floating-point precision on the log scale.
         error = np.maximum(error, np.finfo(float).eps)
-        for ax, x in zip(errors, (iteration, _column(rows, "elapsed_s"))):
-            ax.semilogy(x, error, label=name, color=color, lw=1.7)
+        for ax, x in zip(errors, (iteration, _column(rows, "core_s" if modern else "elapsed_s"))):
+            ax.semilogy(x, error, label=name, color=color, lw=1.7, ls=style)
         for i, ax in enumerate(budgets, start=1):
             ax.plot(iteration, _column(rows, f"violation{i}"), label=name,
-                    color=color, lw=1.7)
-        if name != "NPG-PD mean":
+                    color=color, lw=1.7, ls=style)
+        average = name.endswith((" mean", " tail"))
+        if modern:
+            feasible = np.maximum(_column(rows, "violation1"), _column(rows, "violation2")) <= 1e-8
+            signed = _column(rows, "duality_gap")
+            # Keep infeasible or negative signed differences out of log-gap lines.
+            certified = np.where(feasible & (signed >= 0), np.maximum(signed, 1e-15), np.nan)
+            gaps[0].plot(iteration, certified, marker=".", ls=style, ms=3, lw=1.3, color=color, label=name)
+            if not average:
+                gaps[1].plot(iteration, np.maximum(_column(rows, "dual_suboptimality"), 1e-15),
+                             color=color, ls=style, label=name)
+        if not average:
             first, second = _column(rows, "lambda1"), _column(rows, "lambda2")
             for ax in (dual, detail):
-                ax.plot(first, second, label=name, color=color, lw=1.4, alpha=.9)
+                ax.plot(first, second, label=name, color=color, lw=1.4, alpha=.9, ls=style)
                 ax.scatter(first[-1], second[-1], color=color, s=22, zorder=3)
 
     errors[0].set(xlabel="Iteration", ylabel="Absolute reward gap to LP")
-    errors[1].set_xlabel("Elapsed time (seconds)")
+    errors[1].set_xlabel("Core update time (seconds)" if modern else "Elapsed time (seconds)")
+    if modern:
+        errors[0].set_xlabel("Updates")
     convergence.suptitle("Convergence to the LP reward")
     for ax, title in zip(budgets, ("High-SOFA exposure", "Weighted high-dose exposure")):
         ax.axhline(0, color="0.25", ls="--", lw=1)
-        ax.set(xlabel="Iteration", ylabel="Expected cost minus budget", title=title)
+        ax.set(xlabel="Updates" if modern else "Iteration", ylabel="Expected cost minus budget", title=title)
     deviations.suptitle("Signed budget deviations")
 
     for ax in (errors[0], *budgets):
@@ -82,9 +109,16 @@ def plot_benchmark(trace_rows, ref, out_dir):
         ax.grid(alpha=.2)
     for fig, ax in ((convergence, errors[0]), (deviations, budgets[0]), (phase, dual)):
         _legend(fig, ax)
-    return (_save(convergence, out_dir, "convergence.png"),
+    paths = (_save(convergence, out_dir, "convergence.png"),
             _save(deviations, out_dir, "budget_deviations.png"),
             _save(phase, out_dir, "dual_phase.png"))
+    if modern:
+        if not any(np.isfinite(line.get_ydata()).any() for line in gaps[0].lines):
+            gaps[0].text(.5, .5, "No feasible checkpoint", ha="center",
+                         transform=gaps[0].transAxes)
+        _legend(gap_figure, gaps[0])
+        paths += (_save(gap_figure, out_dir, "duality_gap.png"),)
+    return paths
 
 
 def plot_pareto(rows, baselines, out_dir):

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import json
+from time import perf_counter
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,15 @@ def _read_table(path, shape):
     if table.shape != shape or not np.isfinite(table).all():
         raise ValueError(f"{path.name}: expected finite table of shape {shape}, got {table.shape}")
     return table
+
+
+def clinical_features(data_dir, n):
+    """Read the official average SOFA and normalized cluster-center coordinates."""
+    extras = Path(data_dir) / "extras"
+    centers = _read_table(extras / "stateClusterCenters.csv", (n+3, 47))
+    sofa = _read_table(extras / "sofaScores.csv", (n+3,))
+    # The official RL table orders four binary, 32 normal and 11 log features.
+    return sofa[:n], centers[:n, 9], centers[:n, 30]
 
 
 def _admissible(path, total, n_actions):
@@ -116,6 +126,7 @@ def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
     fallback_states = int(np.count_nonzero(~safe.any(axis=1)))
     safe[np.arange(n), best] = True
     states, actions = np.nonzero(safe)
+    matrix_start = perf_counter()
     selected = table[states, actions]
     P = sparse.csr_matrix(selected[:, :n])
     levels_iv, levels_vp = action_levels(np.arange(n_actions))
@@ -129,6 +140,7 @@ def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
     incidence = sparse.csc_matrix((np.ones(len(states)), (states, np.arange(len(states)))),
                                   shape=(n, len(states)))
     B = (incidence - gamma * P.T).tocsc()
+    matrix_s = perf_counter() - matrix_start
     safe_mass = np.sum(expert_full * safe, axis=1)
     # A state with no clinician mass on admissible actions uses its safe argmax.
     expert = np.divide(expert_full[states, actions], safe_mass[states],
@@ -149,7 +161,7 @@ def load_model(data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0,
     raw_metrics = np.array([visits @ clinician_transition[:, n + 1],
                             visits @ high_sofa, visits @ (expert_full @ dose)])
     audit = {
-        "metadata": metadata, "n_transient": n, "n_actions": n_actions,
+        "metadata": metadata, "model_matrix_s": matrix_s, "n_transient": n, "n_actions": n_actions,
         "death_state": n, "survival_state": n + 1, "absorbing_state": n + 2,
         "safe_pairs": len(states), "admissible_pairs": int(adm.sum()),
         "argmax_fallback_states": fallback_states,

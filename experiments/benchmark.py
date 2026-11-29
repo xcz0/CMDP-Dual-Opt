@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+from collections import deque
 from statistics import median
 from time import perf_counter
 
@@ -35,80 +36,107 @@ def summary_row(model, name, policy, ref, budgets, status, elapsed, iterations, 
 
 TIMES = ("init_s", "core_s", "diagnostic_s", "elapsed_s")
 VARIANTS = {"last": "", "avg": " mean", "tail": " tail"}
+METRICS = ("reward", "cost1", "cost2")
 FEAS_TOL = 1e-8
+
+
+def _checkpoint_rows(record, name, budgets, optimum, dual_value, prices, bellman_residual):
+    """Expand a solver record into one trace row per reported policy variant."""
+    common = {key: value for key, value in record.items() if not key.startswith(("avg_", "tail_"))}
+    rows = {}
+    for variant, suffix in VARIANTS.items():
+        prefix = "" if variant == "last" else f"{variant}_"
+        if prefix + "reward" not in record:
+            continue
+        reward, cost1, cost2 = (record[prefix + metric] for metric in METRICS)
+        violation1, violation2 = cost1 - budgets[0], cost2 - budgets[1]
+        rows[variant] = dict(
+            common, algorithm=name + suffix, reward=reward, cost1=cost1, cost2=cost2,
+            violation1=violation1, violation2=violation2,
+            feasible=bool(max(violation1, violation2) <= FEAS_TOL),
+            dual_value=dual_value, duality_gap=dual_value - reward,
+            dual_suboptimality=dual_value - optimum, dual_lambda1=prices[0],
+            dual_lambda2=prices[1], bellman_residual=bellman_residual,
+        )
+    return rows
+
+
+def _checked_summary(model, policy, ref, budgets, status, row):
+    """Re-evaluate the saved policy against the metrics recorded by the solver."""
+    summary = summary_row(model, row["algorithm"], policy, ref, budgets, status,
+                          0.0, row["iteration"], row["evaluations"])
+    actual = [summary[key] for key in METRICS]
+    expected = [row[key] for key in METRICS]
+    if not np.allclose(actual, expected, atol=1e-9, rtol=0):
+        raise ValueError(f"Occupancy recovery disagrees at {row['algorithm']} step {row['iteration']}")
+    summary.update(updates=row["updates"], duality_gap=row["dual_value"] - summary["reward"],
+                   feasible=row["feasible"])
+    return summary
 
 
 def run_method(model, budgets, ref, name, solver, params):
     start = perf_counter()
     result = solver.solve(model, budgets, **params)
     optimum = float(model.r @ ref.mu)
-    rows, summary, policies = [], [], {}
+    rows, summaries, policies = [], {}, {}
     edges = None
-    extra_s = 0.
+    benchmark_diagnostic_s = 0.0
     for record in result.trace:
         tick = perf_counter()
-        prices = np.maximum([record["lambda1"], record["lambda2"]], 0.)
+        prices = np.maximum([record["lambda1"], record["lambda2"]], 0.0)
         upper, edges, residual = fixed_price_dual(model, budgets, prices, edges)
         if upper < optimum - 1e-9:
             raise ValueError(f"Dual value below reference at {name}: {upper}")
-        k = record["iteration"]
-        variants = result.checkpoints.get(k, {})
-        final = k == result.trace[-1]["iteration"]
-        if final and not variants:
-            variants = {"last": result.policy}
-        checkpoint = []
-        for key, suffix in VARIANTS.items():
-            prefix = "" if key == "last" else key + "_"
-            if prefix + "reward" not in record:
-                continue
-            label = name + suffix
-            row = {k: v for k, v in record.items() if not k.startswith(("avg_", "tail_"))}
-            j, c1, c2 = (record[prefix+s] for s in ("reward", "cost1", "cost2"))
-            row.update(algorithm=label, reward=j, cost1=c1, cost2=c2,
-                       violation1=c1-budgets[0], violation2=c2-budgets[1],
-                       feasible=bool(max(c1-budgets[0], c2-budgets[1]) <= FEAS_TOL),
-                       dual_value=upper, duality_gap=upper-j, dual_suboptimality=upper-optimum,
-                       dual_lambda1=prices[0], dual_lambda2=prices[1], bellman_residual=residual)
-            checkpoint.append(row)
-            if key in variants:
-                checked = summary_row(model, label, variants[key], ref, budgets, result.status,
-                                      0., k, row["evaluations"])
-                if not np.allclose([checked[s] for s in ("reward", "cost1", "cost2")],
-                                   [j, c1, c2], atol=1e-9, rtol=0):
-                    raise ValueError(f"Occupancy recovery disagrees at {name} step {k}")
-                checked.update(updates=row["updates"], duality_gap=upper-checked["reward"],
-                               feasible=row["feasible"])
-                summary.append(checked)
+
+        iteration = record["iteration"]
+        final = iteration == result.trace[-1]["iteration"]
+        saved = result.checkpoints.get(iteration, {})
+        if final and not saved:
+            saved = {"last": result.policy}
+        checkpoint = _checkpoint_rows(record, name, budgets, optimum, upper, prices, residual)
+        for variant, row in checkpoint.items():
+            if variant in saved:
+                label = row["algorithm"]
+                summaries[label, iteration] = _checked_summary(
+                    model, saved[variant], ref, budgets, result.status, row
+                )
                 if final:
-                    policies[label] = variants[key]
-        extra_s += perf_counter() - tick
-        for row in checkpoint:
-            row["elapsed_s"] = row.pop("elapsed") + extra_s
-            row["diagnostic_s"] += extra_s
+                    policies[label] = saved[variant]
+
+        benchmark_diagnostic_s += perf_counter() - tick
+        for row in checkpoint.values():
+            row["elapsed_s"] = row.pop("elapsed") + benchmark_diagnostic_s
+            row["diagnostic_s"] += benchmark_diagnostic_s
+            summary = summaries.get((row["algorithm"], iteration))
+            if summary is not None:
+                summary.update({key: row[key] for key in TIMES})
             rows.append(row)
+
     timing = {key: rows[-1][key] for key in TIMES}
     timing["elapsed_s"] = perf_counter() - start
-    for row in summary:
-        record = next(r for r in rows if (r["algorithm"], r["iteration"]) ==
-                      (row["algorithm"], row["iterations"]))
-        row.update({key: record[key] for key in TIMES})
-    return rows, summary, policies, dict(**result.diagnostics, **timing, status=result.status)
+    diagnostics = dict(result.diagnostics, **timing, status=result.status)
+    return rows, list(summaries.values()), policies, diagnostics
+
+
+def _median_times(records):
+    return {key: median(record[key] for record in records) for key in TIMES}
 
 
 def run_repeated(model, budgets, ref, name, solver, params, repeats):
-    runs = []
-    for i in range(repeats):
-        rows, summaries, policies, diagnostics = run_method(model, budgets, ref, name, solver, params)
-        runs.append((rows, summaries, diagnostics))
-        print(f"{name} {i+1}/{repeats}: {diagnostics['status']}, "
+    traces, summaries, timings = [], [], []
+    for repeat in range(1, repeats + 1):
+        trace, summary, policies, diagnostics = run_method(model, budgets, ref, name, solver, params)
+        traces.append(trace)
+        summaries.append(summary)
+        timings.append(diagnostics)
+        print(f"{name} {repeat}/{repeats}: {diagnostics['status']}, "
               f"{diagnostics['core_s']:.2f}s core", flush=True)
-    for group, output in ((0, rows), (1, summaries)):
-        for j, row in enumerate(output):
-            row.update({key: median(run[group][j][key] for run in runs) for key in TIMES})
-    timings = [run[2] for run in runs]
-    audit = dict(params=params, runs=timings, diagnostics=diagnostics.copy())
-    audit["diagnostics"].update({key: median(run[key] for run in timings) for key in TIMES})
-    return rows, summaries, policies, audit
+
+    for runs in (traces, summaries):
+        for corresponding_rows in zip(*runs, strict=True):
+            corresponding_rows[-1].update(_median_times(corresponding_rows))
+    audit = dict(params=params, runs=timings, diagnostics=dict(diagnostics, **_median_times(timings)))
+    return trace, summary, policies, audit
 
 
 def run_reference(model, budgets, repeats):
@@ -145,6 +173,13 @@ def run_reference(model, budgets, repeats):
     return ref, reference, lp, runs
 
 
+def _split_variant_label(label):
+    for variant, suffix in VARIANTS.items():
+        if suffix and label.endswith(suffix):
+            return label.removesuffix(suffix), variant
+    return label, "last"
+
+
 def best_feasible_npg(model, budgets, rows, methods):
     """Recover the highest-reward feasible NPG checkpoint for the policy archive."""
     candidates = (r for r in rows if r["algorithm"].startswith("NPG-PD")
@@ -153,17 +188,16 @@ def best_feasible_npg(model, budgets, rows, methods):
     if best is None:
         return None, None
     name = best["algorithm"]
-    method = name.removesuffix(" mean").removesuffix(" tail")
+    method, variant = _split_variant_label(name)
     step = int(best["iteration"])
     # Replaying the winner is outside all reported solver timings.
     params = dict(methods[method]["params"], max_iter=max(step, 1), log_every=max(step, 1),
                   checkpoints=(step,))
     result = npg_pd.solve(model, budgets, **params)
-    key = "avg" if name.endswith(" mean") else "tail" if name.endswith(" tail") else "last"
-    policy = result.checkpoints[step][key]
+    policy = result.checkpoints[step][variant]
     j = evaluate(model, policy).J
     if (max(j[1:] - budgets) > FEAS_TOL or
-            not np.allclose(j, [float(best[k]) for k in ("reward", "cost1", "cost2")],
+            not np.allclose(j, [float(best[k]) for k in METRICS],
                             rtol=0, atol=1e-9)):
         raise ValueError("Reconstructed best feasible NPG policy disagrees with its checkpoint")
     return policy, dict(algorithm=name, updates=step, reward=j[0], cost1=j[1], cost2=j[2],
@@ -255,8 +289,9 @@ def main():
                  lp_diagnostics=ref.diagnostics, lp_runs=lp_runs, methods={})
     rows, summary = [], [lp]
     policies = dict(states=model.states, actions=model.actions, lp=ref.policy)
-    methods = benchmark_methods(args)
-    for name, solver, params in methods:
+    pending_methods = deque(benchmark_methods(args))
+    while pending_methods:
+        name, solver, params = pending_methods.popleft()
         params["log_every"] = args.admm_log_every if solver is admm_lp else args.log_every
         trace, points, saved, stats = run_repeated(model, budgets, ref, name, solver, params, args.repeats)
         rows.extend(trace)
@@ -264,7 +299,7 @@ def main():
         policies.update(saved)
         audit["methods"][name] = stats
         if args.iterations == 5000:
-            methods.extend(plateau_controls(name, solver, params, points))
+            pending_methods.extend(plateau_controls(name, solver, params, points))
     best, audit["best_feasible_npg"] = best_feasible_npg(model, budgets, rows, audit["methods"])
     if best is not None:
         policies["best_feasible_npg"] = best

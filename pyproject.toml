@@ -5,6 +5,7 @@ description = "Dual optimization for constrained Markov decision processes on IC
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "clarabel>=0.11.1",
     "matplotlib",
     "numpy",
     "scipy",

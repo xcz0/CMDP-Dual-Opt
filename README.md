@@ -29,7 +29,7 @@ python -m experiments.benchmark --admm-penalty-scan
 python -m experiments.pareto_scan --jobs 4
 ```
 
-命令默认将结果写入 Git 忽略的 `results/`。下表链接指向本地运行生成的文件，报告中的图表快照保存在 `docs/figures/`。用 `--out-dir` 指定新的运行目录即可保留已有结果。`--jobs 1` 可串行执行完整扫描。四个入口的 `--help` 列出数据目录和模型参数，基准入口还允许指定预算比例、迭代上限和记录间隔。仅重绘已保存的图表可运行以下命令。
+命令默认将结果写入 Git 忽略的 `results/`。下表链接指向本地运行生成的文件，报告中的图表快照保存在 `docs/figures/`。用 `--out-dir` 指定新的运行目录即可保留已有结果。`--jobs 1` 可串行执行完整扫描。各实验入口的 `--help` 列出数据目录和模型参数，基准入口还允许指定预算比例、迭代上限和记录间隔。仅重绘已保存的图表可运行以下命令。
 
 ```bash
 python -m experiments.benchmark --plot-only
@@ -40,12 +40,27 @@ python -m experiments.pareto_scan --plot-only
 |---|---|
 | 数据审计 | [模型审计](results/audit.json)、[策略基线](results/baselines.csv)、[预算探查](results/budget_probe.csv) |
 | 求解器对照 | [参数与 LP 验证](results/benchmark.json)、[逐步记录](results/trace.csv)、[策略结构与终点指标](results/structure.csv)、[策略概率](results/policies.npz)、[ADMM 罚参数对照](results/admm_penalty_probe.csv) |
+| 轨迹 KL 三预算基准 | [预算、独立重评与求解精度](results/exp_reference.json)、[EXP 策略与占有测度](results/exp_reference.npz) |
 | Pareto 扫描 | [49 个预算点](results/pareto.csv)、[扫描参数](results/pareto_config.json)、[曲面和等高线](results/pareto.png) |
 | 参数敏感性与状态画像 | [阈值与剂量权重扫描](results/sensitivity.csv)、[随机化状态与动作价值](results/state_profiles.csv)、[特征列来源](results/sensitivity_config.json) |
 
 基准默认串行重复每种方法三次。PD-PG 最多更新 600 步，NPG-PD 与 ALM-NPG 各更新 5,000 次策略。ALM 默认每轮 5 步。可用 `--iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke` 快速检查全流程。ALM 的更新上限向上取整到完整内层批次，CSV 同时记录外层轮数和实际更新次数。
 
 `trace.csv` 的 `dual_value` 是在原单位非负乘子下用策略迭代得到的上界。`duality_gap` 保留上界减策略收益的符号，`feasible` 表示两项预算偏差均不超过 1e−8。`core_s` 记录核心更新，`init_s` 记录初始化，`diagnostic_s` 包括检查点重评、固定乘子求解和记录。每个时间字段取三次运行的中位数。`benchmark.json` 保存每次运行耗时、单次模型加载及其中的矩阵构造耗时，LP 单列原始求解与独立对偶验证。历史 CSV 仍可用 `--plot-only` 重绘原有图组。
+
+## 轨迹 KL 三预算基准
+
+```bash
+OPENBLAS_NUM_THREADS=1 uv run python experiments/exp_reference.py --kl-budget 1
+```
+
+该入口在同一个无折扣吸收模型上比较安全医生、双临床预算 HiGHS LP 和三预算 Clarabel EXP。默认 `--budget-factor 0.9`，两项临床上限分别为安全医生 SOFA 和剂量累计代价的 90%。`--kl-budget` 以 nat/病程为单位，默认值为 1。Python 入口为 `exp_cone_solver.solve(model, budgets, kl_budget=1.0)`。
+
+令 $\nu(s)=\sum_a\mu(s,a)$，KL 以候选策略的状态访问次数加权。每条可达、医生先验为正的安全边对应一个指数锥 $(-t_{s,a},\mu(s,a),\nu(s)\pi_{\rm safe}(a\mid s))\in K_{\exp}$，且 $\sum_{s,a}t_{s,a}\le d_{\rm KL}$。有限 KL 将零先验边的占有测度固定为零。半径取零时，求解器直接评估安全医生并检查临床预算。
+
+默认数据上的 1 nat 基准覆盖 2,238 条安全边，EXP 的模型存活率为 **82.1631%**，安全医生为 **78.2014%**，双预算 LP 为 **86.9010%**。LP 策略的轨迹 KL 为 12.6788 nat。
+
+`exp_reference.json` 中的 `reward`、`clinical_costs` 和 `trajectory_kl` 来自恢复策略的独立重评。`budget_deviations` 按 SOFA、剂量、KL 排列，正数表示超额。LP 的 KL 超额仅供对照，无穷偏离记为字符串 `"Infinity"`。`budget_multipliers` 沿用相同顺序，零半径解析解的乘子记为 `null`。`solver_gap` 是 Clarabel 的原始与对偶目标绝对差，`duality_gap` 是对偶目标减去重评收益。正半径下，`optimal` 要求 Clarabel 返回 `Solved`，并通过 $10^{-8}$ 的流量、非负性、预算超额及目标间隙检查。`exp_reference.npz` 保存 `status`、`states`、`actions`，仅在通过验收时包含 `policy` 与 `edge_occupancy`。
 
 ## 在 Python 中使用
 
@@ -78,4 +93,4 @@ if result.status == "optimal":
 
 旧 Python 代码中的 `model.P`、`evaluation.mu`、`evaluation.nu` 分别迁移到上表的转移矩阵和两个占有测度字段。原 `J`、`V`、`Q` 的首个分量对应收益，其余两个分量对应代价。原 `result.mu`、`result.multipliers` 和 `result.dual_values` 分别对应 `edge_occupancy`、`budget_multipliers` 和 `flow_dual`。实验文件沿用 `cost1`、`cost2` 表示 $J_{\mathrm{SOFA}}^\pi$、$J_{\mathrm{dose}}^\pi$，`lambda1`、`lambda2` 表示原单位的 $\lambda_{\mathrm{SOFA}}$、$\lambda_{\mathrm{dose}}$。
 
-`env_loader.py` 校验官方数据并构造安全边矩阵，`mdp_ops.py` 计算策略价值和占有测度。各算法的 `solve` 位于 `solvers/` 对应模块。基准的实验配置在 `experiments/benchmark_methods.py`，检查点评估和重复计时在 `experiments/benchmark_runs.py`，命令入口与输出归档在 `experiments/benchmark.py`。指数锥模块保留作后续扩展。
+`env_loader.py` 校验官方数据并构造安全边矩阵，`mdp_ops.py` 计算策略价值和占有测度。各算法的 `solve` 位于 `solvers/` 对应模块。基准的实验配置在 `experiments/benchmark_methods.py`，检查点评估和重复计时在 `experiments/benchmark_runs.py`，命令入口与输出归档在 `experiments/benchmark.py`。

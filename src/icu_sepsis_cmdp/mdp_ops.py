@@ -7,6 +7,7 @@ import numpy as np
 from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import splu, spsolve
+from scipy.special import rel_entr
 
 from .env_loader import Model
 
@@ -67,6 +68,19 @@ def recover_policy(model: Model, mu):
         out=np.array(model.expert, dtype=float, copy=True),
         where=marginal > 0,
     )
+
+
+def trajectory_kl(model: Model, mu) -> float:
+    """Return the undiscounted path KL to the safe clinician, in nats per episode."""
+    if model.gamma != 1:
+        raise ValueError("trajectory KL requires gamma=1")
+    mu = np.asarray(mu, dtype=float)
+    if mu.shape != model.r.shape or not np.isfinite(mu).all() or (mu < 0).any():
+        raise ValueError("expected finite, nonnegative edge occupancy")
+    visits = np.bincount(model.states, weights=mu, minlength=model.n)
+    reference = visits[model.states] * model.expert
+    # rel_entr(0, 0) = 0 and rel_entr(x, 0) = inf for x > 0.
+    return max(float(rel_entr(mu, reference).sum()), 0.0)
 
 
 def evaluate(model: Model, policy):

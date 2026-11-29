@@ -1,6 +1,7 @@
 """Render benchmark and Pareto figures from the recorded experiment rows."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -25,100 +26,179 @@ def _legend(fig, ax):
     fig.legend(handles, labels, loc="outside lower center", ncols=3, frameon=False)
 
 
-def plot_benchmark(trace_rows, ref, out_dir):
-    """Plot re-evaluated policy performance and dual trajectories at checkpoints."""
+@dataclass
+class _TraceSeries:
+    name: str
+    rows: list
+    steps: np.ndarray
+    seconds: np.ndarray
+    color: tuple
+    linestyle: str
+
+    @property
+    def style(self):
+        return dict(label=self.name, color=self.color, ls=self.linestyle)
+
+    @property
+    def averaged(self):
+        return self.name.endswith((" mean", " tail"))
+
+
+def _trace_series(trace_rows):
     groups = defaultdict(list)
     for row in trace_rows:
         groups[row["algorithm"]].append(row)
     if not groups:
         raise ValueError("Benchmark plots require at least one trace row.")
-
-    convergence = Figure(figsize=(10.8, 6), layout="constrained")
-    errors = convergence.subplots(1, 2, sharey=True)
-    deviations = Figure(figsize=(10.8, 6), layout="constrained")
-    budgets = deviations.subplots(1, 2)
-    phase = Figure(figsize=(10.8, 6), layout="constrained")
-    dual, detail = phase.subplots(1, 2)
-
+    # Historic CSVs record elapsed time and outer iterations only.
     modern = "core_s" in next(iter(groups.values()))[0]
-    if modern:
-        gap_figure = Figure(figsize=(11, 6), layout="constrained")
-        gaps = gap_figure.subplots(1, 2)
-        gap_figure.suptitle("Fixed-price dual bounds at policy checkpoints")
-        gaps[0].set(ylabel="Dual bound minus feasible policy reward", xlabel="Updates")
-        gaps[1].set(ylabel="Dual bound minus LP optimum", xlabel="Updates")
-        for ax in gaps:
-            ax.set_yscale("log")
-            ax.set_xscale("symlog", linthresh=10)
-            ax.grid(alpha=.2)
+    step_column, time_column = (
+        ("updates", "core_s") if modern else ("iteration", "elapsed_s")
+    )
     palette = {}
+    series = []
     for name, rows in groups.items():
-        rows = sorted(rows, key=lambda row: int(row["iteration"]))
+        rows.sort(key=lambda row: int(row["iteration"]))
         family = name.replace(" normalized", "")
         index = palette.setdefault(family, len(palette))
-        color = colormaps["tab10"](index % 10)
-        style = "--" if "normalized" in name else "-"
-        iteration = _column(rows, "updates" if modern else "iteration")
-        error = np.abs(_column(rows, "reward") - float(ref["reward"]))
-        # An exact zero is shown at floating-point precision on the log scale.
+        series.append(
+            _TraceSeries(
+                name,
+                rows,
+                _column(rows, step_column),
+                _column(rows, time_column),
+                colormaps["tab10"](index % 10),
+                "--" if "normalized" in name else "-",
+            )
+        )
+    return series, modern
+
+
+def _convergence_figure(series, optimum, step_label, time_label):
+    fig = Figure(figsize=(10.8, 6), layout="constrained")
+    by_step, by_time = fig.subplots(1, 2, sharey=True)
+    for line in series:
+        error = np.abs(_column(line.rows, "reward") - optimum)
         error = np.maximum(error, np.finfo(float).eps)
-        for ax, x in zip(errors, (iteration, _column(rows, "core_s" if modern else "elapsed_s"))):
-            ax.semilogy(x, error, label=name, color=color, lw=1.7, ls=style)
-        for i, ax in enumerate(budgets, start=1):
-            ax.plot(iteration, _column(rows, f"violation{i}"), label=name,
-                    color=color, lw=1.7, ls=style)
-        average = name.endswith((" mean", " tail"))
-        if modern:
-            feasible = np.maximum(_column(rows, "violation1"), _column(rows, "violation2")) <= 1e-8
-            signed = _column(rows, "duality_gap")
-            # Keep infeasible or negative signed differences out of log-gap lines.
-            certified = np.where(feasible & (signed >= 0), np.maximum(signed, 1e-15), np.nan)
-            gaps[0].plot(iteration, certified, marker=".", ls=style, ms=3, lw=1.3, color=color, label=name)
-            if not average:
-                gaps[1].plot(iteration, np.maximum(_column(rows, "dual_suboptimality"), 1e-15),
-                             color=color, ls=style, label=name)
-        if not average:
-            first, second = _column(rows, "lambda1"), _column(rows, "lambda2")
-            for ax in (dual, detail):
-                ax.plot(first, second, label=name, color=color, lw=1.4, alpha=.9, ls=style)
-                ax.scatter(first[-1], second[-1], color=color, s=22, zorder=3)
+        for ax, x in ((by_step, line.steps), (by_time, line.seconds)):
+            ax.semilogy(x, error, lw=1.7, **line.style)
+    by_step.set(xlabel=step_label, ylabel="Absolute reward gap to LP")
+    by_step.set_xscale("symlog", linthresh=10)
+    by_time.set_xlabel(time_label)
+    for ax in (by_step, by_time):
+        ax.grid(alpha=0.2)
+    fig.suptitle("Convergence to the LP reward")
+    _legend(fig, by_step)
+    return fig
 
-    errors[0].set(xlabel="Iteration", ylabel="Absolute reward gap to LP")
-    errors[1].set_xlabel("Core update time (seconds)" if modern else "Elapsed time (seconds)")
-    if modern:
-        errors[0].set_xlabel("Updates")
-    convergence.suptitle("Convergence to the LP reward")
-    for ax, title in zip(budgets, ("High-SOFA exposure", "Weighted high-dose exposure")):
+
+def _budget_figure(series, step_label):
+    fig = Figure(figsize=(10.8, 6), layout="constrained")
+    axes = fig.subplots(1, 2)
+    for ax, key, title in zip(
+        axes,
+        ("violation1", "violation2"),
+        ("High-SOFA exposure", "Weighted high-dose exposure"),
+        strict=True,
+    ):
+        for line in series:
+            ax.plot(line.steps, _column(line.rows, key), lw=1.7, **line.style)
         ax.axhline(0, color="0.25", ls="--", lw=1)
-        ax.set(xlabel="Updates" if modern else "Iteration", ylabel="Expected cost minus budget", title=title)
-    deviations.suptitle("Signed budget deviations")
-
-    for ax in (errors[0], *budgets):
+        ax.set(xlabel=step_label, ylabel="Expected cost minus budget", title=title)
         ax.set_xscale("symlog", linthresh=10)
+        ax.grid(alpha=0.2)
+    fig.suptitle("Signed budget deviations")
+    _legend(fig, axes[0])
+    return fig
+
+
+def _phase_figure(series, ref):
+    fig = Figure(figsize=(10.8, 6), layout="constrained")
+    dual, detail = fig.subplots(1, 2)
     p1, p2 = float(ref["lambda1"]), float(ref["lambda2"])
     for ax in (dual, detail):
-        ax.scatter(p1, p2, marker="*", s=120, color="black", zorder=4, label="LP reference")
-        ax.set(xlabel=r"High-SOFA multiplier $\lambda_1$",
-               ylabel=r"High-dose multiplier $\lambda_2$")
-    phase.suptitle("Dual trajectories (dots mark last iterates)")
+        for line in series:
+            if line.averaged:
+                continue
+            first, second = _column(line.rows, "lambda1"), _column(line.rows, "lambda2")
+            ax.plot(first, second, lw=1.4, alpha=0.9, **line.style)
+            ax.scatter(first[-1], second[-1], color=line.color, s=22, zorder=3)
+        ax.scatter(
+            p1, p2, marker="*", s=120, color="black", zorder=4, label="LP reference"
+        )
+        ax.set(
+            xlabel=r"High-SOFA multiplier $\lambda_{\mathrm{SOFA}}$",
+            ylabel=r"High-dose multiplier $\lambda_{\mathrm{dose}}$",
+        )
+        ax.grid(alpha=0.2)
     radius = max(abs(p1), abs(p2), 1e-3) * 1.5
     dual.set_title("Full trajectory")
-    detail.set(title="Around the LP solution", xlim=(p1-radius, p1+radius),
-               ylim=(p2-radius, p2+radius))
-    for ax in (*errors, *budgets, dual, detail):
-        ax.grid(alpha=.2)
-    for fig, ax in ((convergence, errors[0]), (deviations, budgets[0]), (phase, dual)):
-        _legend(fig, ax)
-    paths = (_save(convergence, out_dir, "convergence.png"),
-            _save(deviations, out_dir, "budget_deviations.png"),
-            _save(phase, out_dir, "dual_phase.png"))
+    detail.set(
+        title="Around the LP solution",
+        xlim=(p1 - radius, p1 + radius),
+        ylim=(p2 - radius, p2 + radius),
+    )
+    fig.suptitle("Dual trajectories (dots mark last iterates)")
+    _legend(fig, dual)
+    return fig
+
+
+def _gap_figure(series):
+    fig = Figure(figsize=(11, 6), layout="constrained")
+    policy_gap, dual_error = fig.subplots(1, 2)
+    for line in series:
+        feasible = (
+            np.maximum(
+                _column(line.rows, "violation1"), _column(line.rows, "violation2")
+            )
+            <= 1e-8
+        )
+        signed = _column(line.rows, "duality_gap")
+        certified = np.where(
+            feasible & (signed >= 0), np.maximum(signed, 1e-15), np.nan
+        )
+        policy_gap.plot(line.steps, certified, marker=".", ms=3, lw=1.3, **line.style)
+        if not line.averaged:
+            dual_error.plot(
+                line.steps,
+                np.maximum(_column(line.rows, "dual_suboptimality"), 1e-15),
+                **line.style,
+            )
+    if not any(np.isfinite(line.get_ydata()).any() for line in policy_gap.lines):
+        policy_gap.text(
+            0.5,
+            0.5,
+            "No feasible checkpoint",
+            ha="center",
+            transform=policy_gap.transAxes,
+        )
+    policy_gap.set_ylabel("Dual bound minus feasible policy reward")
+    dual_error.set_ylabel("Dual bound minus LP optimum")
+    for ax in (policy_gap, dual_error):
+        ax.set(xlabel="Updates", yscale="log")
+        ax.set_xscale("symlog", linthresh=10)
+        ax.grid(alpha=0.2)
+    fig.suptitle("Fixed-price dual bounds at policy checkpoints")
+    _legend(fig, policy_gap)
+    return fig
+
+
+def plot_benchmark(trace_rows, ref, out_dir):
+    """Draw the figures supported by the recorded trace columns."""
+    series, modern = _trace_series(trace_rows)
+    step_label = "Updates" if modern else "Iteration"
+    time_label = "Core update time (seconds)" if modern else "Elapsed time (seconds)"
+    figures = [
+        (
+            "convergence.png",
+            _convergence_figure(series, float(ref["reward"]), step_label, time_label),
+        ),
+        ("budget_deviations.png", _budget_figure(series, step_label)),
+        ("dual_phase.png", _phase_figure(series, ref)),
+    ]
     if modern:
-        if not any(np.isfinite(line.get_ydata()).any() for line in gaps[0].lines):
-            gaps[0].text(.5, .5, "No feasible checkpoint", ha="center",
-                         transform=gaps[0].transAxes)
-        _legend(gap_figure, gaps[0])
-        paths += (_save(gap_figure, out_dir, "duality_gap.png"),)
-    return paths
+        figures.append(("duality_gap.png", _gap_figure(series)))
+    return tuple(_save(fig, out_dir, name) for name, fig in figures)
 
 
 def plot_pareto(rows, baselines, out_dir):
@@ -146,36 +226,87 @@ def plot_pareto(rows, baselines, out_dir):
             low, high = low - 1e-6, high + 1e-6
         norm = colors.Normalize(low, high)
         # Drawing only complete cells prevents a surface from spanning holes.
-        good_cells = feasible[:-1, :-1] & feasible[1:, :-1] & feasible[:-1, 1:] & feasible[1:, 1:]
+        good_cells = (
+            feasible[:-1, :-1]
+            & feasible[1:, :-1]
+            & feasible[:-1, 1:]
+            & feasible[1:, 1:]
+        )
         if good_cells.any():
             vertices = np.stack((x, y, z), axis=-1)
-            cells = np.stack((vertices[:-1, :-1], vertices[1:, :-1],
-                              vertices[1:, 1:], vertices[:-1, 1:]), axis=2)[good_cells]
+            cells = np.stack(
+                (
+                    vertices[:-1, :-1],
+                    vertices[1:, :-1],
+                    vertices[1:, 1:],
+                    vertices[:-1, 1:],
+                ),
+                axis=2,
+            )[good_cells]
             cell_colors = cmap(norm(cells[:, :, 2].mean(axis=1)))
-            surface.add_collection3d(Poly3DCollection(cells, facecolors=cell_colors,
-                                                      alpha=.86, linewidths=0))
-            contour.contourf(x, y, np.ma.masked_invalid(z), levels=np.linspace(low, high, 17),
-                             cmap=cmap, norm=norm, corner_mask=False)
+            surface.add_collection3d(
+                Poly3DCollection(
+                    cells, facecolors=cell_colors, alpha=0.86, linewidths=0
+                )
+            )
+            contour.contourf(
+                x,
+                y,
+                np.ma.masked_invalid(z),
+                levels=np.linspace(low, high, 17),
+                cmap=cmap,
+                norm=norm,
+                corner_mask=False,
+            )
         # Axes3D.scatter accepts array-like and scalar floats for zs.
-        surface.scatter(x[feasible], y[feasible],
-                        z[feasible],  # pyright: ignore[reportArgumentType]
-                        c=z[feasible], cmap=cmap, norm=norm, s=8, depthshade=False)
-        points = contour.scatter(x[feasible], y[feasible], c=z[feasible],
-                                 cmap=cmap, norm=norm, s=12)
-        fig.colorbar(points, ax=contour, shrink=.76, label="Optimal model reward")
+        surface.scatter(
+            x[feasible],
+            y[feasible],
+            z[feasible],  # pyright: ignore[reportArgumentType]
+            c=z[feasible],
+            cmap=cmap,
+            norm=norm,
+            s=8,
+            depthshade=False,
+        )
+        points = contour.scatter(
+            x[feasible], y[feasible], c=z[feasible], cmap=cmap, norm=norm, s=12
+        )
+        fig.colorbar(points, ax=contour, shrink=0.76, label="Optimal model reward")
     if (~feasible).any():
-        contour.scatter(x[~feasible], y[~feasible], marker="x", color=".5", s=20,
-                        label="Unsolved grid point")
+        contour.scatter(
+            x[~feasible],
+            y[~feasible],
+            marker="x",
+            color=".5",
+            s=20,
+            label="Unsolved grid point",
+        )
     for i, row in enumerate(baselines):
         x0, y0, z0 = (float(row[key]) for key in ("cost1", "cost2", "reward"))
         marker = ("o", "s", "^", "D")[i % 4]
         color = colormaps["Set1"](i % 9)
-        contour.scatter(x0, y0, label=row["name"], marker=marker, s=54,
-                        edgecolors="black", color=color, linewidths=.7)
-        surface.scatter(x0, y0,
-                        z0,  # pyright: ignore[reportArgumentType]
-                        depthshade=False, marker=marker, s=54,
-                        edgecolors="black", color=color, linewidths=.7)
+        contour.scatter(
+            x0,
+            y0,
+            label=row["name"],
+            marker=marker,
+            s=54,
+            edgecolors="black",
+            color=color,
+            linewidths=0.7,
+        )
+        surface.scatter(
+            x0,
+            y0,
+            z0,  # pyright: ignore[reportArgumentType]
+            depthshade=False,
+            marker=marker,
+            s=54,
+            edgecolors="black",
+            color=color,
+            linewidths=0.7,
+        )
     contour.margins(x=0.04, y=0.04)
     contour.use_sticky_edges = False
     contour.autoscale_view()

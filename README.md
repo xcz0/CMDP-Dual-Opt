@@ -9,6 +9,7 @@
 ```bash
 uv sync
 uv run ruff check src experiments tests
+uv run ruff format --check src experiments tests
 OPENBLAS_NUM_THREADS=1 uv run python -m pytest
 uv run pyright
 ```
@@ -57,9 +58,24 @@ model = load_model("data")
 budgets = 0.9 * evaluate(model, model.expert).cost_returns
 result = lp_exact.solve(model, budgets, verify_dual=True)
 if result.status == "optimal":
-    print(evaluate(model, result.policy).returns, result.budget_multipliers)
+    evaluation = evaluate(model, result.policy)
+    print(evaluation.reward_return, evaluation.cost_returns, result.budget_multipliers)
 ```
 
-策略、动作价值与占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。策略文件包含这两列索引和每种方法的最终策略。若存在可行 NPG 检查点，键 `best_feasible_npg` 保存其中收益最高的策略，来源、步数和证书见 `benchmark.json` 的同名字段。`evaluate(...).returns` 依次给出收益、SOFA 高风险步数和加权高剂量步数。默认 `gamma=1`，此时收益等于到达存活终态的概率；改变折扣后输出为贴现收益。
+策略、动作价值与状态–动作占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。策略文件包含这两列索引和每种方法的最终策略。若存在可行 NPG 检查点，键 `best_feasible_npg` 保存其中收益最高的策略，来源、步数和证书见 `benchmark.json` 的同名字段。`evaluate(...).returns` 依次给出收益、SOFA 高风险步数和加权高剂量步数。默认 `gamma=1`，此时收益等于到达存活终态的概率；改变折扣后输出为贴现收益。
 
-数据加载和精确策略评估位于 `src/icu_sepsis_cmdp/`，各算法位于其 `solvers/` 子目录。指数锥模块保留作后续扩展。
+### 公式与 Python 字段
+
+| 方案符号 | Python 字段 | 形状或含义 |
+|---|---|---|
+| $P_{\mathcal E}$ | `model.edge_transition` | 安全边 × 瞬态后继状态 |
+| $\mu^\pi,\ \nu^\pi$ | `evaluation.edge_occupancy`、`evaluation.state_occupancy` | 各安全边、各状态的期望访问次数 |
+| $J_R^\pi,\ J_i^\pi$ | `evaluation.reward_return`、`evaluation.cost_returns` | 标量收益；两项累计代价按 SOFA、剂量暴露排列 |
+| $V_R^\pi,\ V_i^\pi$ | `evaluation.reward_value`、`evaluation.cost_values` | 状态轴在最后一维 |
+| $Q_R^\pi,\ Q_i^\pi$ | `evaluation.reward_q`、`evaluation.cost_q` | 安全边轴在最后一维 |
+| $V,\ \lambda$ | `result.flow_dual`、`result.budget_multipliers` | 流量约束的对偶变量和原预算单位的乘子 |
+| $\bar\mu^{(K)},\ \bar\mu_{\mathrm{tail}}^{(K)}$ | `result.average_edge_occupancy`、`result.tail_edge_occupancy` | NPG 全程平均与尾平均 |
+
+旧 Python 代码中的 `model.P`、`evaluation.mu`、`evaluation.nu` 分别迁移到上表的转移矩阵和两个占有测度字段。原 `J`、`V`、`Q` 的首个分量对应收益，其余两个分量对应代价。原 `result.mu`、`result.multipliers` 和 `result.dual_values` 分别对应 `edge_occupancy`、`budget_multipliers` 和 `flow_dual`。实验文件沿用 `cost1`、`cost2` 表示 $J_{\mathrm{SOFA}}^\pi$、$J_{\mathrm{dose}}^\pi$，`lambda1`、`lambda2` 表示原单位的 $\lambda_{\mathrm{SOFA}}$、$\lambda_{\mathrm{dose}}$。
+
+`env_loader.py` 校验官方数据并构造安全边矩阵，`mdp_ops.py` 计算策略价值和占有测度。各算法的 `solve` 位于 `solvers/` 对应模块。基准的实验配置在 `experiments/benchmark_methods.py`，检查点评估和重复计时在 `experiments/benchmark_runs.py`，命令入口与输出归档在 `experiments/benchmark.py`。指数锥模块保留作后续扩展。

@@ -62,6 +62,23 @@ OPENBLAS_NUM_THREADS=1 uv run python experiments/exp_reference.py --kl-budget 1
 
 `exp_reference.json` 中的 `reward`、`clinical_costs` 和 `trajectory_kl` 来自恢复策略的独立重评。`budget_deviations` 按 SOFA、剂量、KL 排列，正数表示超额。LP 的 KL 超额仅供对照，无穷偏离记为字符串 `"Infinity"`。`budget_multipliers` 沿用相同顺序，零半径解析解的乘子记为 `null`。`solver_gap` 是 Clarabel 的原始与对偶目标绝对差，`duality_gap` 是对偶目标减去重评收益。正半径下，`optimal` 要求 Clarabel 返回 `Solved`，并通过 $10^{-8}$ 的流量、非负性、预算超额及目标间隙检查。`exp_reference.npz` 保存 `status`、`states`、`actions`，仅在通过验收时包含 `policy` 与 `edge_occupancy`。
 
+### 模块二的对偶证书与策略结构
+
+| 默认实例 | 双临床预算 LP | 三预算 EXP |
+|---|---:|---:|
+| 模型存活率 | 86.9010% | 82.1631% |
+| 轨迹 KL（nat/病程） | 12.6788 | 1.0000 |
+| 随机化状态数 | 2 | 476 |
+| 各状态超出首个动作的正质量动作总数 | 2 | 1,525 |
+
+两列均以边占有量 $\mu(s,a)>10^{-9}$ 统计支撑。EXP 的 KL 价格为 0.01711851，在该点每放宽一个微小单位的 KL 预算，模型存活概率的局部变化率约为 0.01712/nat。由固定三乘子独立求得的 Bellman 对偶目标减去锥策略的重评收益为 $5.57\times10^{-10}$，两种策略的访问量加权总变差为 $1.12\times10^{-6}$。
+
+上述命令同时导出以下结果。字段中的三个预算分量均按 SOFA、剂量、KL 排列。
+
+- JSON 的 `slater` 记录严格可行见证。医生本身超出两项临床预算；见证策略实测尚余 0.08916 个高 SOFA 步、0.18698 个加权剂量步和 0.67221 nat。辅助求解未能验证严格余量时标为 `unverified`，零半径标为 `no_strict_witness`。
+- `exp.kkt` 记录原始与对偶锥可行性、驻点、逐边互补和两套预算互补乘积。`exp.bellman` 给出独立对偶目标、残差、实际使用的价格和策略差异。正 KL 价格下，其 `budget_slack` 是对偶梯度；接近零时可同时查看原始价格和 `kkt.policy_budget_slack`。零半径解析分支的两份证书均为 `null`。
+- NPZ 的 `support_edges` 和 `reachable_states` 将紧凑的 `cone_*` 数组映射回模型索引。`cone_dual` 每行按 $(u,v,w)$ 排列。`bellman_value` 与 `bellman_policy` 使用全模型索引，可达支撑以外分别填零和安全医生策略。`slater_occupancy` 使用全边索引，`slater_t` 按 `support_edges` 排列。符号换算、残差公式和逐项实测值见[数学推导](docs/数学推导.md)。
+
 ## 在 Python 中使用
 
 ```python

@@ -29,6 +29,8 @@ class Evaluation:
     reward_q: np.ndarray  # (M,)
     cost_q: np.ndarray  # (2, M)
 
+    kl_value: np.ndarray | None = None  # optional future path KL from each state
+
     @property
     def returns(self) -> np.ndarray:
         """Reward, SOFA exposure, dose exposure in experiment table order."""
@@ -95,8 +97,8 @@ def trajectory_kl(model: Model, mu) -> float:
     return max(float(rel_entr(mu, reference).sum()), 0.0)
 
 
-def evaluate(model: Model, policy):
-    """Reuse one LU factorization for three values and the adjoint visit counts."""
+def evaluate(model: Model, policy, *, with_kl=False):
+    """Solve reward, costs, optional path KL and adjoint visits with one factorization."""
     policy = np.asarray(policy, dtype=float)
     if (
         policy.shape != model.r.shape
@@ -115,6 +117,15 @@ def evaluate(model: Model, policy):
     policy_transition = cast(sparse.csr_matrix, weights @ model.edge_transition)
     signals = np.column_stack((model.r, model.C.T))
     rhs = weights @ signals
+    if with_kl:
+        if model.gamma != 1 or np.any((policy > 0) & (model.expert == 0)):
+            raise ValueError(
+                "KL evaluation requires gamma=1 and positive prior on policy support"
+            )
+        local_kl = np.bincount(
+            model.states, rel_entr(policy, model.expert), minlength=model.n
+        )
+        rhs = np.column_stack((rhs, local_kl))
     # The small ICU system incurs substantial fill-in under sparse LU. Retain
     # sparse storage for larger state spaces to bound the dense working set.
     if model.n <= 1024:
@@ -131,15 +142,16 @@ def evaluate(model: Model, policy):
         factor = splu(system)
         values = factor.solve(rhs)
         nu = factor.solve(model.d0, trans="T")
-    q_values = signals + model.gamma * (model.edge_transition @ values)
+    q_values = signals + model.gamma * (model.edge_transition @ values[:, :3])
     returns = model.d0 @ values
     return Evaluation(
         edge_occupancy=policy * nu[model.states],
         state_occupancy=nu,
         reward_return=float(returns[0]),
-        cost_returns=returns[1:],
+        cost_returns=returns[1:3],
         reward_value=values[:, 0],
-        cost_values=values[:, 1:].T,
+        cost_values=values[:, 1:3].T,
+        kl_value=values[:, 3] if with_kl else None,
         reward_q=q_values[:, 0],
         cost_q=q_values[:, 1:].T,
     )

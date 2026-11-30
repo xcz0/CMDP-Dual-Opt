@@ -17,13 +17,10 @@ from ..mdp_ops import (
     evaluate,
     finite_kl_support,
     recover_policy,
-    trajectory_kl,
     trajectory_kl_dual,
 )
 from .common import SolverResult, budget_vector
-
-
-REFERENCE_TOL = 1e-8
+from .exp_common import REFERENCE_TOL, policy_metrics, trajectory_budgets, zero_radius
 
 
 @dataclass
@@ -66,22 +63,6 @@ def _cone_problem(model, budgets, kl_budget, reachable, edges, *, margin_scales=
     settings.direct_solve_method = "qdldl"
     settings.tol_gap_abs = settings.tol_gap_rel = settings.tol_feas = 1e-9
     return DefaultSolver(sparse.csc_matrix((len(q), len(q))), q, A, b, cones, settings)
-
-
-def policy_metrics(model, evaluation, budgets, kl_budget) -> dict:
-    """Evaluate all three budgets in their original units for one policy."""
-    kl = trajectory_kl(model, evaluation.edge_occupancy)
-    deviations = np.r_[evaluation.cost_returns - budgets, kl - kl_budget]
-    return dict(
-        reward=evaluation.reward_return,
-        clinical_costs=evaluation.cost_returns,
-        trajectory_kl=kl,
-        budget_deviations=deviations,
-        budget_violation=float(np.maximum(0, deviations).max()),
-        policy_flow_residual=float(
-            np.max(np.abs(model.B @ evaluation.edge_occupancy - model.d0))
-        ),
-    )
 
 
 def slater_witness(model, budgets, *, kl_budget):
@@ -226,31 +207,19 @@ def _kkt_certificate(
 
 def solve(model, budgets, *, kl_budget):
     """Maximize survival under SOFA, dose and path KL budgets (in this order)."""
-    budgets = budget_vector(budgets)
-    if model.gamma != 1:
-        raise ValueError("trajectory KL requires gamma=1")
-    if not np.isfinite(kl_budget) or kl_budget < 0:
-        raise ValueError("kl_budget must be finite and nonnegative")
-    diagnostics: dict
+    limits = trajectory_budgets(model, budgets, kl_budget)
+    budgets = limits[:2]
     if kl_budget == 0:
-        evaluation = evaluate(model, model.expert)
-        diagnostics = dict(
-            method="zero_kl",
-            kkt=None,
-            bellman=None,
-            **policy_metrics(model, evaluation, budgets, kl_budget),
-        )
-        if diagnostics["budget_violation"] > REFERENCE_TOL:
-            return ExpResult(None, None, None, [], "infeasible", diagnostics)
+        analytic = zero_radius(model, limits)
         return ExpResult(
-            model.expert.copy(),
-            evaluation.edge_occupancy,
+            analytic.policy,
+            analytic.edge_occupancy,
             None,
             [],
-            "optimal",
-            diagnostics,
+            analytic.status,
+            dict(analytic.diagnostics, method="zero_kl", kkt=None, bellman=None),
         )
-
+    diagnostics: dict
     reachable, edges = finite_kl_support(model)
     n = int(reachable.sum())
     solution = _cone_problem(model, budgets, kl_budget, reachable, edges).solve()
@@ -307,7 +276,6 @@ def solve(model, budgets, *, kl_budget):
     if not np.isfinite(errors).all() or max(errors) > REFERENCE_TOL:
         return ExpResult(None, None, None, [], "inaccurate", diagnostics)
     prices = np.asarray(solution.z[2 * n : 2 * n + 3])
-    limits = np.r_[budgets, kl_budget]
     kkt, arrays = _kkt_certificate(
         model,
         limits,

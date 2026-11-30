@@ -5,7 +5,7 @@ from time import perf_counter
 
 import numpy as np
 
-from ..mdp_ops import evaluate, recover_policy, state_softmax
+from ..mdp_ops import evaluate, recover_policy, state_softmax, trajectory_kl
 
 
 @dataclass
@@ -41,7 +41,7 @@ def validate_iterations(max_iter, log_every, **steps):
 
 
 def trace_row(iteration, start, J, multipliers, budgets):
-    return dict(
+    row = dict(
         iteration=iteration,
         elapsed=perf_counter() - start,
         reward=float(J[0]),
@@ -52,6 +52,10 @@ def trace_row(iteration, start, J, multipliers, budgets):
         lambda1=float(multipliers[0]),
         lambda2=float(multipliers[1]),
     )
+
+    if len(multipliers) == 3:
+        row["tau"] = float(multipliers[2])
+    return row
 
 
 def project_multipliers(multipliers, step, costs, budgets, scale):
@@ -69,13 +73,24 @@ class PolicyRun:
     """Record outer iterates and recover averaged policies at requested checkpoints."""
 
     def __init__(
-        self, model, budgets, max_iter, log_every, checkpoints=(), *, average=False
+        self,
+        model,
+        budgets,
+        max_iter,
+        log_every,
+        checkpoints=(),
+        *,
+        average=False,
+        with_kl=False,
     ):
         start = perf_counter()
-        # KL updates need positive initial mass even when tau_hard is zero.
+        # LP mirror steps may explore zero-prior edges; finite path KL excludes them.
         self.logits = np.log(np.where(model.expert > 0, model.expert, 1e-12))
+        self.with_kl = with_kl
+        if with_kl:
+            self.logits[model.expert == 0] = -np.inf
         self.policy = state_softmax(model, self.logits)
-        self.evaluation = evaluate(model, self.policy)
+        self.evaluation = evaluate(model, self.policy, with_kl=with_kl)
         mu_sum = np.zeros_like(self.logits) if average else None
         self.model = model
         self.budgets = budgets
@@ -99,7 +114,7 @@ class PolicyRun:
         self.diagnostic_s = 0.0
         self.init_s = perf_counter() - start
 
-        self.record(0, 0, np.zeros(2))
+        self.record(0, 0, np.zeros(len(budgets)))
 
     def advantage(self, budget_multipliers):
         evaluation = self.evaluation
@@ -112,7 +127,7 @@ class PolicyRun:
     def advance(self, logit_step):
         self.logits += logit_step
         self.policy = state_softmax(self.model, self.logits)
-        self.evaluation = evaluate(self.model, self.policy)
+        self.evaluation = evaluate(self.model, self.policy, with_kl=self.with_kl)
 
     def record(self, iteration, updates, prices):
         evaluation = self.evaluation
@@ -126,6 +141,9 @@ class PolicyRun:
 
         tick = perf_counter()
         row = trace_row(iteration, self.start, evaluation.returns, prices, self.budgets)
+        if self.with_kl:
+            row["trajectory_kl"] = trajectory_kl(self.model, evaluation.edge_occupancy)
+            row["violation_kl"] = row["trajectory_kl"] - self.budgets[2]
         row.update(evaluations=1 + updates, updates=updates)
         variants = {"last": self.policy}
         save_policy = iteration in self.milestones
@@ -162,6 +180,8 @@ class PolicyRun:
         ):
             row[f"{key}_reward"] = self.model.r @ mu
             row[f"{key}_cost1"], row[f"{key}_cost2"] = self.model.C @ mu
+            if self.with_kl:
+                row[f"{key}_trajectory_kl"] = trajectory_kl(self.model, mu)
             if save_policy:
                 variants[key] = recover_policy(self.model, mu)
 

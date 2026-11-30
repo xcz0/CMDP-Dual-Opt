@@ -70,6 +70,18 @@ def recover_policy(model: Model, mu):
     )
 
 
+def finite_kl_support(model):
+    """Finite path KL permits only trajectories supported by the clinician."""
+    reachable = model.d0 > 0
+    transition = model.edge_transition.astype(bool).T
+    while True:
+        edges = reachable[model.states] & (model.expert > 0)
+        expanded = reachable | (transition @ edges)
+        if np.array_equal(reachable, expanded):
+            return reachable, edges
+        reachable = expanded
+
+
 def trajectory_kl(model: Model, mu) -> float:
     """Return the undiscounted path KL to the safe clinician, in nats per episode."""
     if model.gamma != 1:
@@ -172,3 +184,85 @@ def fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12):
     raise RuntimeError(
         f"Dual policy iteration failed Bellman residual check: {residual}"
     )
+
+
+@dataclass
+class TrajectoryDual:
+    """Fixed-price optimum. At zero KL price the slack is a subgradient."""
+
+    objective: float
+    value: np.ndarray
+    policy: np.ndarray
+    budget_slack: np.ndarray
+    bellman_residual: float
+
+
+def trajectory_kl_dual(model, budgets, prices, *, tol=1e-12) -> TrajectoryDual:
+    """Evaluate the three-price dual by regularized policy iteration on finite-KL paths."""
+    budgets = np.asarray(budgets, dtype=float)
+    prices = np.asarray(prices, dtype=float)
+    if model.gamma != 1:
+        raise ValueError("trajectory KL requires gamma=1")
+    if budgets.shape != (3,) or not np.isfinite(budgets).all() or budgets[2] < 0:
+        raise ValueError("expected three finite budgets with a nonnegative KL radius")
+    if prices.shape != (3,) or not np.isfinite(prices).all() or (prices < 0).any():
+        raise ValueError("expected three finite nonnegative prices")
+    if not np.isfinite(tol) or tol <= 0:
+        raise ValueError("Bellman residual tolerance must be positive and finite")
+
+    reachable, edges = finite_kl_support(model)
+    states = (reachable.cumsum() - 1)[model.states[edges]]
+    starts = np.flatnonzero(np.r_[True, np.diff(states) != 0])
+    prior = model.expert[edges]
+    reward = model.r[edges] - prices[:2] @ model.C[:, edges]
+    tau = prices[2]
+    transition = model.edge_transition[edges][:, reachable]
+    flow = model.B[reachable][:, edges]
+    edge_ids = np.arange(len(prior))
+    value = np.zeros(flow.shape[0])
+
+    for _ in range(1000):
+        q = reward + transition @ value
+        best = np.maximum.reduceat(q, starts)
+        if tau > 0:
+            # Subtract max Q before dividing. This remains stable near the hard limit.
+            with np.errstate(over="ignore", under="ignore"):
+                centered = (q - best[states]) / tau
+                weights_exp = prior * np.exp(centered)
+            total = np.add.reduceat(weights_exp, starts)
+            greedy = weights_exp / total[states]
+            log_total = np.log(total)
+            # At large temperatures a sum close to one loses the small Q differences.
+            near_one = total > 0.5
+            change = np.add.reduceat(prior * np.expm1(centered), starts)
+            log_total[near_one] = np.log1p(change[near_one])
+            target = best + tau * log_total
+        else:
+            greedy = np.zeros_like(prior)
+            winners = np.minimum.reduceat(
+                np.where(q == best[states], edge_ids, len(prior)), starts
+            )
+            greedy[winners] = 1
+            target = best
+        residual = float(np.max(np.abs(target - value)))
+        if residual <= tol:
+            full_value = np.zeros(model.n)
+            full_value[reachable] = value
+            full_policy = model.expert.copy()
+            full_policy[edges] = greedy
+            evaluation = evaluate(model, full_policy)
+            costs = np.r_[
+                evaluation.cost_returns, trajectory_kl(model, evaluation.edge_occupancy)
+            ]
+            return TrajectoryDual(
+                float(model.d0 @ full_value + budgets @ prices),
+                full_value,
+                full_policy,
+                budgets - costs,
+                residual,
+            )
+        # The Newton step for T(V) - V exactly evaluates the greedy policy.
+        weights = sparse.csr_matrix((greedy, (states, edge_ids)), shape=flow.shape)
+        delta = spsolve((weights @ flow.T).tocsc(), target - value)
+        value += np.asarray(delta)
+    raise RuntimeError(f"Trajectory KL dual failed Bellman residual check: {residual}")

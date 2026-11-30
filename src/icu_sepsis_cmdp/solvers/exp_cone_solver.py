@@ -1,5 +1,7 @@
 """Reference occupancy solver with clinical budgets and a trajectory KL bound."""
 
+from dataclasses import dataclass, field
+
 from clarabel.clarabel import (
     DefaultSettings,
     DefaultSolver,
@@ -9,27 +11,27 @@ from clarabel.clarabel import (
 )
 import numpy as np
 from scipy import sparse
+from scipy.special import rel_entr
 
-from ..mdp_ops import evaluate, recover_policy, trajectory_kl
+from ..mdp_ops import (
+    evaluate,
+    finite_kl_support,
+    recover_policy,
+    trajectory_kl,
+    trajectory_kl_dual,
+)
 from .common import SolverResult, budget_vector
 
 
 REFERENCE_TOL = 1e-8
 
 
-def _reachable_support(model):
-    """Finite path KL permits only trajectories supported by the clinician."""
-    reachable = model.d0 > 0
-    transition = model.edge_transition.astype(bool).T
-    while True:
-        edges = reachable[model.states] & (model.expert > 0)
-        expanded = reachable | (transition @ edges)
-        if np.array_equal(reachable, expanded):
-            return reachable, edges
-        reachable = expanded
+@dataclass
+class ExpResult(SolverResult):
+    certificate_arrays: dict[str, np.ndarray] = field(default_factory=dict)
 
 
-def _cone_problem(model, budgets, kl_budget, reachable, edges):
+def _cone_problem(model, budgets, kl_budget, reachable, edges, *, margin_scales=None):
     # Variables are (mu, t, nu) on reachable support, in per-episode units.
     n, m = np.count_nonzero(reachable), np.count_nonzero(edges)
     states = (reachable.cumsum() - 1)[model.states[edges]]
@@ -52,6 +54,11 @@ def _cone_problem(model, budgets, kl_budget, reachable, edges):
     A = sparse.vstack((flow, marginal, clinical, kl_row, exp_rows), format="csc")
     b = np.r_[model.d0[reachable], np.zeros(n), budgets, kl_budget, np.zeros(3 * m)]
     q = np.r_[-model.r[edges], np.zeros(m + n)]
+    if margin_scales is not None:
+        # Phase I maximizes a free common margin. Equalities and cone rows stay fixed.
+        margin_column = np.r_[np.zeros(2 * n), margin_scales, np.zeros(3 * m)]
+        A = sparse.hstack((A, margin_column[:, None]), format="csc")
+        q = np.r_[np.zeros_like(q), -1.0]
     cones = [ZeroConeT(2 * n), NonnegativeConeT(3)]
     cones.extend(ExponentialConeT() for _ in range(m))
     settings = DefaultSettings()
@@ -61,7 +68,7 @@ def _cone_problem(model, budgets, kl_budget, reachable, edges):
     return DefaultSolver(sparse.csc_matrix((len(q), len(q))), q, A, b, cones, settings)
 
 
-def policy_metrics(model, evaluation, budgets, kl_budget):
+def policy_metrics(model, evaluation, budgets, kl_budget) -> dict:
     """Evaluate all three budgets in their original units for one policy."""
     kl = trajectory_kl(model, evaluation.edge_occupancy)
     deviations = np.r_[evaluation.cost_returns - budgets, kl - kl_budget]
@@ -77,6 +84,146 @@ def policy_metrics(model, evaluation, budgets, kl_budget):
     )
 
 
+def slater_witness(model, budgets, *, kl_budget):
+    """Verify strict feasibility on the reachable positive-prior face."""
+    budgets = budget_vector(budgets)
+    if model.gamma != 1 or not np.isfinite(kl_budget) or kl_budget < 0:
+        raise ValueError(
+            "Slater verification requires gamma=1 and a finite nonnegative KL budget"
+        )
+    if kl_budget == 0:
+        return {"status": "no_strict_witness", "reason": "zero_kl_radius"}, {}
+    reachable, edges = finite_kl_support(model)
+    limits = np.r_[budgets, kl_budget]
+    scales = np.maximum(1.0, abs(limits))
+    phase = _cone_problem(
+        model, budgets, kl_budget, reachable, edges, margin_scales=scales
+    ).solve()
+    report: dict = {"status": "unverified", "solver_status": str(phase.status)}
+    if str(phase.status) not in ("Solved", "AlmostSolved"):
+        return report, {}
+    margin = float(phase.x[-1])
+    report["phase_margin"] = margin
+    if margin <= REFERENCE_TOL:
+        return report, {}
+
+    mu = np.zeros(len(edges))
+    mu[edges] = np.maximum(phase.x[: edges.sum()], 0)
+    candidate = evaluate(model, recover_policy(model, mu))
+    clinician = evaluate(model, model.expert)
+    slack = budgets - candidate.cost_returns
+    if np.min(slack / scales[:2]) <= REFERENCE_TOL:
+        return report, {}
+    # Preserve at least half of each clinical slack when mixing occupancies.
+    increase = clinician.cost_returns - candidate.cost_returns
+    alpha = 0.5 / max(1.0, float(np.max(increase / slack)))
+    mixed = (1 - alpha) * candidate.edge_occupancy + alpha * clinician.edge_occupancy
+    witness = evaluate(model, recover_policy(model, mixed))
+    metrics = policy_metrics(model, witness, budgets, kl_budget)
+    slack = -metrics["budget_deviations"]
+    mass = witness.edge_occupancy[edges]
+    reference = witness.state_occupancy[model.states[edges]] * model.expert[edges]
+    entropy = rel_entr(mass, reference)
+    t = entropy + slack[2] / (2 * len(mass))
+    report.update(
+        budget_slack=slack,
+        clinician_fraction=alpha,
+        flow_residual=metrics["policy_flow_residual"],
+        min_edge_mass=float(mass.min()),
+        min_epigraph_slack=float(np.min(t - entropy)),
+        epigraph_budget_slack=float(kl_budget - t.sum()),
+    )
+    if (
+        np.min(slack / scales) > REFERENCE_TOL
+        and report["flow_residual"] <= REFERENCE_TOL
+        and mass.min() > 0
+        and report["min_epigraph_slack"] > 0
+        and report["epigraph_budget_slack"] > 0
+    ):
+        report["status"] = "verified"
+        return report, {
+            "slater_occupancy": witness.edge_occupancy,
+            "slater_t": t,
+            "support_edges": np.flatnonzero(edges),
+        }
+    return report, {}
+
+
+def _exp_violation(x, y, z):
+    """Coordinate violations of the closed exponential cone, avoiding exp overflow."""
+    violation = np.maximum.reduce((np.zeros_like(x), -y, -z))
+    # For x <= 0 the exponential is bounded; y = 0 uses the closure x <= 0.
+    mask = (y > 0) & (x <= 0)
+    with np.errstate(over="ignore", under="ignore"):
+        violation[mask] = np.maximum(
+            violation[mask], y[mask] * np.exp(x[mask] / y[mask]) - z[mask]
+        )
+    mask = (y > 0) & (x > 0)
+    # A positive x requires z >= y and x <= y log(z/y).
+    violation[mask] = np.maximum.reduce(
+        (
+            violation[mask],
+            y[mask] - z[mask],
+            x[mask] + rel_entr(y[mask], np.maximum(y[mask], z[mask])),
+        )
+    )
+    return float(np.maximum(violation, np.where(y <= 0, x, 0)).max())
+
+
+def _kkt_certificate(
+    model, limits, reachable, edges, solution, evaluation, policy_slack
+) -> tuple[dict, dict[str, np.ndarray]]:
+    n, m = int(reachable.sum()), int(edges.sum())
+    mu, t, nu = np.split(np.asarray(solution.x), [m, 2 * m])
+    flow_dual, marginal_dual, prices, cone = np.split(
+        np.asarray(solution.z), [n, 2 * n, 2 * n + 3]
+    )
+    u, v, w = cone.reshape(m, 3).T
+    states = (reachable.cumsum() - 1)[model.states[edges]]
+    prior = model.expert[edges]
+    flow = model.B[reachable][:, edges]
+    clinical = model.C[:, edges]
+    reference = nu[states] * prior
+    cone_slack = limits - np.r_[clinical @ mu, t.sum()]
+    stationarity = np.r_[
+        flow.T @ flow_dual
+        + marginal_dual[states]
+        + clinical.T @ prices[:2]
+        - model.r[edges]
+        - v,
+        prices[2] + u,
+        -marginal_dual - np.bincount(states, prior * w),
+    ]
+    objective = float(model.d0[reachable] @ flow_dual + limits @ prices)
+    report = dict(
+        flow_residual=float(np.max(abs(flow @ mu - model.d0[reachable]))),
+        marginal_residual=float(np.max(abs(np.bincount(states, mu) - nu))),
+        cone_budget_slack=cone_slack,
+        cone_budget_complementarity=prices * cone_slack,
+        primal_cone_violation=_exp_violation(-t, mu, reference),
+        price_violation=float(max(0, -prices.min())),
+        dual_cone_violation=_exp_violation(-v, -u, np.e * w),
+        stationarity_residual=float(np.max(abs(stationarity))),
+        max_edge_complementarity=float(np.max(abs(-t * u + mu * v + reference * w))),
+        policy_budget_slack=policy_slack,
+        policy_budget_complementarity=prices * policy_slack,
+        dual_objective=objective,
+        duality_gap=objective - evaluation.reward_return,
+    )
+    arrays = dict(
+        reachable_states=np.flatnonzero(reachable),
+        support_edges=np.flatnonzero(edges),
+        cone_mu=mu,
+        cone_t=t,
+        cone_nu=nu,
+        cone_dual=cone.reshape(m, 3),
+        cone_flow_dual=flow_dual,
+        cone_marginal_dual=marginal_dual,
+        budget_multipliers=prices,
+    )
+    return report, arrays
+
+
 def solve(model, budgets, *, kl_budget):
     """Maximize survival under SOFA, dose and path KL budgets (in this order)."""
     budgets = budget_vector(budgets)
@@ -88,11 +235,14 @@ def solve(model, budgets, *, kl_budget):
     if kl_budget == 0:
         evaluation = evaluate(model, model.expert)
         diagnostics = dict(
-            method="zero_kl", **policy_metrics(model, evaluation, budgets, kl_budget)
+            method="zero_kl",
+            kkt=None,
+            bellman=None,
+            **policy_metrics(model, evaluation, budgets, kl_budget),
         )
         if diagnostics["budget_violation"] > REFERENCE_TOL:
-            return SolverResult(None, None, None, [], "infeasible", diagnostics)
-        return SolverResult(
+            return ExpResult(None, None, None, [], "infeasible", diagnostics)
+        return ExpResult(
             model.expert.copy(),
             evaluation.edge_occupancy,
             None,
@@ -101,7 +251,7 @@ def solve(model, budgets, *, kl_budget):
             diagnostics,
         )
 
-    reachable, edges = _reachable_support(model)
+    reachable, edges = finite_kl_support(model)
     n = int(reachable.sum())
     solution = _cone_problem(model, budgets, kl_budget, reachable, edges).solve()
     raw_status = str(solution.status)
@@ -132,7 +282,7 @@ def solve(model, budgets, *, kl_budget):
             "MaxIterations": "iteration_limit",
             "MaxTime": "time_limit",
         }.get(raw_status, "failed")
-        return SolverResult(None, None, None, [], status, diagnostics)
+        return ExpResult(None, None, None, [], status, diagnostics)
 
     mu = np.zeros(len(edges))
     mu[edges] = np.asarray(solution.x[: np.count_nonzero(edges)])
@@ -155,8 +305,62 @@ def solve(model, budgets, *, kl_budget):
         abs(diagnostics["duality_gap"]),
     ]
     if not np.isfinite(errors).all() or max(errors) > REFERENCE_TOL:
-        return SolverResult(None, None, None, [], "inaccurate", diagnostics)
+        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
     prices = np.asarray(solution.z[2 * n : 2 * n + 3])
-    return SolverResult(
-        policy, evaluation.edge_occupancy, prices, [], "optimal", diagnostics
+    limits = np.r_[budgets, kl_budget]
+    kkt, arrays = _kkt_certificate(
+        model,
+        limits,
+        reachable,
+        edges,
+        solution,
+        evaluation,
+        -diagnostics["budget_deviations"],
+    )
+    # Keep the raw prices in the cone certificate. Bellman requires nonnegative prices.
+    bellman_prices = np.maximum(prices, 0)
+    try:
+        dual = trajectory_kl_dual(model, limits, bellman_prices)
+    except RuntimeError as error:
+        diagnostics.update(kkt=kkt, bellman={"error": str(error)})
+        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+    visits = evaluation.state_occupancy
+    tv = 0.5 * (visits[model.states] @ abs(policy - dual.policy)) / visits.sum()
+    diagnostics.update(
+        kkt=kkt,
+        bellman=dict(
+            objective=dual.objective,
+            duality_gap=dual.objective - evaluation.reward_return,
+            residual=dual.bellman_residual,
+            prices=bellman_prices,
+            kl_price_above_tolerance=bool(prices[2] > REFERENCE_TOL),
+            budget_slack=dual.budget_slack,
+            visit_weighted_policy_tv=float(tv),
+        ),
+    )
+    errors = [
+        kkt["flow_residual"],
+        kkt["marginal_residual"],
+        max(0, -kkt["cone_budget_slack"].min()),
+        kkt["primal_cone_violation"],
+        kkt["price_violation"],
+        kkt["dual_cone_violation"],
+        kkt["stationarity_residual"],
+        kkt["max_edge_complementarity"],
+        np.max(abs(kkt["cone_budget_complementarity"])),
+        np.max(abs(kkt["policy_budget_complementarity"])),
+        abs(kkt["duality_gap"]),
+        abs(diagnostics["bellman"]["duality_gap"]),
+    ]
+    if not np.isfinite(errors).all() or max(errors) > REFERENCE_TOL:
+        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+    arrays.update(bellman_value=dual.value, bellman_policy=dual.policy)
+    return ExpResult(
+        policy,
+        evaluation.edge_occupancy,
+        prices,
+        [],
+        "optimal",
+        diagnostics,
+        certificate_arrays=arrays,
     )

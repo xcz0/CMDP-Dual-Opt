@@ -8,6 +8,15 @@ from icu_sepsis_cmdp.mdp_ops import evaluate
 from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
 
 
+def policy_structure(model, occupancy):
+    counts = np.bincount(model.states[occupancy > 1e-9], minlength=model.n)
+    return dict(
+        occupancy_threshold=1e-9,
+        randomized_states=int(np.count_nonzero(counts > 1)),
+        extra_actions=int(np.maximum(counts - 1, 0).sum()),
+    )
+
+
 def main():
     cli = parser(__doc__)
     cli.add_argument("--budget-factor", type=float, default=0.9)
@@ -38,6 +47,16 @@ def main():
                 budget_violation="Infinity",
                 budget_deviations=[*lp_row["budget_deviations"][:2], "Infinity"],
             )
+    if lp.edge_occupancy is not None:
+        lp_row["structure"] = policy_structure(model, lp.edge_occupancy)
+    slater, witness_arrays = exp_cone_solver.slater_witness(
+        model, budgets, kl_budget=args.kl_budget
+    )
+    exp_row = dict(
+        status=exp.status, budget_multipliers=exp.budget_multipliers, **exp.diagnostics
+    )
+    if exp.edge_occupancy is not None:
+        exp_row["structure"] = policy_structure(model, exp.edge_occupancy)
     report = {
         "config": {**config(args), "clarabel": clarabel.__version__},
         "safe_pairs": len(model.states),
@@ -47,17 +66,16 @@ def main():
             model, expert, budgets, args.kl_budget
         ),
         "lp": lp_row,
-        "exp": {
-            "status": exp.status,
-            "budget_multipliers": exp.budget_multipliers,
-            **exp.diagnostics,
-        },
+        "exp": exp_row,
+        "slater": slater,
     }
     output = args.out_dir / "exp_reference.json"
     write_json(output, report)
     arrays = dict(states=model.states, actions=model.actions, status=exp.status)
     if exp.status == "optimal":
         arrays.update(policy=exp.policy, edge_occupancy=exp.edge_occupancy)
+    arrays.update(exp.certificate_arrays)
+    arrays.update(witness_arrays)
     np.savez_compressed(args.out_dir / "exp_reference.npz", **arrays)
     print(f"EXP {exp.status} ({output})")
     if exp.status not in ("infeasible", "optimal") or lp.status not in (

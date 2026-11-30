@@ -319,3 +319,79 @@ def plot_pareto(rows, baselines, out_dir):
     contour.set_title("LP value on the budget grid")
     _legend(fig, contour)
     return (_save(fig, out_dir, "pareto.png"),)
+
+
+def plot_exp_benchmark(rows, references, out_dir):
+    """Side-by-side LP/EXP last iterates, with signed gaps and native budget units."""
+    budgets = ("High-SOFA steps", "Weighted dose steps", "Trajectory KL (nat)")
+    groups = defaultdict(list)
+    for row in rows:
+        if row["variant"] == "last":
+            groups[row["problem"], row["method"]].append(row)
+    for filename, title, fields, labels in (
+        (
+            "duality_gap.png",
+            "Fixed-price Bellman bound minus last policy reward",
+            ("duality_gap",),
+            ("Signed gap",),
+        ),
+        (
+            "budget_deviations.png",
+            "Last policy cost minus budget",
+            ("violation1", "violation2", "violation_kl"),
+            budgets,
+        ),
+        (
+            "multipliers.png",
+            "Budget prices at the last iterate",
+            ("lambda1", "lambda2", "tau"),
+            tuple("Price / " + unit for unit in budgets),
+        ),
+    ):
+        fig = Figure(figsize=(10, 3 * len(fields) + 1), layout="constrained")
+        axes = fig.subplots(len(fields), 2, squeeze=False, sharex=True, sharey="row")
+        for column, problem in enumerate(("LP", "EXP")):
+            axes[0, column].set_title(problem)
+            for i, (field, label) in enumerate(zip(fields, labels, strict=True)):
+                ax = axes[i, column]
+                if problem == "LP" and i == 2:
+                    ax.set_axis_off()
+                    continue
+                for method, color in (("NPG-PD", "C0"), ("ADMM", "C1")):
+                    points = groups[problem, method]
+                    if not points:
+                        continue
+                    steps, values = _column(points, "iteration"), _column(points, field)
+                    ax.plot(steps, values, color=color, label=method, lw=1.4)
+                    if field == "duality_gap":
+                        feasible = np.array([r["feasible"] for r in points], dtype=bool)
+                        ax.scatter(steps[feasible], values[feasible], color=color, s=6)
+                if not any(groups[problem, m] for m in ("NPG-PD", "ADMM")):
+                    ax.text(
+                        0.5,
+                        0.5,
+                        references[problem]["status"] + " (no iterates)",
+                        transform=ax.transAxes,
+                        ha="center",
+                    )
+                if filename == "multipliers.png":
+                    prices = references[problem]["prices"]
+                    if prices is not None:
+                        ax.axhline(
+                            prices[i], color=".4", ls=":", label="Reference price"
+                        )
+                else:
+                    ax.axhline(0, color=".6", lw=0.6)
+                    ax.set_yscale("symlog", linthresh=1e-8)
+                ax.grid(alpha=0.2)
+                ax.set(xlabel="Updates", ylabel=label)
+                ax.set_xscale("symlog", linthresh=50)
+        fig.suptitle(
+            title + (" (dots indicate feasibility)" if len(fields) == 1 else "")
+        )
+        handles, names = axes[0, 1].get_legend_handles_labels()
+        if not names:
+            handles, names = axes[0, 0].get_legend_handles_labels()
+        if names:
+            fig.legend(handles, names, loc="outside lower center", ncols=len(names))
+        _save(fig, out_dir, filename)

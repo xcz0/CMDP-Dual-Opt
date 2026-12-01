@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 数据加载与模型审计 | 官方表校验、安全动作集构建、递归吸收性验证、基线评估 | 已完成 | `src/icu_sepsis_cmdp/env_loader.py`、`experiments/data_audit.py` |
 | 数学建模与对偶理论 | 双临床预算 LP（强对偶/KKT/有限随机化）+ 三预算轨迹 KL EXP（Slater 命题/非对称锥对偶/Softmax-Bellman 等价） | 已完成 | [数学建模与对偶理论](theory/math_modeling.md) |
-| 精确参考求解器 | HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算与 Bellman 价格精修） | 已完成 | `solvers/lp_exact.py`、`solvers/exp_cone_solver.py` |
+| 精确参考求解器 | HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算与 Bellman 价格精修） | 已完成 | `solvers/lp/exact.py`、`solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
 | 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP | 已完成 | [求解算法设计](theory/algorithms.md) |
 | 核心数值实验与图表 | 临床双预算基准与双轨计时、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、LP vs EXP 末次迭代对照、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`docs/figures/` |
 

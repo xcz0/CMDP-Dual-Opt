@@ -11,10 +11,10 @@
 | [`conftest.py`](conftest.py) | 注册 Hypothesis Profile（`default` / `thorough` / `ci`），提供共享解析模型夹具（`one_step_model`、`sequential_model`、`binary_model`、`two_state_model`）及合成表目录工厂 `make_loader_dir` |
 | [`strategies.py`](strategies.py) | Hypothesis 属性生成器与通用辅助函数（`make_model`、`policy_from_logits`、`exp_cone_violation`） |
 | [`test_env_loader.py`](test_env_loader.py) | `env_loader.py`：动作剂量编码双射（Hypothesis）、禁用动作掩码与剂量权重、零医生质量安全回退、非吸收性校验与非法超参拦截 |
-| [`test_mdp_ops.py`](test_mdp_ops.py) | `mdp_ops.py`：`evaluate` 流守恒/Bellman 方程/`recover_policy` 往返一致性、`state_softmax` 平移不变性与 `-inf` 掩码、`trajectory_kl` 与 `with_kl=True` 一致性、`fixed_price_dual` 弱对偶与确定性枚举对齐、`trajectory_kl_dual` 弱对偶/Boltzmann 闭式解与包络梯度 |
-| [`test_exp_projection.py`](test_exp_projection.py) | `solvers/exp_projection.py`：三维指数锥欧氏投影 Moreau 正交分解（含跨数量级缩放与极端射线）、原始锥与极锥 KKT 几何成员关系、幂等性、正齐次性、非扩张性与非法输入拦截 |
-| [`test_lp_solvers.py`](test_lp_solvers.py) | LP 求解器：`lp_exact` 强对偶/KKT/Altman 有限随机化/`action_caps` 条件限幅、`pd_pg` 有限差分单步梯度、`npg_pd` 均匀/尾平均占有测度守恒、`alm_npg` 单步有效乘子更新、`normalize=True` 缩放等价性，以及 `admm_lp` 固定/自适应超松弛收敛至 `lp_exact` |
-| [`test_exp_solvers.py`](test_exp_solvers.py) | EXP 求解器：`exp_cone_solver` 强对偶/KKT/Bellman 间隙/KL 半径单调性/大半径 LP 极限/零先验与不可达状态保护、`slater_witness` 严格可行见证、`refine_prices` 活性 KL 价格精修、`npg_pd_exp` 大半径匹配 `npg_pd` 与未来 KL 镜面更新、`admm_exp._AffineProjection` 约化稀疏投影对齐显式稠密解，以及活性 KL 边界收敛与领域守卫 |
+| [`test_mdp_ops.py`](test_mdp_ops.py) | `core/`（`evaluation`、`kl`、`duals`）：`evaluate` 流守恒/Bellman 方程/`recover_policy` 往返一致性、`state_softmax` 平移不变性与 `-inf` 掩码、`trajectory_kl` 与 `with_kl=True` 一致性、`fixed_price_dual` 弱对偶与确定性枚举对齐、`trajectory_kl_dual` 弱对偶/Boltzmann 闭式解与包络梯度 |
+| [`test_exp_projection.py`](test_exp_projection.py) | `solvers/exp/projection.py`：三维指数锥欧氏投影 Moreau 正交分解（含跨数量级缩放与极端射线）、原始锥与极锥 KKT 几何成员关系、幂等性、正齐次性、非扩张性与非法输入拦截 |
+| [`test_lp_solvers.py`](test_lp_solvers.py) | LP 求解器（`solvers/lp/`）：`exact` 强对偶/KKT/Altman 有限随机化/`action_caps` 条件限幅、`pd_pg` 有限差分单步梯度、`npg_pd` 均匀/尾平均占有测度守恒、`alm_npg` 单步有效乘子更新、`normalize=True` 缩放等价性，以及 `admm` 固定/自适应超松弛收敛至 `exact` |
+| [`test_exp_solvers.py`](test_exp_solvers.py) | EXP 求解器（`solvers/exp/`）：`cone_exact` 强对偶/KKT/Bellman 间隙/KL 半径单调性/大半径 LP 极限/零先验与不可达状态保护、`slater_witness` 严格可行见证、`certificates.refine_prices` 活性 KL 价格精修、`npg_pd` 大半径匹配 LP `npg_pd` 与未来 KL 镜面更新、`admm._AffineProjection` 约化稀疏投影对齐显式稠密解，以及活性 KL 边界收敛与领域守卫 |
 
 ---
 

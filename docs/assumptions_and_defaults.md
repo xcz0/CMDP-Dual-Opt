@@ -14,7 +14,7 @@
    - **安全医生（Safe expert, $\pi_0$）**：将医生策略限制在安全动作集 $\mathcal{A}_{\text{safe}}(s)$ 内后逐状态重新归一化（若某状态安全集上原医生质量为零，则退回容许集中概率最大的动作并赋予概率 1）。**所有优化基准与预算比例均以安全医生为参照**。
 5. **不可达状态回退规则**：由占有测度恢复策略时，若某状态边缘访问量 $\nu(s) = 0$，策略回退至安全医生 $\pi_0(\cdot \mid s)$。
 6. **轨迹 KL 定义域假设**：轨迹 KL 仅在无折扣情形（$\gamma = 1$）下定义；有限 KL 要求候选策略在零医生先验边上的占有量为零，因此 EXP 求解器将变量限定在从 $d_0$ 出发、仅沿 $\pi_0 > 0$ 边可达的支撑集 $\mathcal{E}_+$ 上（`finite_kl_support`）。
-7. **局部概率上限约束语义**：`lp_exact.solve(..., action_caps=...)` 对指定 $(s, a)$ 施加线性约束 $\mu(s, a) \le p \sum_b \mu(s, b)$，约束条件为到达该状态时的条件概率；若状态访问量为零，该不等式平凡满足。
+7. **局部概率上限约束语义**：`solvers/lp/exact.py` 的 `solve(..., action_caps=...)` 对指定 $(s, a)$ 施加线性约束 $\mu(s, a) \le p \sum_b \mu(s, b)$，约束条件为到达该状态时的条件概率；若状态访问量为零，该不等式平凡满足。
 
 ---
 
@@ -94,13 +94,13 @@
 | 检查 / 指标项 | 容差 / 常量 | 源码位置 |
 |---|---|---|
 | 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `env_loader.py` |
-| 策略动作概率和校验（`evaluate`） | `1e-10` | `mdp_ops.py` |
-| 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `mdp_ops.py` |
-| HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp_exact.py` |
-| Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp_cone_solver.py` |
-| EXP 参考解与 Slater 验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp_common.py` |
+| 策略动作概率和校验（`evaluate`） | `1e-10` | `core/evaluation.py` |
+| 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/evaluation.py` |
+| HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp/exact.py` |
+| Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
+| EXP 参考解与 Slater 验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp/common.py` |
 | 基准检查点预算可行判定容差（`feasible`） | `FEAS_TOL = 1e-8` | `experiments/benchmark_trace.py` |
-| 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `mdp_ops.py` |
-| Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp_cone_solver.py` |
-| 一维牛顿三维指数锥投影相对收敛容差 | `2e-14`（最多 80 步） | `solvers/exp_projection.py` |
+| 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |
+| Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp/certificates.py` |
+| 一维牛顿三维指数锥投影相对收敛容差 | `2e-14`（最多 80 步） | `solvers/exp/projection.py` |
 | 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical_benchmark.py`、`benchmark_runs.py` |

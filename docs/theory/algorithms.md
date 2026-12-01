@@ -8,14 +8,14 @@
 
 | 类别 | 算法名称 | 问题 | 优化空间 | 核心数学机制 | 源码模块 |
 |---|---|---|---|---|---|
-| **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | 对偶单纯形法 + 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp_exact.py` |
-| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | 非对称指数锥内点法 + Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp_cone_solver.py` |
-| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶上升（反面病态基准） | `solvers/pd_pg.py` |
-| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶上升 + 均匀/尾平均与预算归一化 | `solvers/npg_pd.py` |
-| **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/alm_npg.py` |
-| **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/admm_lp.py` |
-| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/npg_pd_exp.py` |
-| **EXP 手写迭代** | ADMM-EXP | EXP | 锥三元组 $(-t, \mu, z)$ | 消元约化稀疏 LU 仿射投影 + 向量化一维牛顿三维指数锥欧氏投影 | `solvers/admm_exp.py`、`solvers/exp_projection.py` |
+| **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | 对偶单纯形法 + 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
+| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | 非对称指数锥内点法 + Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
+| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶上升（反面病态基准） | `solvers/lp/pd_pg.py` |
+| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶上升 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
+| **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
+| **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
+| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/npg_pd.py` |
+| **EXP 手写迭代** | ADMM-EXP | EXP | 锥三元组 $(-t, \mu, z)$ | 消元约化稀疏 LU 仿射投影 + 向量化一维牛顿三维指数锥欧氏投影 | `solvers/exp/admm.py`、`solvers/exp/projection.py` |
 
 ---
 
@@ -50,12 +50,12 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 ## 三、精确参考求解器
 
-### 1. HiGHS 精确 LP（`lp_exact.py`）
+### 1. HiGHS 精确 LP（`solvers/lp/exact.py`）
 
 - 调用 `scipy.optimize.linprog(..., method="highs-ds")` 求解原问题 (P-LP)，提取原始占有测度 $\mu^\star$、流量对偶 $V^\star$ 与预算影子价格 $\lambda^\star$，并支持任意多条状态条件概率上限 `action_caps`。
 - 当 `verify_dual=True` 时，独立组装并调用 HiGHS 求解显式对偶线性规划 (D-LP)，交叉校验原始–对偶目标差、流量残差、对偶可行性与互补松弛。
 
-### 2. Clarabel 精确指数锥规划（`exp_cone_solver.py`）
+### 2. Clarabel 精确指数锥规划（`solvers/exp/cone_exact.py`、`certificates.py`）
 
 - 在可达正先验支撑上以变量 $(\mu, t, \nu)$ 构造标准锥规划（等式用 `ZeroConeT`、三预算用 `NonnegativeConeT(3)`、每条安全边用 `ExponentialConeT`），采用 `qdldl` 直接线性求解器求解。
 - **验收与双重证书**：正半径解必须返回 `Solved`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，否则标记为 `inaccurate`。
@@ -68,7 +68,7 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 所有策略空间算法均从安全医生 $\pi_0$（零先验边在 LP 模式下用 $\log 10^{-12}$ 初始化以允许探索）与零乘子 $\lambda^{(0)} = 0$ 启动。记复合优势函数 $A_\lambda^\pi(s, a) = Q_\lambda^\pi(s, a) - V_\lambda^\pi(s)$。
 
-### 1. Vanilla Primal-Dual PG（`pd_pg.py`）
+### 1. Vanilla Primal-Dual PG（`solvers/lp/pd_pg.py`）
 
 采用逐状态 Softmax 参数化 $\pi_\theta(a \mid s) \propto \exp(\theta_{s,a})$：
 
@@ -78,7 +78,7 @@ $$\lambda_i^{(k+1)} = \max\!\Big(0,\; \lambda_i^{(k)} + \eta_\lambda\big(J_i^{\p
 
 当状态访问测度 $\nu(s)$ 极小或策略靠近边界时，因子 $\nu(s)\pi(a \mid s)$ 导致梯度严重病态，用作收敛速度的反面基准。
 
-### 2. Natural Policy Gradient Primal-Dual（`npg_pd.py`）
+### 2. Natural Policy Gradient Primal-Dual（`solvers/lp/npg_pd.py`）
 
 以逐状态 KL 散度作为 Bregman 邻近正则（Fisher 信息矩阵预条件），消去 $\nu(s)\pi(a \mid s)$ 畸变：
 
@@ -86,7 +86,7 @@ $$\pi^{(k+1)}(\cdot \mid s) = \arg\max_{p \in \Delta(\mathcal{A}_{\text{safe}}(s
 
 闭式更新在 logit 空间等价于加上 $\eta_\pi A_{\lambda^{(k)}}^{\pi^{(k)}}(s, a)$，随后执行投影对偶上升（支持可选预算无量纲化及占有测度全程/尾平均恢复）。
 
-### 3. Augmented Lagrangian NPG（`alm_npg.py`）
+### 3. Augmented Lagrangian NPG（`solvers/lp/alm_npg.py`）
 
 针对不等式约束 $J_i^\pi - d_i \le 0$，采用 Rockafellar-Wets 精确增广拉格朗日函数（惩罚参数 $\rho > 0$）：
 
@@ -96,7 +96,7 @@ $$\mathcal{L}_\rho(\pi, \lambda) = J_R^\pi - \frac{1}{2\rho}\sum_{i \in \mathcal
 - **内层循环**（$T_{\text{in}}$ 步，默认 5 步）：固定外层 $\lambda^{(k)}$，每步重算 $\lambda_{\mathrm{eff}}^{(k,t)}$ 并执行一步 NPG logit 更新 $\theta \leftarrow \theta + \eta_\pi A_{\lambda_{\mathrm{eff}}^{(k,t)}}^{\pi^{(k,t)}}$；
 - **外层更新**：$\lambda_i^{(k+1)} = \max\big(0,\, \lambda_i^{(k)} + \rho(J_i^{\pi^{(k+1)}} - d_i)\big)$。
 
-### 4. Occupancy-Space ADMM（`admm_lp.py`）
+### 4. Occupancy-Space ADMM（`solvers/lp/admm.py`）
 
 引入非负松弛变量 $s \in \mathbb{R}_+^2$，令 $x = [\mu^\top, s^\top]^\top \in \mathbb{R}^{M+2}$，构造
 
@@ -114,7 +114,7 @@ $$A = \begin{bmatrix} B & 0 \\ C & I_2 \end{bmatrix}, \qquad b = \begin{bmatrix}
 
 ## 五、轨迹 KL 三预算手写迭代求解器（EXP 主线）
 
-### 1. 复合镜面上升 NPG-PD-EXP（`npg_pd_exp.py`）
+### 1. 复合镜面上升 NPG-PD-EXP（`solvers/exp/npg_pd.py`）
 
 记未来正则动作价值（**不含当步 KL 项**，仅含转移后的未来累计路径 KL 价值 $V_{\mathrm{KL}}^\pi$）：
 
@@ -132,11 +132,11 @@ $$\pi^{(k+1)}(a \mid s) \propto \pi^{(k)}(a \mid s)^{\frac{1}{1 + \eta_\pi \tau^
 
 $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}} - d_i)\big]_+, \qquad \tau^{(k+1)} = \big[\tau^{(k)} + \eta_\tau (J_{\mathrm{KL}}^{\pi^{(k+1)}} - d_{\mathrm{KL}})\big]_+$$
 
-### 2. 指数锥占有测度 ADMM（`admm_exp.py`、`exp_projection.py`）
+### 2. 指数锥占有测度 ADMM（`solvers/exp/admm.py`、`projection.py`）
 
 为每条可达正先验边 $e \in \mathcal{E}_+$ 定义锥三元组 $x_e = (-t_e,\, \mu_e,\, z_e)$ 及三项预算非负松弛变量 $s \in \mathbb{R}_+^3$。仿射可行集由四组等式定义：先验边缘关系 $z_e = \pi_0(e)(H\mu)_{s(e)}$、流量守恒 $B\mu = d_0$、临床预算 $C\mu + s_{1:2} = d_{1:2}$ 及 KL 预算 $-\sum_e (-t_e) + s_3 = d_{\mathrm{KL}}$；锥可行集为 $x_e \in K_{\exp}$ 与 $s \ge 0$。
 
-**1. 消元约化的稀疏 LU 仿射投影（`admm_exp.py`）**：
+**1. 消元约化的稀疏 LU 仿射投影（`solvers/exp/admm.py`）**：
 不直接对 $O(M)$ 维等式求逆，而是利用块结构解析消去全部 $M$ 条 $z_e = \pi_0(e)(H\mu)_{s(e)}$ 约束：
 - 先将 $(\mu, z)$ 正交投影到子空间 $\mathcal{G} = \{(\mu, z) \mid z = (\pi_0 \odot H^\top H\mu)\}$ 上，其 $\mu$–$\mu$ 块投影算子为 $I - H^\top \operatorname{diag}(\gamma_s) H$，其中 $\gamma_s = \frac{\sum_{a} \pi_0(s,a)^2}{1 + \vert\mathcal{A}_+(s)\vert \sum_a \pi_0(s,a)^2}$；
 - 在该子空间内，流守恒与双临床预算 $F = \begin{bmatrix} B \\ C \end{bmatrix}$ 的约化 Gram 矩阵仅为 $(N_+ + 2) \times (N_+ + 2)$ 维稀疏矩阵：
@@ -144,7 +144,7 @@ $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}}
   迭代前仅做一次 `splu(G_red)` 预分解；
 - KL 预算等式完全解耦，价格更新为标量闭式 $\tau = \frac{-\sum_e (-t_e) + s_3 - d_{\mathrm{KL}}}{M_+ + 1}$。
 
-**2. 批量一维牛顿三维指数锥欧氏投影（`exp_projection.py`）**：
+**2. 批量一维牛顿三维指数锥欧氏投影（`solvers/exp/projection.py`）**：
 对输入点集 $(a, b, c) \in \mathbb{R}^{M_+ \times 3}$ 先按行无穷范数归一化，分四个互不相交区域处理：
 - 锥内部（$b>0, c>0, a \le b\log(c/b)$）：原样返回；
 - 极锥 $-K_{\exp}^*$（$a>0, c<0, b \le a(1 + \log(-c/a))$）：投影至原点 $(0,0,0)$；

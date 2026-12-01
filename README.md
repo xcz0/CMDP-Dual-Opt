@@ -80,9 +80,10 @@ uv run python -m experiments.pareto_scan --plot-only
 ## Python 快速调用示例
 
 ```python
+from icu_sepsis_cmdp.core import evaluate
 from icu_sepsis_cmdp.env_loader import load_model
-from icu_sepsis_cmdp.mdp_ops import evaluate
-from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
+from icu_sepsis_cmdp.solvers.exp import cone_exact as exp_cone_solver
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 model = load_model("data")
 budgets = 0.9 * evaluate(model, model.expert).cost_returns

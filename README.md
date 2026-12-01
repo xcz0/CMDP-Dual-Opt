@@ -94,6 +94,14 @@ OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory --itera
 
 Python 接口为 `npg_pd_exp.solve(model, budgets, kl_budget=1.0)` 和 `admm_exp.solve(model, budgets, kl_budget=1.0)`。两者均返回 `SolverResult`。正半径时，`budget_multipliers` 的第三项是每 nat 的 KL 价格。零半径时直接核验安全医生，乘子为 `None`。实验按各自参考求解器的状态决定是否运行对应迭代。[实验结果](docs/report.md#lp-与-exp-求解器的末次迭代对照)
 
+## 轨迹 KL 前沿与临界状态
+
+```bash
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments.kl_frontier
+```
+
+实验固定安全医生成本的 90% 为临床预算，扫描 KL 半径，并对状态 187 的动作 20 和状态 648 的动作 1 分别及联合施加 1 nat 策略的概率上限。默认输出在 `results/kl_frontier/`，其中 `frontier.csv` 记录逐半径状态和指标，`state_profiles.csv` 记录完整状态动作分配，`local_caps.csv` 汇总三个局部 LP，`summary.json` 保存配置、基线及加密前后的候选肘点。[前沿、动作分配图与收益代价](docs/report.md#轨迹-kl-前沿与临界状态的动作分配)
+
 ## 在 Python 中使用
 
 ```python

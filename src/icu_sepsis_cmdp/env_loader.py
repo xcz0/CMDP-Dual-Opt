@@ -11,7 +11,7 @@ from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from ._types import BoolArray, FloatArray, IntArray, PathLike
-from .core.model import ACTION_GRID_SIZE, Model, action_levels
+from .core import ACTION_GRID_SIZE, Model, action_levels
 
 N_TERMINAL_STATES = 3
 N_ACTIONS = ACTION_GRID_SIZE * ACTION_GRID_SIZE

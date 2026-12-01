@@ -7,8 +7,11 @@ import numpy as np
 
 from icu_sepsis_cmdp.core import action_levels, evaluate, trajectory_kl
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
-from icu_sepsis_cmdp.solvers.exp import certificates as exp_certificates, cone_exact as exp_cone_solver
-from icu_sepsis_cmdp.solvers.exp.common import REFERENCE_TOL
+from icu_sepsis_cmdp.solvers.exp import (
+    REFERENCE_TOL,
+    cone_exact as exp_cone_solver,
+    refine_prices,
+)
 from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 if __package__:
@@ -180,7 +183,7 @@ def scan(model, radii=RADII, targets=TARGETS):
                 row["cone_budget_violation"] = result.diagnostics["budget_violation"]
                 row["method"] = "bellman_refinement"
                 try:
-                    result = exp_certificates.refine_prices(
+                    result = refine_prices(
                         model,
                         budgets,
                         kl_budget=radius,

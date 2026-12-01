@@ -10,11 +10,11 @@ import pytest
 from icu_sepsis_cmdp.core import evaluate, finite_kl_support, trajectory_kl
 from icu_sepsis_cmdp.solvers.exp import (
     admm as admm_exp,
-    certificates as exp_certificates,
     cone_exact as exp_cone_solver,
     npg_pd as npg_pd_exp,
+    refine_prices,
+    slater_witness,
 )
-from icu_sepsis_cmdp.solvers.exp.admm import _AffineProjection
 from icu_sepsis_cmdp.solvers.lp import exact as lp_exact, npg_pd
 from tests.strategies import (
     absorbing_models,
@@ -101,7 +101,7 @@ def test_exp_solver_preserves_zero_prior_and_unreachable_states(instance):
 @given(feasible_exp_instances(allow_zero_prior=True, allow_unreachable=True))
 def test_slater_witness_verified_on_strictly_feasible_instances(instance):
     model, budgets, kl_budget, _ = instance
-    report, arrays = exp_cone_solver.slater_witness(model, budgets, kl_budget=kl_budget)
+    report, arrays = slater_witness(model, budgets, kl_budget=kl_budget)
     assert report["status"] == "verified", report
 
     mu = arrays["slater_occupancy"]
@@ -116,30 +116,28 @@ def test_slater_witness_verified_on_strictly_feasible_instances(instance):
 
 
 def test_slater_witness_boundary_and_zero_radius(one_step_model):
-    verified_report, verified_arrays = exp_cone_solver.slater_witness(
+    verified_report, verified_arrays = slater_witness(
         one_step_model, [0.2, 0.15], kl_budget=0.5
     )
     assert verified_report["status"] == "verified", verified_report
     assert np.all(verified_report["budget_slack"] > 0)
     assert verified_arrays["slater_t"].sum() < 0.5
 
-    boundary_report, boundary_arrays = exp_cone_solver.slater_witness(
+    boundary_report, boundary_arrays = slater_witness(
         one_step_model, [1, 0], kl_budget=2
     )
     assert boundary_report["status"] == "unverified"
     assert boundary_report["phase_margin"] <= 1e-8
     assert not boundary_arrays
 
-    zero_report, zero_arrays = exp_cone_solver.slater_witness(
-        one_step_model, [1, 1], kl_budget=0
-    )
+    zero_report, zero_arrays = slater_witness(one_step_model, [1, 1], kl_budget=0)
     assert zero_report["reason"] == "zero_kl_radius"
     assert not zero_arrays
 
 
 def test_refine_prices_analytic(binary_model):
     radius = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
-    result = exp_certificates.refine_prices(
+    result = refine_prices(
         binary_model, [1, 1], kl_budget=radius, initial_prices=[0, 0, 0.8]
     )
     assert result.status == "optimal", result.diagnostics
@@ -210,7 +208,7 @@ def test_refine_prices_recovers_active_kl_solution(data):
     assert ref.budget_multipliers is not None
     assert ref.budget_multipliers[2] > 1e-3
 
-    refined = exp_certificates.refine_prices(
+    refined = refine_prices(
         model,
         budgets,
         kl_budget=kl_budget,
@@ -328,7 +326,7 @@ def test_admm_exp_affine_projection_matches_dense(data):
         ]
     )
     reachable, edges = finite_kl_support(model)
-    projection = _AffineProjection(model, limits, reachable, edges)
+    projection = admm_exp._AffineProjection(model, limits, reachable, edges)
 
     n_r = int(reachable.sum())
     m_r = int(edges.sum())

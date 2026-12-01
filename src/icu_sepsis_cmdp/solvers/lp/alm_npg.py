@@ -5,7 +5,7 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..._types import ArrayLike
-from ...core.model import Model
+from ...core import Model
 from ..base import (
     SolverResult,
     budget_scale,

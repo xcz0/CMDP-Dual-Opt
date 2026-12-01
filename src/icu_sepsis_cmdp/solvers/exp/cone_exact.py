@@ -14,9 +14,14 @@ from scipy import sparse
 from scipy.special import rel_entr
 
 from ..._types import ArrayLike, FloatArray
-from ...core.evaluation import Evaluation, evaluate, recover_policy
-from ...core.kl import FiniteKLSupport, finite_kl_subgraph
-from ...core.model import Model
+from ...core import (
+    Evaluation,
+    FiniteKLSupport,
+    Model,
+    evaluate,
+    finite_kl_subgraph,
+    recover_policy,
+)
 from .certificates import kkt_certificate, verify_bellman_dual
 from .common import (
     REFERENCE_TOL,

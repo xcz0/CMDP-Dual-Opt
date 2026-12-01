@@ -7,9 +7,15 @@ from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from ..._types import ArrayLike, BoolArray, FloatArray
-from ...core.evaluation import Evaluation, evaluate, recover_policy
-from ...core.kl import compress_kl_support, finite_kl_support, trajectory_kl
-from ...core.model import Model
+from ...core import (
+    Evaluation,
+    Model,
+    compress_kl_support,
+    evaluate,
+    finite_kl_support,
+    recover_policy,
+    trajectory_kl,
+)
 from ..base import (
     RunTimer,
     SolverResult,

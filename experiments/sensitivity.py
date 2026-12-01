@@ -4,13 +4,13 @@ from argparse import Namespace
 
 import numpy as np
 
+from icu_sepsis_cmdp import clinical_features
 from icu_sepsis_cmdp.core import (
     OCCUPANCY_THRESHOLD,
     action_levels,
     active_action_counts,
     evaluate,
 )
-from icu_sepsis_cmdp.env_loader import clinical_features
 from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 if __package__:

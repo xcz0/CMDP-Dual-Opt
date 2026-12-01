@@ -7,10 +7,13 @@ from scipy.optimize import least_squares
 from scipy.special import rel_entr
 
 from ..._types import ArrayLike, FloatArray
-from ...core.duals import trajectory_kl_dual
-from ...core.evaluation import Evaluation, evaluate
-from ...core.kl import FiniteKLSupport
-from ...core.model import Model
+from ...core import (
+    Evaluation,
+    FiniteKLSupport,
+    Model,
+    evaluate,
+    trajectory_kl_dual,
+)
 from .common import (
     REFERENCE_TOL,
     ConeLayout,

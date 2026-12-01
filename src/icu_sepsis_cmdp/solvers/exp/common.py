@@ -7,9 +7,7 @@ from typing import Any
 import numpy as np
 
 from ..._types import ArrayLike, FloatArray
-from ...core.evaluation import Evaluation, evaluate
-from ...core.kl import FiniteKLSupport, trajectory_kl
-from ...core.model import Model
+from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
 from ..base import SolverResult, budget_vector
 
 REFERENCE_TOL = 1e-8

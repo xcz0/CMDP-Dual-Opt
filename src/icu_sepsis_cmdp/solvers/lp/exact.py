@@ -9,8 +9,7 @@ from scipy import sparse
 from scipy.optimize import linprog
 
 from ..._types import ArrayLike, FloatArray
-from ...core.evaluation import active_action_counts, recover_policy
-from ...core.model import Model
+from ...core import Model, active_action_counts, recover_policy
 from ..base import SolverResult, budget_vector, trace_row
 
 HIGHS_OPTIONS: dict[str, float] = {

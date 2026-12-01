@@ -5,8 +5,8 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
+from icu_sepsis_cmdp import load_model
 from icu_sepsis_cmdp.core import action_levels
-from icu_sepsis_cmdp.env_loader import load_model
 
 
 @given(st.integers(0, 24))

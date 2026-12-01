@@ -5,8 +5,7 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..._types import ArrayLike
-from ...core.kl import finite_kl_support, trajectory_kl
-from ...core.model import Model
+from ...core import Model, finite_kl_support, trajectory_kl
 from ..base import SolverResult, project_multipliers, validate_iterations
 from ..policy_runner import PolicyRun
 from .common import trajectory_budgets, zero_radius

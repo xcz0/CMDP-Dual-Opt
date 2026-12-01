@@ -6,9 +6,14 @@ from typing import Any
 import numpy as np
 
 from .._types import FloatArray
-from ..core.evaluation import Evaluation, evaluate, recover_policy, state_softmax
-from ..core.kl import trajectory_kl
-from ..core.model import Model
+from ..core import (
+    Evaluation,
+    Model,
+    evaluate,
+    recover_policy,
+    state_softmax,
+    trajectory_kl,
+)
 from .base import RunTimer, SolverResult, trace_row
 
 _LP_ZERO_PRIOR_EPS = 1e-12

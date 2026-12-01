@@ -7,8 +7,7 @@ from scipy import sparse
 from scipy.linalg import cho_factor, cho_solve
 
 from ..._types import ArrayLike, FloatArray
-from ...core.evaluation import Evaluation, evaluate, recover_policy
-from ...core.model import Model
+from ...core import Evaluation, Model, evaluate, recover_policy
 from ..base import (
     RunTimer,
     SolverResult,

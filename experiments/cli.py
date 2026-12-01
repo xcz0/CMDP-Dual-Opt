@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import scipy
 
-from icu_sepsis_cmdp.env_loader import load_model
+from icu_sepsis_cmdp import load_model
 
 
 def parser(description):

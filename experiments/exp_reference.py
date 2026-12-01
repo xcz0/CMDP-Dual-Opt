@@ -4,8 +4,11 @@ import clarabel
 import numpy as np
 
 from icu_sepsis_cmdp.core import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
-from icu_sepsis_cmdp.solvers.exp import cone_exact as exp_cone_solver
-from icu_sepsis_cmdp.solvers.exp.common import policy_metrics
+from icu_sepsis_cmdp.solvers.exp import (
+    cone_exact as exp_cone_solver,
+    policy_metrics,
+    slater_witness,
+)
 from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 if __package__:
@@ -55,9 +58,7 @@ def main():
             )
     if lp.edge_occupancy is not None:
         lp_row["structure"] = policy_structure(model, lp.edge_occupancy)
-    slater, witness_arrays = exp_cone_solver.slater_witness(
-        model, budgets, kl_budget=args.kl_budget
-    )
+    slater, witness_arrays = slater_witness(model, budgets, kl_budget=args.kl_budget)
     exp_row = dict(
         status=exp.status, budget_multipliers=exp.budget_multipliers, **exp.diagnostics
     )

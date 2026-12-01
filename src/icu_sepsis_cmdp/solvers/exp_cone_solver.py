@@ -11,6 +11,7 @@ from clarabel.clarabel import (
 )
 import numpy as np
 from scipy import sparse
+from scipy.optimize import least_squares
 from scipy.special import rel_entr
 
 from ..mdp_ops import (
@@ -205,6 +206,45 @@ def _kkt_certificate(
     return report, arrays
 
 
+def refine_prices(model, budgets, *, kl_budget, initial_prices):
+    """Recover a policy via Bellman dual complementarity and check its objective gap."""
+    limits = trajectory_budgets(model, budgets, kl_budget)
+
+    def complementarity(prices):
+        dual = trajectory_kl_dual(model, limits, prices)
+        return np.minimum(prices, dual.budget_slack)
+
+    fit = least_squares(
+        complementarity,
+        np.maximum(initial_prices, 0),
+        bounds=(0, np.inf),
+        xtol=1e-13,
+        ftol=1e-13,
+        gtol=1e-13,
+        max_nfev=100,
+    )
+    dual = trajectory_kl_dual(model, limits, fit.x)
+    evaluation = evaluate(model, dual.policy)
+    diagnostics = policy_metrics(model, evaluation, budgets, kl_budget)
+    gap = dual.objective - evaluation.reward_return
+    diagnostics.update(
+        dual_objective=dual.objective,
+        duality_gap=gap,
+        bellman_residual=dual.bellman_residual,
+    )
+    errors = [
+        abs(gap),
+        dual.bellman_residual,
+        diagnostics["budget_violation"],
+        diagnostics["policy_flow_residual"],
+    ]
+    if not np.isfinite(errors).all() or max(errors) > REFERENCE_TOL:
+        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+    return ExpResult(
+        dual.policy, evaluation.edge_occupancy, fit.x, [], "optimal", diagnostics
+    )
+
+
 def solve(model, budgets, *, kl_budget):
     """Maximize survival under SOFA, dose and path KL budgets (in this order)."""
     limits = trajectory_budgets(model, budgets, kl_budget)
@@ -253,6 +293,8 @@ def solve(model, budgets, *, kl_budget):
         }.get(raw_status, "failed")
         return ExpResult(None, None, None, [], status, diagnostics)
 
+    prices = np.asarray(solution.z[2 * n : 2 * n + 3])
+    diagnostics["cone_prices"] = prices
     mu = np.zeros(len(edges))
     mu[edges] = np.asarray(solution.x[: np.count_nonzero(edges)])
     negative_mass = max(0.0, -float(mu.min()))
@@ -275,7 +317,6 @@ def solve(model, budgets, *, kl_budget):
     ]
     if not np.isfinite(errors).all() or max(errors) > REFERENCE_TOL:
         return ExpResult(None, None, None, [], "inaccurate", diagnostics)
-    prices = np.asarray(solution.z[2 * n : 2 * n + 3])
     kkt, arrays = _kkt_certificate(
         model,
         limits,

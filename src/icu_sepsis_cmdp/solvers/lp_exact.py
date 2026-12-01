@@ -16,16 +16,35 @@ HIGHS_OPTIONS = {
 }
 
 
-def _kkt_diagnostics(model, budgets, mu, flow_dual, budget_multipliers, costs, reward):
+def _constraint_rows(model, budgets, action_caps):
+    rows = []
+    limits = []
+    if budgets is not None:
+        rows.extend(model.C)
+        limits.extend(budgets)
+    for (state, action), probability in action_caps.items():
+        state_edges = model.states == state
+        edge = state_edges & (model.actions == action)
+        if not edge.any() or not 0 <= probability <= 1:
+            raise ValueError(f"Invalid action cap {(state, action, probability)}")
+        rows.append(edge.astype(float) - probability * state_edges)
+        limits.append(0.0)
+    if not rows:
+        return None, None
+    return sparse.csr_matrix(rows), np.asarray(limits)
+
+
+def _kkt_diagnostics(model, matrix, limits, mu, flow_dual, prices, reward):
     dual_objective = float(model.d0 @ flow_dual)
     dual_slack = model.B.T @ flow_dual - model.r
     cs_budget = 0.0
     violation = 0.0
-    if budgets is not None:
-        dual_objective += float(budgets @ budget_multipliers)
-        dual_slack += model.C.T @ budget_multipliers
-        cs_budget = np.max(np.abs(budget_multipliers * (budgets - costs)))
-        violation = np.max(np.maximum(costs - budgets, 0))
+    if matrix is not None:
+        slack = limits - matrix @ mu
+        dual_objective += float(limits @ prices)
+        dual_slack += matrix.T @ prices
+        cs_budget = np.max(np.abs(prices * slack))
+        violation = np.max(np.maximum(-slack, 0))
     supports = active_action_counts(model, mu)
     return dict(
         primal_objective=reward,
@@ -33,7 +52,7 @@ def _kkt_diagnostics(model, budgets, mu, flow_dual, budget_multipliers, costs, r
         duality_gap=dual_objective - reward,
         flow_residual=float(np.max(np.abs(model.B @ mu - model.d0))),
         budget_violation=float(violation),
-        dual_violation=float(max(0.0, -dual_slack.min(), -budget_multipliers.min())),
+        dual_violation=float(max(0.0, -dual_slack.min(), -prices.min(initial=0))),
         complementarity=float(max(cs_budget, np.max(np.abs(mu * dual_slack)))),
         extra_actions=int(np.maximum(0, supports - 1).sum()),
         randomized_states=int(np.count_nonzero(supports > 1)),
@@ -48,7 +67,7 @@ def _solve_independent_dual(model, C, budgets):
     if C is not None:
         constraints = sparse.hstack((constraints, -C.T), format="csr")
         objective = np.r_[objective, budgets]
-        bounds += [(0, None)] * 2
+        bounds += [(0, None)] * len(budgets)
     dual_setup_s = perf_counter() - tick
     tick = perf_counter()
     dual = linprog(
@@ -65,12 +84,17 @@ def _solve_independent_dual(model, C, budgets):
     return float(dual.fun), dual_setup_s, dual_s
 
 
-def solve(model, budgets=None, *, verify_dual=True):
-    """Solve the budgeted CMDP. Passing None maximizes reward without budgets."""
+def solve(model, budgets=None, *, verify_dual=True, action_caps=None):
+    """Maximize reward with optional clinical budgets and visited-state action caps.
+
+    action_caps maps (state, action) to a conditional probability upper bound.
+    At zero visits its occupancy inequality is vacuous.
+    """
     start = perf_counter()
     if budgets is not None:
         budgets = budget_vector(budgets)
-    C = sparse.csr_matrix(model.C) if budgets is not None else None
+    action_caps = {} if action_caps is None else action_caps
+    C, limits = _constraint_rows(model, budgets, action_caps)
     setup_s = perf_counter() - start
     tick = perf_counter()
     primal = linprog(
@@ -78,7 +102,7 @@ def solve(model, budgets=None, *, verify_dual=True):
         A_eq=model.B,
         b_eq=model.d0,
         A_ub=C,
-        b_ub=budgets,
+        b_ub=limits,
         method="highs-ds",
         options=HIGHS_OPTIONS,
     )
@@ -90,18 +114,15 @@ def solve(model, budgets=None, *, verify_dual=True):
         return SolverResult(None, None, None, [], status, {"message": primal.message})
     mu = np.maximum(primal.x, 0.0)
     flow_dual = -primal.eqlin.marginals
-    budget_multipliers = (
-        -primal.ineqlin.marginals if budgets is not None else np.zeros(2)
-    )
+    prices = -primal.ineqlin.marginals
+    budget_multipliers = prices[:2] if budgets is not None else np.zeros(2)
     costs = model.C @ mu
     reward = float(model.r @ mu)
-    diagnostics = _kkt_diagnostics(
-        model, budgets, mu, flow_dual, budget_multipliers, costs, reward
-    )
+    diagnostics = _kkt_diagnostics(model, C, limits, mu, flow_dual, prices, reward)
     diagnostics["primal_iterations"] = int(primal.nit)
     dual_setup_s = dual_s = 0.0
     if verify_dual:
-        objective, dual_setup_s, dual_s = _solve_independent_dual(model, C, budgets)
+        objective, dual_setup_s, dual_s = _solve_independent_dual(model, C, limits)
         diagnostics.update(
             explicit_dual_objective=objective, explicit_duality_gap=objective - reward
         )

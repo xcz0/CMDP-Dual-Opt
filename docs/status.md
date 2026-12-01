@@ -15,7 +15,6 @@
 | 精确参考求解器 | HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算与 Bellman 价格精修） | 已完成 | `solvers/lp_exact.py`、`solvers/exp_cone_solver.py` |
 | 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP | 已完成 | [求解算法设计](theory/algorithms.md) |
 | 核心数值实验与图表 | 临床双预算基准与双轨计时、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、LP vs EXP 末次迭代对照、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`docs/figures/` |
-| 工程质量与自动化测试 | 48 项合成 MDP 单元测试（覆盖 Bellman、对偶证书、锥投影 Moreau 分解、迭代求解与 CLI 归档）、`ruff` 格式/静态检查、`pyright` 类型检查 | 已通过 | `tests/`、[代码架构说明](architecture.md) |
 
 ---
 

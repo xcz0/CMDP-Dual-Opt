@@ -13,6 +13,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.27",
     "pyright",
     "pytest",
     "ruff",

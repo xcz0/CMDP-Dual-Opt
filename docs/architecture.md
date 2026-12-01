@@ -14,7 +14,7 @@ CMDP-Dual-Opt/
 │   ├── plotting.py             # 四套实验图表渲染（临床基准 / Pareto / 轨迹对照 / KL 前沿）
 │   └── solvers/                # 精确基准求解器与手写迭代算法（统一返回 SolverResult/ExpResult）
 ├── experiments/                # 可复现实验 CLI 入口与通用批处理/归档工具
-├── tests/                      # 基于合成 MDP 的 48 项单元测试（无需真实数据）
+├── tests/                      # 面向核心库的纯 pytest + Hypothesis 属性与解析测试（无需真实数据）
 ├── data/                       # 本地官方 ICU-Sepsis CSV 表（Git 忽略；含 extras/）
 ├── results/                    # 实验运行默认输出目录（Git 忽略）
 └── docs/                       # 项目文档与图表快照（docs/figures/）
@@ -109,17 +109,3 @@ flowchart LR
 - **EXP 证书 `exp_reference.json` 与 `exp_reference.npz`**：
   - JSON 含 `safe_expert`、`lp`、`exp`（内嵌 `kkt` 与 `bellman` 证书）及 `slater` 严格可行报告；无穷偏离序列化为 `"Infinity"`，零半径乘子与证书为 `null`。
   - NPZ 仅在验收通过时保存 `policy` 与 `edge_occupancy`；同时以 `reachable_states`、`support_edges` 映射紧凑锥数组 `cone_mu`、`cone_t`、`cone_nu`、`cone_dual`（按 `(u, v, w)` 排列）、`cone_flow_dual`、`cone_marginal_dual`，并附全模型索引的 `bellman_value`、`bellman_policy` 以及 `slater_occupancy`、`slater_t`。
-
----
-
-## 五、测试体系 `tests/`
-
-全部 48 项测试均构建小型解析/合成 MDP 运行，**不依赖本地 ICU-Sepsis 数据表**：
-
-| 测试文件 | 覆盖范围 |
-|---|---|
-| `tests/test_cmdp.py` | 环境校验、精确策略评估、LP 原/对偶一致性、PD-PG / NPG-PD / ALM-NPG / ADMM-LP 的正确性与边界处理 |
-| `tests/test_benchmark_trace.py` | `benchmark clinical` 命令行端到端记录（外层/内层步数映射）及历史轨迹格式兼容读取 |
-| `tests/test_exp_reference.py` | 轨迹 KL 加权定义、二元解析边界与乘子、不可达状态与零先验保护、Soft-Bellman 梯度检验、Slater 严格见证与命令行归档 |
-| `tests/test_exp_methods.py` | 三维指数锥投影 Moreau 正交分解验证、EXP NPG-PD 与 ADMM-EXP 活性边界收敛、约化仿射投影与稠密等式一致性、`benchmark trajectory` 归档 |
-| `tests/test_kl_frontier.py` | 局部条件概率限幅 `action_caps` 对偶校验、KL 前沿网格加密与局部/全局定价分离、Bellman 价格精修回归 |

@@ -1,0 +1,106 @@
+# 模型假设、口径约定与默认参数规范
+
+本文档是 `CMDP-Dual-Opt` 全仓库的**单一真相源（Single Source of Truth）**，集中记录建模假设、临床解释边界、数据编码、数学符号与代码字段映射、默认超参数及数值验收容差。所有数值均与 `src/icu_sepsis_cmdp/` 与 `experiments/` 现行代码逐项核对。
+
+---
+
+## 一、核心建模假设与解释边界
+
+1. **固定表格转移模型**：所有策略评估与优化均在官方发布的 `ICU-Sepsis` 表格转移矩阵上进行精确线性代数计算。报告中的模型存活率差异衡量**固定模型下的策略表现**，不包含状态聚类误差、转移估计方差或患者层面的统计置信区间，不直接等同于临床因果疗效。
+2. **无折扣吸收随机最短路（SSP）**：默认折扣因子 $\gamma = 1$，每一步代表 **4 小时**临床决策窗口。加载模型时通过递归剔除验证安全动作图不存在封闭瞬态子集（实测 2 轮即可全部消除），确保任意安全平稳策略都在有限期望步数内吸收。
+3. **人群期望预算 vs 个体轨迹**：两项临床预算（高 SOFA 滞留步数、加权高剂量暴露步数）和轨迹 KL 预算均约束**按初始状态分布 $d_0$ 加权的人群期望累计值**；单条患者轨迹仍可能经历更长的高风险滞留或更多高剂量步数。
+4. **原始医生 vs 安全医生口径**：
+   - **原始医生（Raw expert）**：按官方发布的全动作转移表评估；官方表对非容许动作以该状态容许动作的平均转移进行填充。按原始医生状态访问量加权，其决策有 **12.10%** 的概率质量落在安全动作集之外。
+   - **安全医生（Safe expert, $\pi_0$）**：将医生策略限制在安全动作集 $\mathcal{A}_{\text{safe}}(s)$ 内后逐状态重新归一化（若某状态安全集上原医生质量为零，则退回容许集中概率最大的动作并赋予概率 1）。**所有优化基准与预算比例均以安全医生为参照**。
+5. **不可达状态回退规则**：由占有测度恢复策略时，若某状态边缘访问量 $\nu(s) = 0$，策略回退至安全医生 $\pi_0(\cdot \mid s)$。
+6. **轨迹 KL 定义域假设**：轨迹 KL 仅在无折扣情形（$\gamma = 1$）下定义；有限 KL 要求候选策略在零医生先验边上的占有量为零，因此 EXP 求解器将变量限定在从 $d_0$ 出发、仅沿 $\pi_0 > 0$ 边可达的支撑集 $\mathcal{E}_+$ 上（`finite_kl_support`）。
+7. **局部概率上限约束语义**：`lp_exact.solve(..., action_caps=...)` 对指定 $(s, a)$ 施加线性约束 $\mu(s, a) \le p \sum_b \mu(s, b)$，约束条件为到达该状态时的条件概率；若状态访问量为零，该不等式平凡满足。
+
+---
+
+## 二、数据编码与符号映射
+
+### 1. 状态与动作编码
+
+| 实体 | 约定 / 编码公式 | 数据来源 |
+|---|---|---|
+| 瞬态生理状态 | $s \in \{0, 1, \dots, 712\}$（$N = 713$） | `transitionFunction.csv` 前 $N$ 行、`initialStateDistribution.csv` |
+| 死亡 / 存活 / 吸收哨兵 | $s_{\text{dead}} = 713$、$s_{\text{alive}} = 714$、$s_{\text{abs}} = 715$ | 仅到达 714 时获单位奖励 1，713/714 之后必转入 715 |
+| 动作 $5\times 5$ 剂量网格 | $a \in \{0,\dots,24\}$；输液等级 $i_{\mathrm{IV}} = \lfloor a / 5 \rfloor$，升压药等级 $i_{\mathrm{VP}} = a \bmod 5$ | [官方 `create_rl_table.py`](https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L106-L108) |
+| 高剂量暴露判定 | $i_{\mathrm{VP}} \ge 3$ 记权重 $w_{\mathrm{VP}}$，$i_{\mathrm{IV}} \ge 3$ 记权重 $w_{\mathrm{IV}}$，两者可叠加 | `env_loader.py` |
+| 状态临床画像特征 | SOFA 取状态样本平均原始评分；平均动脉压 z 值取 `stateClusterCenters.csv` 第 9 列，动脉乳酸 z 值取第 30 列（0-based） | `extras/sofaScores.csv`、`extras/stateClusterCenters.csv` |
+
+### 2. 数学符号、Python 字段与实验列名对照
+
+| 数学符号 | Python 属性 / 变量 | 实验 CSV / JSON 字段 | 含义与顺序 |
+|---|---|---|---|
+| $P_{\mathcal{E}}$ | `model.edge_transition` | — | 稀疏矩阵 $(M \times N)$，安全边到瞬态后继状态 |
+| $B$ | `model.B` | — | 流量守恒矩阵 $(N \times M)$，$I_{\text{inc}} - \gamma P_{\mathcal{E}}^\top$ |
+| $r,\ C$ | `model.r`、`model.C` | — | 即时存活奖励 $(M,)$；代价矩阵 $(2, M)$，行序为 `[SOFA, dose]` |
+| $\mu^\pi,\ \nu^\pi$ | `ev.edge_occupancy`、`ev.state_occupancy` | `edge_occupancy` | 各安全边、各瞬态状态的期望访问次数 |
+| $J_R^\pi,\ (J_1^\pi, J_2^\pi)$ | `ev.reward_return`、`ev.cost_returns` | `reward`、`cost1`、`cost2` | 存活收益；SOFA 高危步数、加权高剂量步数 |
+| $J_{\mathrm{KL}}(\pi)$ | `trajectory_kl(model, mu)` | `trajectory_kl` | 相对安全医生的全病程轨迹 KL（单位：nat/病程） |
+| $V_R^\pi,\ V_i^\pi,\ V_{\mathrm{KL}}^\pi$ | `ev.reward_value`、`ev.cost_values`、`ev.kl_value` | — | 状态价值函数（状态轴在最后一维） |
+| $Q_R^\pi,\ Q_i^\pi$ | `ev.reward_q`、`ev.cost_q` | — | 动作价值函数（安全边轴在最后一维） |
+| $V,\ (\lambda_1, \lambda_2, \tau)$ | `res.flow_dual`、`res.budget_multipliers` | `lambda1`、`lambda2`、`tau` | 流量对偶变量；原预算单位下的 SOFA、剂量、KL 影子价格 |
+| $\bar\mu^{(K)},\ \bar\mu_{\mathrm{tail}}^{(K)}$ | `res.average_edge_occupancy`、`res.tail_edge_occupancy` | `variant=avg / tail` | NPG 全程平均与后半程尾平均占有测度 |
+| $J_i^\pi - d_i$ | — | `violation1`、`violation2`、`violation_kl` / `budget_deviations` | 预算有符号偏差（正数表示超支） |
+| $g(\lambda) - J_R^\pi$ | — | `duality_gap` | 固定价格 Bellman 对偶上界减策略收益（保留符号） |
+
+> 策略、动作价值与边占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。
+
+---
+
+## 三、默认参数配置总表
+
+### 1. 模型与实验预算默认值
+
+| 参数 | CLI 选项 | 默认值 | 说明 |
+|---|---|---|---|
+| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 与 `kl_frontier` 默认子目录见下节 |
+| 折扣因子 $\gamma$ | `--gamma` | `1.0` | 无折扣吸收模型；轨迹 KL 实验强制要求 `1.0` |
+| 安全动作频率阈值 $\tau_{\text{hard}}$ | `--tau-hard` | `0.01` | 默认保留 2,238 对安全边（与官方全部容许对一致） |
+| 高危 SOFA 阈值 $\tau_{\text{sofa}}$ | `--tau-sofa` | `10.0` | 默认识别 90 个高危瞬态状态 |
+| 剂量暴露权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}})$ | `--w-vp` / `--w-iv` | `1.0` / `0.5` | 升压药等级 $\ge 3$ 权重 1.0，输液等级 $\ge 3$ 权重 0.5 |
+| 主临床预算比例 | `--budget-factor` | `0.9` | 安全医生代价的 90%：`(0.6606876701, 1.7560606641)` |
+| 默认轨迹 KL 预算 $d_{\mathrm{KL}}$ | `--kl-budget` | `1.0` | 单位：nat/病程 |
+
+### 2. 各扫描实验固定网格
+
+| 实验脚本 | 默认扫描范围 |
+|---|---|
+| `experiments/data_audit.py` | 预算比例探查 `(0.80, 0.85, 0.90, 0.95, 1.00)` |
+| `experiments/pareto_scan.py` | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
+| `experiments/sensitivity.py` | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
+| `experiments/kl_frontier.py` | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + LP 实测 KL 与 $1.1 \times$ LP 实测 KL（共 18 点）；局部限幅目标 `(187, 20)` 与 `(648, 1)` |
+
+### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）
+
+| 求解器 | 库函数 `solve()` 默认值 | `clinical` 基准配置 | `trajectory` 基准配置 |
+|---|---|---|---|
+| `pd_pg` | `max_iter=500, log_every=1, eta=1.0, dual_step=0.02` | `max_iter=min(600, iterations), eta=1.0, dual_step=0.02, log_every=50` | — |
+| `npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
+| `alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
+| `admm_lp` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `npg_pd_exp` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
+| `admm_exp` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+
+> `clinical` 基准中，若归一化 NPG-PD 或 ALM-NPG 在 5,000 步与 LP 的收益差仍大于 0.1 个百分点且后 2,000 步进展小于 0.1 个百分点，会自动触发 `plateau_controls` 做步长/罚参数 $\times 0.5$、$\times 2.0$ 对照（默认数据上未触发）。
+
+---
+
+## 四、数值容差与计时口径
+
+| 检查 / 指标项 | 容差 / 常量 | 源码位置 |
+|---|---|---|
+| 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `env_loader.py` |
+| 策略动作概率和校验（`evaluate`） | `1e-10` | `mdp_ops.py` |
+| 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `mdp_ops.py` |
+| HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp_exact.py` |
+| Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp_cone_solver.py` |
+| EXP 参考解与 Slater 验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp_common.py` |
+| 基准检查点预算可行判定容差（`feasible`） | `FEAS_TOL = 1e-8` | `experiments/benchmark_trace.py` |
+| 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `mdp_ops.py` |
+| Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp_cone_solver.py` |
+| 一维牛顿三维指数锥投影相对收敛容差 | `2e-14`（最多 80 步） | `solvers/exp_projection.py` |
+| 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical_benchmark.py`、`benchmark_runs.py` |

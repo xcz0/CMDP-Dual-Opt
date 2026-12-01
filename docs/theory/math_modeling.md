@@ -1,0 +1,196 @@
+# 问题数学建模与对偶理论
+
+本文统一给出 `ICU-Sepsis` 约束马尔可夫决策过程（CMDP）两条主线的严格数学建模与对偶理论：**双临床预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**。符号约定、数据编码与默认参数见[假设、口径与默认值规范](../assumptions_and_defaults.md)；具体求解算法推导见[求解算法设计](algorithms.md)。
+
+---
+
+## 一、底层环境、安全动作集与临床指标
+
+设瞬态生理状态集合为 $\mathcal{S}_{\text{trans}} = \{0, 1, \dots, N-1\}$（ICU-Sepsis 中 $N = 713$），结局终态为 $\{s_{\text{dead}}, s_{\text{alive}}\} = \{N, N+1\}$（随后均进入吸收哨兵状态 $N+2$），初始状态分布为 $d_0 \in \Delta(\mathcal{S}_{\text{trans}})$，折扣因子为 $\gamma \in (0, 1]$（默认无折扣 $\gamma = 1$）。全文用 $e = (s, a) \in \mathcal{E}$ 索引安全边，用 $i \in \mathcal{I} = \{\mathrm{SOFA}, \mathrm{dose}\}$（或记 $1, 2$）索引两项临床代价。
+
+### 1. 第一层硬约束：逐状态安全动作集
+
+结合官方容许动作集 $\mathcal{A}_{\text{adm}}(s)$ 与医生策略 $\pi_{\text{expert}}(a \mid s)$，设定低频截断阈值 $\tau_{\text{hard}} \in [0, 1]$，构造安全动作子集：
+
+$$\mathcal{A}_{\text{safe}}(s) = \Big\{a \in \mathcal{A}_{\text{adm}}(s) \;\Big\vert{}\; \pi_{\text{expert}}(a \mid s) \ge \tau_{\text{hard}}\Big\} \cup \Big\{\arg\max_{a \in \mathcal{A}_{\text{adm}}(s)} \pi_{\text{expert}}(a \mid s)\Big\}$$
+
+安全状态–动作支撑集为 $\mathcal{E} = \{(s, a) \mid s \in \mathcal{S}_{\text{trans}},\; a \in \mathcal{A}_{\text{safe}}(s)\}$，维数 $M = \vert\mathcal{E}\vert$（默认 $M = 2{,}238$）。将医生策略限制在 $\mathcal{A}_{\text{safe}}(s)$ 上重新归一化，得到安全医生策略 $\pi_0 \equiv \pi_{\text{safe}}$。
+
+在无折扣模型（$\gamma = 1$）下，加载器递归剔除所有必然可逃逸至终态的状态，验证安全动作图不存在封闭瞬态子集，从而任意安全平稳策略 $\pi \in \Pi_{\text{safe}}$ 均满足均匀吸收性 $\rho(P_\pi) < 1$。
+
+### 2. 主目标与双临床代价
+
+在安全边集 $\mathcal{E}$ 上定义即时收益与两项临床代价向量 $r, c_{\mathrm{SOFA}}, c_{\mathrm{dose}} \in \mathbb{R}^M$：
+
+- **主目标（90 天存活概率）**：一步转移到存活终态的概率 $r(s, a) = P(s_{\text{alive}} \mid s, a)$。当 $\gamma = 1$ 时，$J_R^\pi = \mathbb{E}_\pi\big[\sum_{t=0}^{T-1} r(s_t, a_t)\big]$ 严格等于模型存活率。
+- **临床约束 1（严重器官衰竭滞留时长）**：
+  $$c_{\mathrm{SOFA}}(s, a) = \mathbb{I}\big(\text{SOFA}(s) \ge \tau_{\text{sofa}}\big)$$
+  每步对应 4 小时临床窗口，$J_{\mathrm{SOFA}}^\pi \le d_{\mathrm{SOFA}}$ 约束处于高 SOFA 状态的期望滞留时间不超过 $4 d_{\mathrm{SOFA}}$ 小时。
+- **临床约束 2（高剂量升压药与输液毒性暴露）**：将动作 $a \in \{0,\dots,24\}$ 映射为输液等级 $i_{\text{IV}}(a) = \lfloor a/5 \rfloor$ 与升压药等级 $i_{\text{VP}}(a) = a \bmod 5$，定义单步加权暴露：
+  $$c_{\mathrm{dose}}(s, a) = w_{\mathrm{VP}}\,\mathbb{I}\big(i_{\mathrm{VP}}(a) \ge 3\big) + w_{\mathrm{IV}}\,\mathbb{I}\big(i_{\mathrm{IV}}(a) \ge 3\big)$$
+  $J_{\mathrm{dose}}^\pi \le d_{\mathrm{dose}}$ 限制全病程高剂量暴露的期望加权步数。
+
+---
+
+## 二、双临床预算 CMDP：占有测度线性规划（LP 主线）
+
+### 1. 原问题（P-LP）与策略恢复
+
+对任意安全平稳策略 $\pi$，定义状态–动作占有测度 $\mu^\pi(s, a) = \mathbb{E}_\pi\big[\sum_{t=0}^{T-1} \gamma^t \mathbb{I}(s_t = s, a_t = a)\big]$ 与边缘状态访问测度 $\nu^\pi(s) = \sum_{a \in \mathcal{A}_{\text{safe}}(s)} \mu^\pi(s, a)$。记次随机边转移矩阵 $P_{\mathcal{E}} \in \mathbb{R}^{M \times N}$ 为 $P_{\mathcal{E}}[(s,a), s'] = P(s' \mid s, a)$，构造 Bellman 流量守恒矩阵 $B \in \mathbb{R}^{N \times M}$、代价矩阵 $C \in \mathbb{R}^{2 \times M}$ 与预算向量 $d = (d_{\mathrm{SOFA}}, d_{\mathrm{dose}})^\top$：
+
+$$B_{s', (s, a)} = \mathbb{I}(s' = s) - \gamma P_{\mathcal{E}}[(s,a), s'], \qquad C = \begin{bmatrix} c_{\mathrm{SOFA}}^\top \\ c_{\mathrm{dose}}^\top \end{bmatrix}$$
+
+双临床预算 CMDP 严格等价于如下有限维线性规划：
+
+$$\begin{aligned}
+\text{(P-LP)} \qquad \max_{\mu \in \mathbb{R}^M} \quad & r^\top \mu \\
+\text{s.t.} \quad & B \mu = d_0 \qquad (\text{Bellman 流量守恒}) \\
+& C \mu \le d \qquad (\text{双临床风险预算}) \\
+& \mu \ge 0
+\end{aligned}$$
+
+若对特定状态–动作对 $(s, a)$ 施加条件概率上限 $p \in [0, 1]$（用于局部限幅定价实验），只需追加线性齐次约束 $\mu(s, a) - p \sum_{b \in \mathcal{A}_{\text{safe}}(s)} \mu(s, b) \le 0$（当 $\nu(s)=0$ 时该约束自然平凡满足）。
+
+求得最优占有测度 $\mu^\star$ 后，最优平稳随机策略由下式恢复：
+
+$$\pi^\star(a \mid s) = \begin{cases} \dfrac{\mu^\star(s, a)}{\nu^\star(s)}, & \nu^\star(s) > 0 \\ \pi_0(a \mid s), & \nu^\star(s) = 0 \text{（不可达状态回退至安全医生）} \end{cases}$$
+
+### 2. 显式对偶规划（D-LP）、Slater 条件与 KKT
+
+为等式 $B\mu = d_0$ 引入自由变量 $V \in \mathbb{R}^N$，为不等式 $C\mu \le d$ 引入非负乘子 $\lambda = (\lambda_{\mathrm{SOFA}}, \lambda_{\mathrm{dose}})^\top \in \mathbb{R}_+^2$，得拉格朗日函数：
+
+$$\mathcal{L}(\mu, V, \lambda) = d_0^\top V + d^\top \lambda + \big(r - B^\top V - C^\top \lambda\big)^\top \mu$$
+
+对 $\mu \ge 0$ 取上确界即得显式对偶线性规划：
+
+$$\begin{aligned}
+\text{(D-LP)} \qquad \min_{V \in \mathbb{R}^N,\; \lambda \in \mathbb{R}_+^2} \quad & d_0^\top V + \lambda_{\mathrm{SOFA}} d_{\mathrm{SOFA}} + \lambda_{\mathrm{dose}} d_{\mathrm{dose}} \\
+\text{s.t.} \quad & V(s) \ge r_\lambda(s, a) + \gamma \sum_{s' \in \mathcal{S}_{\text{trans}}} P_{\mathcal{E}}[(s,a), s'] V(s'), \quad \forall (s, a) \in \mathcal{E}
+\end{aligned}$$
+
+其中复合即时奖励 $r_\lambda = r - \lambda_{\mathrm{SOFA}} c_{\mathrm{SOFA}} - \lambda_{\mathrm{dose}} c_{\mathrm{dose}}$。对固定 $\lambda \ge 0$，最小化 $d_0^\top V$ 恰在无约束复合 MDP 的最优价值 $V_\lambda^\star$ 处达到，从而拉格朗日对偶函数为 $g(\lambda) = d_0^\top V_\lambda^\star + d^\top \lambda$。
+
+- **Slater 条件与强对偶**：有界可行 LP 自动满足强对偶性；进一步地，只要存在严格可行策略 $\bar\pi$ 使 $J_i^{\bar\pi} < d_i$（$i \in \mathcal{I}$），最优乘子集 $\Lambda^\star$ 有界，保证原始–对偶一阶算法收敛分析的前提成立。在最优值可微处，$\lambda_i^\star = \partial J_R^\star / \partial d_i$ 给出预算放宽的边际存活率估值。
+- **KKT 互补松弛**：在 $(\mu^\star, V^\star, \lambda^\star)$ 处满足零对偶间隙 $r^\top \mu^\star = d_0^\top V^\star + (\lambda^\star)^\top d$，以及：
+  1. 策略支撑最优性：$\mu^\star(s, a) > 0 \implies Q_{\lambda^\star}(s, a) = V^\star(s)$；
+  2. 预算紧性：$\lambda_i^\star (c_i^\top \mu^\star - d_i) = 0$（$i \in \mathcal{I}$）。
+
+### 3. 有限随机化结构与对偶折角震荡根源
+
+由 Altman (1999) CMDP 基本定理（本质为 LP 基本可行解的非零基变量数界），具有 $m=2$ 个全局线性预算约束的表格 CMDP 必存在最优平稳策略 $\pi^\star$，满足：
+
+$$\sum_{s:\,\nu^\star(s) > 0} \Big(\big\vert\operatorname{supp}(\pi^\star(\cdot \mid s))\big\vert - 1\Big) \le 2$$
+
+即几乎所有状态确定性选优，至多在 2 个状态上随机化。正因最优解需混合动作，内层最优动作价值在 $\lambda^\star$ 处出现并列，导致分段线性对偶函数 $g(\lambda)$ 在 $\lambda^\star$ 处**不可微（存在折角）**：对乘子的任意微小扰动 $\lambda^\star \pm \epsilon$ 都会令内层最优确定性策略在相邻顶点间跳变。这正是标准原始–对偶策略梯度在 LP 下产生边界震荡的数学根源。
+
+---
+
+## 三、轨迹级 KL 三预算 CMDP：非对称指数锥规划（EXP 主线）
+
+本节在无折扣吸收模型（$\gamma = 1$）与双临床预算之上，叠加全病程轨迹级 KL 散度预算 $d_{\mathrm{KL}} \ge 0$，约束候选策略对安全医生 $\pi_0$ 的期望行为偏离。
+
+### 1. 轨迹 KL 定义、有限支撑与联合凸性
+
+轨迹级 KL 散度定义为全病程逐状态条件相对熵的期望累计：
+
+$$J_{\mathrm{KL}}(\pi) = \mathbb{E}_\pi\!\left[\sum_{t=0}^{T-1} D_{\mathrm{KL}}\big(\pi(\cdot \mid s_t) \,\Vert{}\, \pi_0(\cdot \mid s_t)\big)\right]$$
+
+有限轨迹 KL 要求在零医生先验边上不能分配正占有量，因此 EXP 问题构造**可达正先验支撑集** $\mathcal{E}_+ \subseteq \mathcal{E}$ 与可达状态集 $\mathcal{S}_+ \subseteq \mathcal{S}_{\text{trans}}$：从 $\{s \mid d_0(s) > 0\}$ 出发，仅沿满足 $\pi_0(a \mid s) > 0$ 的安全边做图可达闭包（注：默认 $\tau_{\text{hard}} = 0.01$ 时 $\pi_0$ 在全部 2,238 条安全边上均严格为正；当 $\tau_{\text{hard}} = 0$ 时 $\mathcal{E}_+$ 可能真包含于 $\mathcal{E}$）。
+
+在占有测度空间中，代入 $\pi(a \mid s) = \mu(s, a) / \nu(s)$ 得：
+
+$$J_{\mathrm{KL}}(\mu) = \sum_{(s, a) \in \mathcal{E}_+} \mu(s, a) \log \frac{\mu(s, a)}{\nu(s)\,\pi_0(a \mid s)}$$
+
+约定连续延拓 $0\log(0/v) = 0$（$\forall v \ge 0$）。因为 $f(z) = z \log z$ 在 $\mathbb{R}_+$ 上凸，其透视变换 $(\mu, \nu) \mapsto \nu\pi_0 f(\mu/(\nu\pi_0))$ 关于 $(\mu, \nu)$ **联合凸**，故 $J_{\mathrm{KL}}(\mu)$ 关于 $\mu$ 为凸函数。
+
+### 2. 标准三维指数锥规约（P-EXP）
+
+闭三维指数锥定义为：
+
+$$K_{\exp} = \left\{(x, y, z) \in \mathbb{R}^3 \;\middle\vert{}\; y > 0,\; y e^{x/y} \le z\right\} \cup \left\{(x, 0, z) \in \mathbb{R}^3 \;\middle\vert{}\; x \le 0,\; z \ge 0\right\}$$
+
+为每条边 $(s, a) \in \mathcal{E}_+$ 引入标量上境图变量 $t_{s,a} \in \mathbb{R}$，等价关系
+
+$$\mu(s, a)\log \frac{\mu(s, a)}{\nu(s)\pi_0(a \mid s)} \le t_{s,a} \iff \big(-t_{s,a},\, \mu(s, a),\, \nu(s)\pi_0(a \mid s)\big) \in K_{\exp}$$
+
+在 $\mu(s,a) > 0$ 与边界 $\mu(s,a)=0$ 处均精确成立且自动蕴含 $\mu(s,a)\ge 0$。三预算融合原问题化为标准线性目标指数锥规划：
+
+$$\begin{aligned}
+\text{(P-EXP)} \qquad \max_{\mu, \nu, t} \quad & \sum_{(s, a) \in \mathcal{E}_+} r(s, a)\mu(s, a) \\
+\text{s.t.} \quad & \nu(s) - \sum_{(s', a') \in \mathcal{E}_+} P(s \mid s', a')\mu(s', a') = d_0(s), \qquad \forall s \in \mathcal{S}_+ \\
+& \sum_{a:\,(s,a)\in\mathcal{E}_+} \mu(s, a) - \nu(s) = 0, \qquad \forall s \in \mathcal{S}_+ \\
+& \sum_{(s, a) \in \mathcal{E}_+} c_i(s, a)\mu(s, a) \le d_i, \qquad i \in \{1, 2\} \\
+& \sum_{(s, a) \in \mathcal{E}_+} t_{s,a} \le d_{\mathrm{KL}} \\
+& \big(-t_{s,a},\, \mu(s, a),\, \nu(s)\pi_0(a \mid s)\big) \in K_{\exp}, \qquad \forall (s, a) \in \mathcal{E}_+
+\end{aligned}$$
+
+边界情形 $d_{\mathrm{KL}} = 0$ 直接解析处理：仅有安全医生策略 $\pi_0$ 满足零 KL，直接评估 $\pi_0$ 并核查两项临床预算即可。
+
+### 3. 三预算 Slater 条件
+
+当临床预算收紧至医生代价的 90% 时，安全医生占有测度 $\mu_0$ 虽满足 $J_{\mathrm{KL}}(\mu_0) = 0$，却违背两项临床预算，不能直接作为 Slater 见证点。记临床可行多面体 $\mathcal{F}_{\text{clin}} = \{\mu \ge 0 \mid B\mu = d_0,\; C\mu \le d\}$（限制在 $\mathcal{E}_+$ 上），定义满足两项临床预算所需的**最小行为偏离下界**：
+
+$$d_{\mathrm{KL}}^{\min}(d_1, d_2) := \min_{\mu \in \mathcal{F}_{\text{clin}}} J_{\mathrm{KL}}(\mu)$$
+
+**命题（三预算 Slater 条件）**：设存在满足两项临床严格余量的 $\mu_{\text{strict}} \in \mathcal{F}_{\text{clin}}$（$c_i^\top \mu_{\text{strict}} < d_i$）。则当且仅当 $d_{\mathrm{KL}} > d_{\mathrm{KL}}^{\min}(d_1, d_2)$ 时，(P-EXP) 满足 Slater 条件，强对偶性成立且三预算最优乘子 $(\lambda_1^\star, \lambda_2^\star, \tau^\star)$ 有界。
+
+**证明概要**：取达到 $d_{\mathrm{KL}}^{\min}$ 的 $\mu_{\min} \in \mathcal{F}_{\text{clin}}$，令 $\mu_\alpha = (1-\alpha)\mu_{\min} + \alpha \mu_{\text{strict}}$（$\alpha \in (0,1)$）。由流守恒线性性与 $J_{\mathrm{KL}}$ 凸性，临床预算严格满足，且充分小的 $\alpha$ 保证 $J_{\mathrm{KL}}(\mu_\alpha) < d_{\mathrm{KL}}$；再混入极小比例的 $\mu_0$ 并为 $t_{s,a}$ 分配正上境余量，即得严格落于锥内部 $\operatorname{int}(K_{\exp})$ 的 Slater 见证点。
+
+### 4. 非对称锥对偶与 Softmax-Bellman 等价推导
+
+指数锥的非对称对偶锥为：
+
+$$K_{\exp}^* = \left\{(u, v, w) \in \mathbb{R}^3 \;\middle\vert{}\; u < 0,\; -u e^{v/u - 1} \le w\right\} \cup \left\{(0, v, w) \in \mathbb{R}^3 \;\middle\vert{}\; v \ge 0,\; w \ge 0\right\}$$
+
+引入等式乘子 $V(s), \psi(s) \in \mathbb{R}$、预算乘子 $\lambda_1, \lambda_2, \tau \ge 0$ 及锥对偶变量 $(u_{s,a}, v_{s,a}, w_{s,a}) \in K_{\exp}^*$。记复合动作价值算子 $Q_{\lambda, V}(s, a) := r(s, a) - \lambda_1 c_1(s, a) - \lambda_2 c_2(s, a) + \sum_{s' \in \mathcal{S}_+} P(s' \mid s, a) V(s')$。由拉格朗日函数对自由变量 $(t, \mu, \nu)$ 取上确界得显式锥对偶：
+
+$$\begin{aligned}
+\text{(D-EXP)} \qquad \min_{V, \psi, \lambda, \tau, u, v, w} \quad & d_0^\top V + \lambda_1 d_1 + \lambda_2 d_2 + \tau d_{\mathrm{KL}} \\
+\text{s.t.} \quad & u_{s,a} = -\tau, \qquad v_{s,a} = \psi(s) - Q_{\lambda, V}(s, a), \qquad \forall (s, a) \in \mathcal{E}_+ \\
+& \sum_{a:\,(s,a)\in\mathcal{E}_+} w_{s,a}\pi_0(a \mid s) = V(s) - \psi(s), \qquad \forall s \in \mathcal{S}_+ \\
+& (u_{s,a}, v_{s,a}, w_{s,a}) \in K_{\exp}^*, \qquad \lambda_1, \lambda_2, \tau \ge 0
+\end{aligned}$$
+
+消去辅助变量 $(\psi, u, v, w)$ 可精确化简为动态规划对偶：
+
+1. **激活情形（$\tau > 0$）**：将 $u_{s,a} = -\tau$ 代入 $K_{\exp}^*$ 定义并对 $a$ 以 $\pi_0(a \mid s)$ 加权求和，令 $x_s = V(s) - \psi(s) \ge 0$ 与 $Z_s = \sum_a \pi_0(a \mid s) \exp(Q_{\lambda, V}(s, a)/\tau)$，得 $\tau e^{-V(s)/\tau} Z_s \le x_s e^{1 - x_s/\tau}$。因 $h(x) = x e^{1 - x/\tau}$ 在 $x^* = \tau$ 处取唯一最大值 $\tau$，存在可行 $(\psi, w)$ 当且仅当满足 **Soft Bellman 最优性不等式**：
+   $$V(s) \ge \tau \log \sum_{a:\,(s,a)\in\mathcal{E}_+} \pi_0(a \mid s) \exp\!\left(\frac{Q_{\lambda, V}(s, a)}{\tau}\right), \qquad \forall s \in \mathcal{S}_+$$
+2. **松弛/极限情形（$\tau = 0$）**：由 $K_{\exp}^*$ 边界 $v_{s,a} \ge 0, w_{s,a} \ge 0$，立即退化为硬最大 Bellman 不等式 $V(s) \ge \max_a Q_{\lambda, V}(s, a)$，恰为 $\tau \to 0^+$ 极限。
+
+对任意固定非负乘子 $(\lambda_1, \lambda_2, \tau)$，由于均匀吸收性，Soft Bellman 算子具有唯一不动点 $V_{\lambda, \tau}^\star$，且锥对偶目标最小值与策略空间拉格朗日对偶函数精确相等：
+
+$$g(\lambda_1, \lambda_2, \tau) := \max_{\pi \in \Pi_{\text{safe}}} \Big\{ J_R(\pi) - \sum_{i=1}^2 \lambda_i(J_{C_i}(\pi) - d_i) - \tau(J_{\mathrm{KL}}(\pi) - d_{\mathrm{KL}}) \Big\} = d_0^\top V_{\lambda, \tau}^\star + \lambda_1 d_1 + \lambda_2 d_2 + \tau d_{\mathrm{KL}}$$
+
+### 5. KKT 互补松弛、唯一 Softmax 闭式策略与可复算残差
+
+在 Slater 条件下，原–对偶最优解满足零对偶间隙、三项预算互补松弛（$\lambda_i^\star(c_i^\top \mu^\star - d_i) = 0$、$\tau^\star(J_{\mathrm{KL}}(\mu^\star) - d_{\mathrm{KL}}) = 0$）以及逐边非对称锥互补松弛：
+
+$$(-t_{s,a}^\star) u_{s,a}^\star + \mu^\star(s, a) v_{s,a}^\star + \nu^\star(s)\pi_0(a \mid s) w_{s,a}^\star = 0$$
+
+当 $\tau^\star > 0$ 时，将 $\psi^\star(s) = V^\star(s) - \tau^\star$ 与最优对偶表达式代入并利用 $a\log(a/b) - a + b \ge 0$（仅在 $a=b$ 取等），证明所有可达状态的最优策略**唯一**且呈带先验的 Boltzmann/Softmax 闭式结构：
+
+$$\pi^\star(a \mid s) = \frac{\pi_0(a \mid s)\exp\!\left(Q_{\lambda^\star, V^\star}(s, a) / \tau^\star\right)}{\sum_{a':\,(s,a')\in\mathcal{E}_+} \pi_0(a' \mid s)\exp\!\left(Q_{\lambda^\star, V^\star}(s, a') / \tau^\star\right)}, \qquad \forall (s, a) \in \mathcal{E}_+$$
+
+**Clarabel 实算符号换算与驻点残差**：记状态–边关联矩阵 $H_{s,e} = \mathbb{I}(s = s(e))$。求解器采用等式 $B\mu = d_0$ 与 $H\mu - \nu = 0$（对应乘子 $V, h$），与上文 $\psi$ 的关系为 $\psi = V + h$。按变量 $(\mu, t, \nu)$ 排列，三组 KKT 驻点残差为：
+
+$$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qquad -h - H(\pi_0 \odot w)$$
+
+对偶锥可行性通过等价关系 $(u, v, w) \in K_{\exp}^* \iff (-v, -u, e\,w) \in K_{\exp}$ 逐边检验。
+
+---
+
+## 四、理论性质跃迁（LP vs EXP）与统一原始–对偶间隙证书
+
+| 理论维度 | 双临床预算 LP（$\tau^\star = 0$） | 轨迹 KL 三预算 EXP（$\tau^\star > 0$） |
+|---|---|---|
+| **锥几何结构** | 对称自对偶锥 $\mathbb{R}_+^M$ | 非对称非自对偶锥 $K_{\exp}^{\vert\mathcal{E}_+\vert}$（$K_{\exp}^* \neq K_{\exp}$） |
+| **最优策略支撑** | 几乎处处确定性，至多 2 个临界状态随机化 | 可达正先验支撑上**全支撑严格正概率** |
+| **内层解唯一性** | 在最优影子价格处存在动作价值并列，最优解不唯一 | 固定 $(\lambda, \tau)$ 时负相对熵严格凹，内层最优策略 $\pi_{\lambda,\tau}^\star$ 唯一 |
+| **对偶函数光滑性** | $g(\lambda_1, \lambda_2)$ 分段线性，在最优价格处有**不可微折角** | 由 Danskin 定理，$g(\lambda_1, \lambda_2, \tau)$ 在 $\{\tau > 0\}$ 上**连续可微**，梯度为预算余量 |
+| **乘子边际含义** | $\lambda_1^\star, \lambda_2^\star$ 为 SOFA 与剂量预算的边际存活率回报 | 在可微处新增 $\tau^\star = \partial J_R^\star / \partial d_{\mathrm{KL}}$，给出每 nat 的局部边际存活率收益 |
+
+**独立原始–对偶间隙证书**：对任意满足全部预算约束的可行策略 $\pi$ 及任意非负价格 $\lambda \ge 0$（EXP 中为 $(\lambda_1, \lambda_2, \tau) \ge 0$），仅需在固定价格下独立求解 Bellman（或 Soft-Bellman）不动点，即可不依赖参考最优值 $J_R^\star$ 直接给出严格次优度上界：
+
+$$0 \le J_R^\star - J_R(\pi) \le g(\lambda) - J_R(\pi)$$
+
+在基准记录中保留 $g(\lambda) - J_R(\pi)$ 的符号；仅当策略满足全部预算容差时，该上界才构成严格的次优度保证。

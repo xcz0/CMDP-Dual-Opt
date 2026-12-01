@@ -1,14 +1,25 @@
 """Load the official ICU-Sepsis CSV tables and build a safe, transient CMDP."""
 
-from dataclasses import dataclass, field
 import json
-from time import perf_counter
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
+from typing import Any
 
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
+from ._types import BoolArray, FloatArray, IntArray, PathLike
+from .core.model import ACTION_GRID_SIZE, Model, action_levels
+
+N_TERMINAL_STATES = 3
+N_ACTIONS = ACTION_GRID_SIZE * ACTION_GRID_SIZE
+HIGH_DOSE_LEVEL = 3
+PROBABILITY_TOL = 1e-9
+CLUSTER_FEATURE_COUNT = 47
+CLUSTER_MBP_COLUMN = 9
+CLUSTER_LACTATE_COLUMN = 30
 
 ACTION_SOURCE = (
     "https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/"
@@ -16,54 +27,34 @@ ACTION_SOURCE = (
 )
 
 
-@dataclass
-class Model:
-    """Transient CMDP with N states and M safe edges ordered by (state, action).
-
-    edge_transition[e, s_next] is P_E (M × N); B is the flow matrix (N × M).
-    r[e] is one-step survival reward. C[:, e] is high-SOFA steps followed
-    by weighted high-dose steps. d0 is a state distribution; expert is an
-    edge-indexed policy conditional on the safe action set.
-    """
-
-    n: int
-    states: np.ndarray
-    actions: np.ndarray
-    edge_transition: sparse.csr_matrix
-    B: sparse.csc_matrix
-    r: np.ndarray
-    C: np.ndarray
-    d0: np.ndarray
-    gamma: float
-    expert: np.ndarray
-    raw_metrics: np.ndarray | None = None
-    audit: dict = field(default_factory=dict)
-
-
-def action_levels(actions):
-    """Decode the official action ID into (4-hour IV fluid, vasopressor) bins."""
-    return np.divmod(actions, 5)
-
-
-def _read_table(path: Path, shape: tuple[int] | tuple[int, int]):
+def _read_table(path: Path, shape: tuple[int] | tuple[int, int]) -> FloatArray:
     table = np.loadtxt(path, delimiter=",", ndmin=1 if len(shape) == 1 else 2)
     if table.shape != shape or not np.isfinite(table).all():
         raise ValueError(
             f"{path.name}: expected finite table of shape {shape}, got {table.shape}"
         )
-    return table
+    return np.asarray(table, dtype=float)
 
 
-def clinical_features(data_dir, n):
+def clinical_features(
+    data_dir: PathLike, n: int
+) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Read the official average SOFA and normalized cluster-center coordinates."""
     extras = Path(data_dir) / "extras"
-    centers = _read_table(extras / "stateClusterCenters.csv", (n + 3, 47))
-    sofa = _read_table(extras / "sofaScores.csv", (n + 3,))
-    # The official RL table orders four binary, 32 normal and 11 log features.
-    return sofa[:n], centers[:n, 9], centers[:n, 30]
+    centers = _read_table(
+        extras / "stateClusterCenters.csv",
+        (n + N_TERMINAL_STATES, CLUSTER_FEATURE_COUNT),
+    )
+    sofa = _read_table(extras / "sofaScores.csv", (n + N_TERMINAL_STATES,))
+    # The official RL table orders four binary, 32 normal, and 11 log features.
+    return (
+        sofa[:n],
+        centers[:n, CLUSTER_MBP_COLUMN],
+        centers[:n, CLUSTER_LACTATE_COLUMN],
+    )
 
 
-def _admissible(path, total, n_actions):
+def _admissible(path: Path, total: int, n_actions: int) -> BoolArray:
     rows = [list(map(int, line.split())) for line in path.read_text().splitlines()]
     if len(rows) != total + 1 or len(rows[0]) != total:
         raise ValueError(f"{path}: malformed counts or number of action lists")
@@ -81,12 +72,17 @@ def _admissible(path, total, n_actions):
     return mask
 
 
-def _absorption_layers(P, states, terminal_prob, n):
+def _absorption_layers(
+    transition: sparse.csr_matrix,
+    states: IntArray,
+    terminal_prob: FloatArray,
+    n: int,
+) -> tuple[int, int]:
     """Remove states with no action that can stay in the candidate set surely."""
     # A nonempty fixed point supports a stationary nonabsorbing policy.
     removed = np.zeros(n, dtype=bool)
     exits = terminal_prob > 0
-    positive = P.astype(bool)
+    positive = transition.astype(bool)
     layers = 0
     while not removed.all():
         escape_possible = exits | (positive @ removed)
@@ -98,19 +94,23 @@ def _absorption_layers(P, states, terminal_prob, n):
     return layers, 0
 
 
-def _validate_tables(table, d0, reward, clinician):
+def _validate_tables(
+    table: FloatArray, d0: FloatArray, reward: FloatArray, clinician: FloatArray
+) -> float:
     """Check probability and outcome conventions and return the worst row-sum error."""
     n = len(clinician)
     transition_error = float(np.max(np.abs(table.sum(axis=2) - 1)))
-    if table.min() < 0 or transition_error > 1e-9:
+    if table.min() < 0 or transition_error > PROBABILITY_TOL:
         raise ValueError("invalid transition probabilities")
     if (
         d0.min() < 0
-        or not np.isclose(d0.sum(), 1, rtol=0, atol=1e-9)
+        or not np.isclose(d0.sum(), 1, rtol=0, atol=PROBABILITY_TOL)
         or np.any(d0[n:] != 0)
     ):
         raise ValueError("initial distribution must be normalized on transient states")
-    if clinician.min() < 0 or not np.allclose(clinician.sum(1), 1, rtol=0, atol=1e-9):
+    if clinician.min() < 0 or not np.allclose(
+        clinician.sum(1), 1, rtol=0, atol=PROBABILITY_TOL
+    ):
         raise ValueError("invalid clinician action probabilities")
     expected_reward = np.zeros_like(reward)
     expected_reward[n + 1] = 1.0
@@ -121,7 +121,9 @@ def _validate_tables(table, d0, reward, clinician):
     return transition_error
 
 
-def _safe_clinician_policy(admissible, clinician, tau_hard):
+def _safe_clinician_policy(
+    admissible: BoolArray, clinician: FloatArray, tau_hard: float
+) -> tuple[BoolArray, FloatArray, FloatArray, int]:
     """Select safe actions and condition the clinician policy on their support."""
     safe = admissible & (clinician >= tau_hard)
     best = np.argmax(np.where(admissible, clinician, -np.inf), axis=1)
@@ -130,21 +132,33 @@ def _safe_clinician_policy(admissible, clinician, tau_hard):
 
     weights = np.where(safe, clinician, 0.0)
     safe_mass = weights.sum(axis=1)
-    # Keep the original mass for the audit. At zero mass the safe argmax gets probability one.
+    # Keep original mass for audit; zero-mass rows fall back to safe argmax.
     no_mass = safe_mass == 0
     weights[no_mass, best[no_mass]] = 1.0
     weights /= np.where(no_mass, 1.0, safe_mass)[:, None]
     return safe, weights[safe], safe_mass, fallback_states
 
 
-def _raw_clinician_metrics(table, clinician, gamma, d0, high_sofa, dose, safe_mass):
+def _raw_clinician_metrics(
+    table: FloatArray,
+    clinician: FloatArray,
+    gamma: float,
+    d0: FloatArray,
+    high_sofa: FloatArray,
+    dose: FloatArray,
+    safe_mass: FloatArray,
+) -> tuple[FloatArray, float]:
     """Evaluate the clinician on all published actions, including mean-imputed rows."""
     n = len(d0)
     transition = np.einsum("sa,sat->st", clinician, table[:n])
     flow = sparse.eye(n, format="csc") - gamma * sparse.csc_matrix(transition[:, :n].T)
-    visits = splu(flow).solve(d0)
+    visits = np.asarray(splu(flow).solve(d0), dtype=float)
     metrics = np.array(
-        [visits @ transition[:, n + 1], visits @ high_sofa, visits @ (clinician @ dose)]
+        [
+            visits @ transition[:, n + 1],
+            visits @ high_sofa,
+            visits @ (clinician @ dose),
+        ]
     )
     unsafe_fraction = float(visits @ (1 - safe_mass) / visits.sum())
     return metrics, unsafe_fraction
@@ -152,20 +166,20 @@ def _raw_clinician_metrics(table, clinician, gamma, d0, high_sofa, dose, safe_ma
 
 @dataclass
 class _Tables:
-    metadata: dict
-    transition: np.ndarray
-    d0: np.ndarray
-    clinician: np.ndarray
-    sofa: np.ndarray
-    admissible: np.ndarray
+    metadata: dict[str, Any]
+    transition: FloatArray
+    d0: FloatArray
+    clinician: FloatArray
+    sofa: FloatArray
+    admissible: BoolArray
     transition_error: float
 
 
 def _read_tables(root: Path) -> _Tables:
     metadata = json.loads((root / "metadata.json").read_text())
     total, n_actions = metadata["n_states"], metadata["n_actions"]
-    n = total - 3
-    if n <= 0 or n_actions != 25:
+    n = total - N_TERMINAL_STATES
+    if n <= 0 or n_actions != N_ACTIONS:
         raise ValueError(
             "expected transient states, three terminal rows and a 5x5 action grid"
         )
@@ -184,7 +198,14 @@ def _read_tables(root: Path) -> _Tables:
     )
 
 
-def _build_safe_model(tables, safe, expert, gamma, high_sofa, dose):
+def _build_safe_model(
+    tables: _Tables,
+    safe: BoolArray,
+    expert: FloatArray,
+    gamma: float,
+    high_sofa: FloatArray,
+    dose: FloatArray,
+) -> tuple[Model, FloatArray]:
     """Build P_E, B, r and C with identical edge ordering."""
     n = len(tables.d0)
     states, actions = np.nonzero(safe)
@@ -208,10 +229,9 @@ def _build_safe_model(tables, safe, expert, gamma, high_sofa, dose):
     return model, selected[:, n : n + 2].sum(axis=1)
 
 
-def load_model(
-    data_dir="data", gamma=1.0, tau_hard=0.01, tau_sofa=10.0, w_vp=1.0, w_iv=0.5
-):
-    """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
+def _validate_hyperparameters(
+    gamma: float, tau_hard: float, tau_sofa: float, w_vp: float, w_iv: float
+) -> None:
     if not (0 < gamma <= 1 and 0 <= tau_hard <= 1):
         raise ValueError("gamma must lie in (0, 1] and tau_hard in [0, 1]")
     if not np.isfinite([tau_sofa, w_vp, w_iv]).all() or min(w_vp, w_iv) < 0:
@@ -219,12 +239,11 @@ def load_model(
             "SOFA threshold and weights must be finite with nonnegative weights"
         )
 
-    tables = _read_tables(Path(data_dir))
-    n, n_actions = tables.clinician.shape
-    safe, expert, safe_mass, fallback_states = _safe_clinician_policy(
-        tables.admissible, tables.clinician, tau_hard
-    )
-    matrix_start = perf_counter()
+
+def _dose_exposures(
+    n_actions: int, w_vp: float, w_iv: float
+) -> tuple[IntArray, IntArray, FloatArray]:
+    """Decode the 5x5 action grid and compute weighted high-dose exposure per action."""
     levels_iv, levels_vp = action_levels(np.arange(n_actions))
     if (levels_iv[3], levels_vp[3]) != (0, 3) or (levels_iv[15], levels_vp[15]) != (
         3,
@@ -233,31 +252,32 @@ def load_model(
         raise ValueError(
             "dose grid axes disagree with the official ICU-Sepsis encoding"
         )
-    dose = w_iv * (levels_iv >= 3) + w_vp * (levels_vp >= 3)
-    high_sofa = (tables.sofa >= tau_sofa).astype(float)
-    model, terminal_probability = _build_safe_model(
-        tables, safe, expert, gamma, high_sofa, dose
-    )
-    matrix_s = perf_counter() - matrix_start
+    dose = w_iv * (levels_iv >= HIGH_DOSE_LEVEL) + w_vp * (levels_vp >= HIGH_DOSE_LEVEL)
+    return levels_iv, levels_vp, np.asarray(dose, dtype=float)
 
-    layers, closed_states = _absorption_layers(
-        model.edge_transition, model.states, terminal_probability, n
-    )
-    if gamma == 1 and closed_states:
-        raise ValueError(
-            f"undiscounted model admits nonabsorbing policies on {closed_states} states"
-        )
 
-    model.raw_metrics, unsafe_fraction = _raw_clinician_metrics(
-        tables.transition,
-        tables.clinician,
-        gamma,
-        tables.d0,
-        high_sofa,
-        dose,
-        safe_mass,
-    )
-    model.audit = {
+def _build_audit(
+    tables: _Tables,
+    model: Model,
+    safe: BoolArray,
+    high_sofa: FloatArray,
+    levels_iv: IntArray,
+    levels_vp: IntArray,
+    dose: FloatArray,
+    *,
+    matrix_s: float,
+    fallback_states: int,
+    closed_states: int,
+    layers: int,
+    unsafe_fraction: float,
+    gamma: float,
+    tau_hard: float,
+    tau_sofa: float,
+    w_vp: float,
+    w_iv: float,
+) -> dict[str, Any]:
+    n, n_actions = tables.clinician.shape
+    return {
         "metadata": tables.metadata,
         "model_matrix_s": matrix_s,
         "n_transient": n,
@@ -292,4 +312,66 @@ def load_model(
         "w_vp": w_vp,
         "w_iv": w_iv,
     }
+
+
+def load_model(
+    data_dir: PathLike = "data",
+    gamma: float = 1.0,
+    tau_hard: float = 0.01,
+    tau_sofa: float = 10.0,
+    w_vp: float = 1.0,
+    w_iv: float = 0.5,
+) -> Model:
+    """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
+    _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
+    tables = _read_tables(Path(data_dir))
+    n, n_actions = tables.clinician.shape
+    safe, expert, safe_mass, fallback_states = _safe_clinician_policy(
+        tables.admissible, tables.clinician, tau_hard
+    )
+
+    matrix_start = perf_counter()
+    levels_iv, levels_vp, dose = _dose_exposures(n_actions, w_vp, w_iv)
+    high_sofa = (tables.sofa >= tau_sofa).astype(float)
+    model, terminal_probability = _build_safe_model(
+        tables, safe, expert, gamma, high_sofa, dose
+    )
+    matrix_s = perf_counter() - matrix_start
+
+    layers, closed_states = _absorption_layers(
+        model.edge_transition, model.states, terminal_probability, n
+    )
+    if gamma == 1 and closed_states:
+        raise ValueError(
+            f"undiscounted model admits nonabsorbing policies on {closed_states} states"
+        )
+
+    model.raw_metrics, unsafe_fraction = _raw_clinician_metrics(
+        tables.transition,
+        tables.clinician,
+        gamma,
+        tables.d0,
+        high_sofa,
+        dose,
+        safe_mass,
+    )
+    model.audit = _build_audit(
+        tables,
+        model,
+        safe,
+        high_sofa,
+        levels_iv,
+        levels_vp,
+        dose,
+        matrix_s=matrix_s,
+        fallback_states=fallback_states,
+        closed_states=closed_states,
+        layers=layers,
+        unsafe_fraction=unsafe_fraction,
+        gamma=gamma,
+        tau_hard=tau_hard,
+        tau_sofa=tau_sofa,
+        w_vp=w_vp,
+        w_iv=w_iv,
+    )
     return model

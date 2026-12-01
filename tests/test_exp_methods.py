@@ -10,6 +10,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
+from experiments.benchmark_trace import TRACE_COLUMNS
 from icu_sepsis_cmdp.mdp_ops import evaluate, trajectory_kl
 from icu_sepsis_cmdp.solvers import admm_exp, exp_cone_solver, npg_pd, npg_pd_exp
 from icu_sepsis_cmdp.solvers.exp_projection import project_exp_cone
@@ -123,7 +124,8 @@ def test_benchmark_archives_and_replaces_runs(tmp_path):
     command = [
         sys.executable,
         "-m",
-        "experiments.exp_benchmark",
+        "experiments.benchmark",
+        "trajectory",
         "--data-dir",
         str(tmp_path),
         "--out-dir",
@@ -142,7 +144,9 @@ def test_benchmark_archives_and_replaces_runs(tmp_path):
         )
         report = json.loads((out / "benchmark.json").read_text())
         with (out / "trace.csv").open() as f:
-            rows = list(csv.DictReader(f))
+            reader = csv.DictReader(f)
+            assert tuple(reader.fieldnames) == TRACE_COLUMNS
+            rows = list(reader)
         with np.load(out / "policies.npz") as policies:
             if factor < 1:
                 assert report["references"]["EXP"]["status"] == "infeasible"

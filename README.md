@@ -23,16 +23,16 @@ uv sync
 source .venv/bin/activate
 export OPENBLAS_NUM_THREADS=1
 python -m experiments.data_audit
-python -m experiments.benchmark
+python -m experiments.benchmark clinical
 python -m experiments.sensitivity
-python -m experiments.benchmark --admm-penalty-scan
+python -m experiments.benchmark clinical --admm-penalty-scan
 python -m experiments.pareto_scan --jobs 4
 ```
 
 命令默认将结果写入 Git 忽略的 `results/`。下表链接指向本地运行生成的文件，报告中的图表快照保存在 `docs/figures/`。用 `--out-dir` 指定新的运行目录即可保留已有结果。`--jobs 1` 可串行执行完整扫描。各实验入口的 `--help` 列出数据目录和模型参数，基准入口还允许指定预算比例、迭代上限和记录间隔。仅重绘已保存的图表可运行以下命令。
 
 ```bash
-python -m experiments.benchmark --plot-only
+python -m experiments.benchmark clinical --plot-only
 python -m experiments.pareto_scan --plot-only
 ```
 
@@ -46,7 +46,9 @@ python -m experiments.pareto_scan --plot-only
 
 基准默认串行重复每种方法三次。PD-PG 最多更新 600 步，NPG-PD 与 ALM-NPG 各更新 5,000 次策略。ALM 默认每轮 5 步。可用 `--iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke` 快速检查全流程。ALM 的更新上限向上取整到完整内层批次，CSV 同时记录外层轮数和实际更新次数。
 
-`trace.csv` 的 `dual_value` 是在原单位非负乘子下用策略迭代得到的上界。`duality_gap` 保留上界减策略收益的符号，`feasible` 表示两项预算偏差均不超过 1e−8。`core_s` 记录核心更新，`init_s` 记录初始化，`diagnostic_s` 包括检查点重评、固定乘子求解和记录。每个时间字段取三次运行的中位数。`benchmark.json` 保存每次运行耗时、单次模型加载及其中的矩阵构造耗时，LP 单列原始求解与独立对偶验证。历史 CSV 仍可用 `--plot-only` 重绘原有图组。
+两种 benchmark 的 `trace.csv` 使用相同的表头，按 `problem`、`method`、`variant` 和 `iteration` 标识检查点。策略版本取 `last`、`avg` 或 `tail`。`iteration` 是外层迭代数，`updates` 是实际更新次数，ALM 每次外层迭代可包含多步更新。未记录或不适用的指标留空。
+
+临床基准的 `dual_value` 是在原单位非负乘子下用策略迭代得到的上界。`duality_gap` 保留上界减策略收益的符号，`feasible` 表示两项预算偏差均不超过 1e−8。`core_s` 记录核心更新，`init_s` 记录初始化，`diagnostic_s` 包括检查点重评、固定乘子求解和记录。每个时间字段取三次运行的中位数。`benchmark.json` 保存每次运行耗时、单次模型加载及其中的矩阵构造耗时，LP 单列原始求解与独立对偶验证。历史 CSV 仍可用 `--plot-only` 重绘原有图组。
 
 ## 轨迹 KL 三预算基准
 
@@ -84,8 +86,8 @@ OPENBLAS_NUM_THREADS=1 uv run python experiments/exp_reference.py --kl-budget 1
 在同一模型上重算 HiGHS 与 Clarabel 基准，再运行 LP 和 EXP 各自的 NPG-PD 与 ADMM。默认两项临床预算为安全医生代价的 90%，轨迹 KL 预算为 1 nat/病程，NPG-PD 运行 5,000 步，ADMM 最多 20,000 步，每 50 步记录一次。
 
 ```bash
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments.exp_benchmark
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments.exp_benchmark --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/module3-smoke
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/module3-smoke
 ```
 
 默认目录 `results/module3/` 包含 [逐步轨迹](results/module3/trace.csv)、[参数、参考解与各方法终点](results/module3/benchmark.json)、[重评用策略及边索引](results/module3/policies.npz) 和三张并列图。CSV 的 `reward_error` 为策略收益减本问题的精确基准收益，`duality_gap` 为固定价格的 Bellman 上界减策略收益。求上界时将 ADMM 的原始预算价格截到非负，乘子图保留原始估计。`feasible` 按各自问题的全部预算检查，允许 $10^{-8}$ 的数值超额。NPG 的 `avg` 与 `tail` 分别从全程和后半程平均占有测度恢复。JSON 的 `final_window` 统计末次策略轨迹最后 10% 的**已记录检查点**，按 SOFA、剂量、KL 顺序列出最大超额和峰峰值。
@@ -123,4 +125,4 @@ if result.status == "optimal":
 
 旧 Python 代码中的 `model.P`、`evaluation.mu`、`evaluation.nu` 分别迁移到上表的转移矩阵和两个占有测度字段。原 `J`、`V`、`Q` 的首个分量对应收益，其余两个分量对应代价。原 `result.mu`、`result.multipliers` 和 `result.dual_values` 分别对应 `edge_occupancy`、`budget_multipliers` 和 `flow_dual`。实验文件沿用 `cost1`、`cost2` 表示 $J_{\mathrm{SOFA}}^\pi$、$J_{\mathrm{dose}}^\pi$，`lambda1`、`lambda2` 表示原单位的 $\lambda_{\mathrm{SOFA}}$、$\lambda_{\mathrm{dose}}$。
 
-`env_loader.py` 校验官方数据并构造安全边矩阵，`mdp_ops.py` 计算策略价值和占有测度。各算法的 `solve` 位于 `solvers/` 对应模块。基准的实验配置在 `experiments/benchmark_methods.py`，检查点评估和重复计时在 `experiments/benchmark_runs.py`，命令入口与输出归档在 `experiments/benchmark.py`。
+`env_loader.py` 校验官方数据并构造安全边矩阵，`mdp_ops.py` 计算策略价值和占有测度。各算法的 `solve` 位于 `solvers/` 对应模块。`experiments/benchmark.py` 分派两个子命令，`clinical_benchmark.py` 和 `trajectory_benchmark.py` 分别管理方法选择、运行和归档。两者都通过 `benchmark_trace.py` 将求解器检查点转换为轨迹行。临床基准的方法配置与重复计时分别在 `benchmark_methods.py` 和 `benchmark_runs.py`。

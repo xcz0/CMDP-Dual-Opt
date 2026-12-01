@@ -1,23 +1,25 @@
 """Evaluate solver checkpoints, verify LP certificates and aggregate repeated timings."""
 
-from dataclasses import dataclass
 from statistics import median
 from time import perf_counter
-from typing import Any, TypedDict
+from typing import Any
 
 import numpy as np
 from scipy.special import rel_entr
 
-from icu_sepsis_cmdp.mdp_ops import evaluate, fixed_price_dual
+from icu_sepsis_cmdp.mdp_ops import active_action_counts, evaluate, fixed_price_dual
 from icu_sepsis_cmdp.solvers import lp_exact, npg_pd
 
+from .benchmark_trace import FEAS_TOL, METRICS, checkpoint_rows
 
-def summary_row(
-    model, series, policy, ref, budgets, status, elapsed, iterations, evaluations
-):
+
+def archive_label(method, variant):
+    return method + {"last": "", "avg": " mean", "tail": " tail"}[variant]
+
+
+def policy_metrics(model, policy, ref, budgets):
     evaluated = evaluate(model, policy)
-    support = evaluated.edge_occupancy > 1e-9
-    counts = np.bincount(model.states[support], minlength=model.n)
+    counts = active_action_counts(model, evaluated.edge_occupancy)
     extra = np.maximum(0, counts - 1)
     visited = ref.edge_occupancy > 0
     ref_weight = (
@@ -27,11 +29,6 @@ def summary_row(
     kl = np.sum(ref_weight * rel_entr(ref.policy[visited], policy[visited]))
     j, c1, c2 = evaluated.returns
     return dict(
-        series=series,
-        status=status,
-        iterations=iterations,
-        evaluations=evaluations,
-        elapsed_s=elapsed,
         reward=j,
         cost1=c1,
         cost2=c2,
@@ -46,105 +43,23 @@ def summary_row(
 
 
 TIMES = ("init_s", "core_s", "diagnostic_s", "elapsed_s")
-VARIANTS = {"last": "", "avg": " mean", "tail": " tail"}
-METRICS = ("reward", "cost1", "cost2")
-FEAS_TOL = 1e-8
-
-
-@dataclass(frozen=True)
-class PolicySeries:
-    method: str
-    variant: str = "last"
-
-    @property
-    def label(self) -> str:
-        return self.method + VARIANTS[self.variant]
-
-
-class CheckpointRow(TypedDict):
-    series: PolicySeries
-    iteration: int
-    updates: int
-    reward: float
-    cost1: float
-    cost2: float
-    feasible: bool
-    duality_gap: float
-    dual_suboptimality: float
-    evaluations: int
-    core_s: float
-    init_s: float
-    elapsed_s: float
-    diagnostic_s: float
-
-
-def output_row(row):
-    """Render the historic algorithm column at the serialization boundary."""
-    output = {}
-    for key, value in row.items():
-        if key == "series":
-            output["algorithm"] = value.label
-        else:
-            output[key] = value
-    return output
-
-
-def _checkpoint_rows(
-    record, name, budgets, optimum, dual_value, prices, bellman_residual
-) -> dict[str, CheckpointRow]:
-    """Expand a solver record into one trace row per reported policy variant."""
-    common = {
-        key: value
-        for key, value in record.items()
-        if key != "elapsed" and not key.startswith(("avg_", "tail_"))
-    }
-    rows = {}
-    for variant in VARIANTS:
-        prefix = "" if variant == "last" else f"{variant}_"
-        if prefix + "reward" not in record:
-            continue
-        reward, cost1, cost2 = (record[prefix + metric] for metric in METRICS)
-        violation1, violation2 = cost1 - budgets[0], cost2 - budgets[1]
-        rows[variant] = dict(
-            common,
-            series=PolicySeries(name, variant),
-            reward=reward,
-            cost1=cost1,
-            cost2=cost2,
-            violation1=violation1,
-            violation2=violation2,
-            feasible=bool(max(violation1, violation2) <= FEAS_TOL),
-            dual_value=dual_value,
-            duality_gap=dual_value - reward,
-            dual_suboptimality=dual_value - optimum,
-            dual_lambda1=prices[0],
-            dual_lambda2=prices[1],
-            bellman_residual=bellman_residual,
-            elapsed_s=record["elapsed"],
-        )
-    return rows
 
 
 def _checked_summary(model, policy, ref, budgets, status, row):
     """Re-evaluate the saved policy against the metrics recorded by the solver."""
-    summary = summary_row(
-        model,
-        row["series"],
-        policy,
-        ref,
-        budgets,
-        status,
-        0.0,
-        row["iteration"],
-        row["evaluations"],
-    )
+    summary = policy_metrics(model, policy, ref, budgets)
     actual = [summary[key] for key in METRICS]
     expected = [row[key] for key in METRICS]
     if not np.allclose(actual, expected, atol=1e-9, rtol=0):
         raise ValueError(
-            f"Occupancy recovery disagrees at {row['series']} step {row['iteration']}"
+            f"Occupancy recovery disagrees at {row['method']} {row['variant']} step {row['iteration']}"
         )
     summary.update(
+        method=row["method"],
+        variant=row["variant"],
+        status=status,
+        iterations=row["iteration"],
+        evaluations=row["evaluations"],
         updates=row["updates"],
         duality_gap=row["dual_value"] - summary["reward"],
         feasible=row["feasible"],
@@ -156,7 +71,7 @@ def run_method(model, budgets, ref, name, solver, params):
     start = perf_counter()
     result = solver.solve(model, budgets, **params)
     optimum = float(model.r @ ref.edge_occupancy)
-    rows: list[CheckpointRow] = []
+    rows = []
     summaries, policies = {}, {}
     edges = None
     benchmark_diagnostic_s = 0.0
@@ -172,23 +87,23 @@ def run_method(model, budgets, ref, name, solver, params):
         saved = result.checkpoints.get(iteration, {})
         if final and not saved:
             saved = {"last": result.policy}
-        checkpoint = _checkpoint_rows(
-            record, name, budgets, optimum, upper, prices, residual
+        checkpoint = list(
+            checkpoint_rows(record, "LP", name, budgets, optimum, upper, residual)
         )
-        for variant, row in checkpoint.items():
+        for row in checkpoint:
+            variant = row["variant"]
             if variant in saved:
-                series = row["series"]
-                summaries[series, iteration] = _checked_summary(
+                summaries[variant, iteration] = _checked_summary(
                     model, saved[variant], ref, budgets, result.status, row
                 )
                 if final:
-                    policies[series] = saved[variant]
+                    policies[archive_label(name, variant)] = saved[variant]
 
         benchmark_diagnostic_s += perf_counter() - tick
-        for row in checkpoint.values():
+        for row in checkpoint:
             row["elapsed_s"] += benchmark_diagnostic_s
             row["diagnostic_s"] += benchmark_diagnostic_s
-            summary = summaries.get((row["series"], iteration))
+            summary = summaries.get((row["variant"], iteration))
             if summary is not None:
                 summary.update({key: row[key] for key in TIMES})
             rows.append(row)
@@ -260,18 +175,13 @@ def run_reference(model, budgets, repeats):
         )
         if abs(upper - reference["reward"]) > 1e-8:
             raise ValueError("LP and fixed-price policy iteration disagree")
-        lp = summary_row(
-            model,
-            PolicySeries("LP"),
-            ref.policy,
-            ref,
-            budgets,
-            ref.status,
-            0.0,
-            ref.diagnostics["primal_iterations"],
-            0,
-        )
+        lp = policy_metrics(model, ref.policy, ref, budgets)
         lp.update(
+            method="LP",
+            variant="last",
+            status=ref.status,
+            iterations=ref.diagnostics["primal_iterations"],
+            evaluations=0,
             feasible=max(lp["violation1"], lp["violation2"]) <= FEAS_TOL,
             duality_gap=upper - lp["reward"],
         )
@@ -302,23 +212,23 @@ def run_reference(model, budgets, repeats):
     return ref, reference, lp, runs
 
 
-def best_feasible_npg(model, budgets, rows: list[CheckpointRow], npg_params):
+def best_feasible_npg(model, budgets, rows, npg_params):
     """Replay the best feasible logged NPG policy using its method and variant."""
     candidates = (
-        row for row in rows if row["series"].method in npg_params and row["feasible"]
+        row for row in rows if row["method"] in npg_params and row["feasible"]
     )
     best = max(candidates, key=lambda row: row["reward"], default=None)
     if best is None:
         return None, None
-    series, step = best["series"], best["iteration"]
+    method, variant, step = best["method"], best["variant"], best["iteration"]
     params: dict[str, Any] = dict(
-        npg_params[series.method],
+        npg_params[method],
         max_iter=max(step, 1),
         log_every=max(step, 1),
         checkpoints=(step,),
     )
     result = npg_pd.solve(model, budgets, **params)
-    policy = result.checkpoints[step][series.variant]
+    policy = result.checkpoints[step][variant]
     evaluation = evaluate(model, policy)
     if max(evaluation.cost_returns - budgets) > FEAS_TOL or not np.allclose(
         evaluation.returns, [best[key] for key in METRICS], rtol=0, atol=1e-9
@@ -327,7 +237,7 @@ def best_feasible_npg(model, budgets, rows: list[CheckpointRow], npg_params):
             "Reconstructed best feasible NPG policy disagrees with its checkpoint"
         )
     return policy, dict(
-        algorithm=series.label,
+        algorithm=archive_label(method, variant),
         updates=step,
         reward=evaluation.reward_return,
         cost1=evaluation.cost_returns[0],

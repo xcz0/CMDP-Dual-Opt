@@ -4,13 +4,6 @@ from pathlib import Path
 
 import numpy as np
 
-from icu_sepsis_cmdp.experiment_io import (
-    config,
-    parser,
-    read_model,
-    write_csv,
-    write_json,
-)
 from icu_sepsis_cmdp.mdp_ops import (
     evaluate,
     fixed_price_dual,
@@ -27,10 +20,12 @@ from icu_sepsis_cmdp.solvers import (
     npg_pd_exp,
 )
 
-FEAS_TOL = 1e-8
+from .benchmark_trace import FEAS_TOL, METRICS, checkpoint_rows, write_trace
+from .cli import config, read_model
+from .files import write_json
 
 
-def checkpoint_rows(model, limits, optimum, problem, method, result):
+def evaluate_trace(model, limits, optimum, problem, method, result):
     warm = None
     for record in result.trace:
         prices = np.array([record["lambda1"], record["lambda2"]])
@@ -44,40 +39,9 @@ def checkpoint_rows(model, limits, optimum, problem, method, result):
             )
         if upper < optimum - FEAS_TOL:
             raise ValueError(f"{problem} {method}: Bellman bound below reference")
-        for variant, prefix in (("last", ""), ("avg", "avg_"), ("tail", "tail_")):
-            if prefix + "reward" not in record:
-                continue
-            reward = record[prefix + "reward"]
-            costs = [record[prefix + k] for k in ("cost1", "cost2")]
-            if problem == "EXP":
-                costs.append(record[prefix + "trajectory_kl"])
-            deviations = costs - limits
-            row = dict(
-                problem=problem,
-                method=method,
-                variant=variant,
-                iteration=record["iteration"],
-                reward=reward,
-                reward_error=reward - optimum,
-                cost1=costs[0],
-                cost2=costs[1],
-                violation1=deviations[0],
-                violation2=deviations[1],
-                lambda1=prices[0],
-                lambda2=prices[1],
-                feasible=bool(deviations.max() <= FEAS_TOL),
-                dual_value=upper,
-                duality_gap=upper - reward,
-                bellman_residual=residual,
-            )
-            if problem == "EXP":
-                row.update(
-                    trajectory_kl=costs[2], violation_kl=deviations[2], tau=prices[2]
-                )
-            for key in ("primal_residual", "dual_residual"):
-                if key in record:
-                    row[key] = record[key]
-            yield row
+        yield from checkpoint_rows(
+            record, problem, method, limits, optimum, upper, residual
+        )
 
 
 def summarize(model, result, rows, problem, arrays, key):
@@ -95,7 +59,7 @@ def summarize(model, result, rows, problem, arrays, key):
         row = next(r for r in reversed(rows) if r["variant"] == variant)
         np.testing.assert_allclose(
             ev.returns,
-            [row[k] for k in ("reward", "cost1", "cost2")],
+            [row[k] for k in METRICS],
             atol=1e-9,
             rtol=0,
         )
@@ -126,15 +90,35 @@ def summarize(model, result, rows, problem, arrays, key):
     )
 
 
-def main():
-    cli = parser(__doc__)
+def comparison_methods(problem, args):
+    npg = dict(
+        max_iter=args.iterations, eta=0.5, dual_step=0.02, log_every=args.log_every
+    )
+    admm = dict(
+        max_iter=args.admm_iterations,
+        rho=1.0,
+        alpha=1.0,
+        tol=1e-9,
+        log_every=args.log_every,
+    )
+    if problem == "LP":
+        return (("NPG-PD", npg_pd, npg), ("ADMM", admm_lp, admm))
+    return (
+        ("NPG-PD", npg_pd_exp, dict(npg, kl_budget=args.kl_budget, kl_step=0.02)),
+        ("ADMM", admm_exp, dict(admm, kl_budget=args.kl_budget)),
+    )
+
+
+def add_arguments(cli):
     cli.set_defaults(out_dir=Path("results/module3"))
     cli.add_argument("--budget-factor", type=float, default=0.9)
     cli.add_argument("--kl-budget", type=float, default=1.0)
     cli.add_argument("--iterations", type=int, default=5000)
     cli.add_argument("--admm-iterations", type=int, default=20_000)
     cli.add_argument("--log-every", type=int, default=50)
-    args = cli.parse_args()
+
+
+def run(args, cli):
     if (
         args.gamma != 1
         or not np.isfinite([args.budget_factor, args.kl_budget]).all()
@@ -159,40 +143,23 @@ def main():
         optimum = evaluate(model, ref.policy).reward_return
         references[problem]["reward"] = optimum
         arrays[problem + "_reference"] = ref.policy
-        exp = problem == "EXP"
-        extra = dict(kl_budget=args.kl_budget) if exp else {}
-        options = dict(max_iter=args.iterations, eta=0.5, dual_step=0.02)
-        if exp:
-            options["kl_step"] = 0.02
-        solvers = (
-            ("NPG-PD", npg_pd_exp if exp else npg_pd, options),
-            (
-                "ADMM",
-                admm_exp if exp else admm_lp,
-                dict(max_iter=args.admm_iterations, rho=1.0, alpha=1.0, tol=1e-9),
-            ),
-        )
-        for method, solver, params in solvers:
+        problem_limits = limits if problem == "EXP" else budgets
+        for method, solver, params in comparison_methods(problem, args):
             key = problem + "_" + method
-            params = dict(params, log_every=args.log_every, **extra)
             result = solver.solve(model, budgets, **params)
-            if exp and args.kl_budget == 0:
+            if problem == "EXP" and args.kl_budget == 0:
                 methods[key] = dict(
                     status=result.status, params=params, analytic=result.diagnostics
                 )
                 arrays[key + "_last"] = result.policy
                 continue
             points = list(
-                checkpoint_rows(
-                    model, limits if exp else budgets, optimum, problem, method, result
-                )
+                evaluate_trace(model, problem_limits, optimum, problem, method, result)
             )
             methods[key] = summarize(model, result, points, problem, arrays, key)
             methods[key]["params"] = params
             rows.extend(points)
-            print(
-                f"{key} {result.status}, {points[-1]['iteration']} updates", flush=True
-            )
+            print(f"{key} {result.status}, {points[-1]['updates']} updates", flush=True)
     report = dict(
         config=config(args),
         safe_pairs=len(model.r),
@@ -202,12 +169,8 @@ def main():
         methods=methods,
     )
     write_json(args.out_dir / "benchmark.json", report)
-    write_csv(args.out_dir / "trace.csv", rows)
+    write_trace(args.out_dir / "trace.csv", rows)
     np.savez_compressed(args.out_dir / "policies.npz", **arrays)
     plot_exp_benchmark(rows, references, args.out_dir)
     if any(ref.status not in ("optimal", "infeasible") for ref in refs.values()):
         raise SystemExit("Reference solver failed; see benchmark.json")
-
-
-if __name__ == "__main__":
-    main()

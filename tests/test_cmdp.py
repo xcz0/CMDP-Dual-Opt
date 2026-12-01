@@ -344,9 +344,7 @@ class CMDPTests(unittest.TestCase):
             npg_pd,
             dict(max_iter=5, log_every=2, checkpoints=[3]),
         )
-        self.assertEqual(
-            {series.label for series in saved}, {"NPG-PD", "NPG-PD mean", "NPG-PD tail"}
-        )
+        self.assertEqual(set(saved), {"NPG-PD", "NPG-PD mean", "NPG-PD tail"})
         self.assertEqual(len(summaries), 6)
         for row in rows:
             self.assertAlmostEqual(
@@ -361,7 +359,7 @@ class CMDPTests(unittest.TestCase):
         self.assertGreater(times["core_s"], 0.0)
 
     def test_archive_reconstructs_feasible_average_at_its_checkpoint(self):
-        from experiments.benchmark_runs import PolicySeries, best_feasible_npg
+        from experiments.benchmark_runs import best_feasible_npg
 
         model = sequential_model()
         budgets = np.array([2.0, 2.0])
@@ -372,7 +370,8 @@ class CMDPTests(unittest.TestCase):
             expected = trial.checkpoints[3][variant]
             reward, cost1, cost2 = evaluate(model, expected).returns
             row = dict(
-                series=PolicySeries(method, variant),
+                method=method,
+                variant=variant,
                 iteration=3,
                 duality_gap=0.2,
                 reward=reward,
@@ -381,15 +380,16 @@ class CMDPTests(unittest.TestCase):
                 feasible=True,
             )
             infeasible = dict(row, reward=reward + 0.1, feasible=False)
-            other_solver = dict(
-                row, series=PolicySeries("NPG-PD lookalike"), reward=reward + 0.2
-            )
+            other_solver = dict(row, method="NPG-PD lookalike", reward=reward + 0.2)
             policy, summary = best_feasible_npg(
                 model, budgets, [row, infeasible, other_solver], {method: params}
             )
             assert_allclose(policy, expected)
             self.assertEqual(summary["updates"], 3)
-            self.assertEqual(summary["algorithm"], row["series"].label)
+            self.assertEqual(
+                summary["algorithm"],
+                method + {"last": "", "avg": " mean", "tail": " tail"}[variant],
+            )
             self.assertEqual(
                 best_feasible_npg(model, budgets, [infeasible], {method: params}),
                 (None, None),

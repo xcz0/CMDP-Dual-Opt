@@ -111,7 +111,7 @@ def plateau_controls(name, solver, params, points):
     last = {
         row["updates"]: row
         for row in points
-        if row["series"].method == name and row["series"].variant == "last"
+        if row["method"] == name and row["variant"] == "last"
     }
     if 3000 not in last or 5000 not in last:
         return []

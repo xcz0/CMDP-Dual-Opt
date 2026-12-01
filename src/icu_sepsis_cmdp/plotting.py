@@ -29,6 +29,7 @@ def _legend(fig, ax):
 @dataclass
 class _TraceSeries:
     name: str
+    variant: str
     rows: list
     steps: np.ndarray
     seconds: np.ndarray
@@ -41,13 +42,13 @@ class _TraceSeries:
 
     @property
     def averaged(self):
-        return self.name.endswith((" mean", " tail"))
+        return self.variant != "last"
 
 
 def _trace_series(trace_rows):
     groups = defaultdict(list)
     for row in trace_rows:
-        groups[row["algorithm"]].append(row)
+        groups[row["method"], row["variant"]].append(row)
     if not groups:
         raise ValueError("Benchmark plots require at least one trace row.")
     # Historic CSVs record elapsed time and outer iterations only.
@@ -57,13 +58,15 @@ def _trace_series(trace_rows):
     )
     palette = {}
     series = []
-    for name, rows in groups.items():
+    for (method, variant), rows in groups.items():
+        name = method + {"last": "", "avg": " mean", "tail": " tail"}[variant]
         rows.sort(key=lambda row: int(row["iteration"]))
         family = name.replace(" normalized", "")
         index = palette.setdefault(family, len(palette))
         series.append(
             _TraceSeries(
                 name,
+                variant,
                 rows,
                 _column(rows, step_column),
                 _column(rows, time_column),
@@ -361,7 +364,7 @@ def plot_exp_benchmark(rows, references, out_dir):
                     points = groups[problem, method]
                     if not points:
                         continue
-                    steps, values = _column(points, "iteration"), _column(points, field)
+                    steps, values = _column(points, "updates"), _column(points, field)
                     ax.plot(steps, values, color=color, label=method, lw=1.4)
                     if field == "duality_gap":
                         feasible = np.array([r["feasible"] for r in points], dtype=bool)

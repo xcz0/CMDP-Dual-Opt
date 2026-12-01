@@ -1,25 +1,29 @@
 """Composite mirror ascent with a trajectory KL budget and three projected prices."""
 
+from collections.abc import Iterable
+
 import numpy as np
 
-from ..mdp_ops import finite_kl_support, trajectory_kl
-from .common import project_multipliers, validate_iterations
-from .exp_common import trajectory_budgets, zero_radius
-from .policy_run import PolicyRun
+from ..._types import ArrayLike
+from ...core.kl import finite_kl_support, trajectory_kl
+from ...core.model import Model
+from ..base import SolverResult, project_multipliers, validate_iterations
+from ..policy_runner import PolicyRun
+from .common import trajectory_budgets, zero_radius
 
 
 def solve(
-    model,
-    budgets,
+    model: Model,
+    budgets: ArrayLike,
     *,
-    kl_budget,
-    max_iter=5000,
-    log_every=50,
-    eta=0.5,
-    dual_step=0.02,
-    kl_step=0.02,
-    checkpoints=(),
-):
+    kl_budget: float,
+    max_iter: int = 5000,
+    log_every: int = 50,
+    eta: float = 0.5,
+    dual_step: float = 0.02,
+    kl_step: float = 0.02,
+    checkpoints: Iterable[int] = (),
+) -> SolverResult:
     """Return last and occupancy-averaged iterates with prices in original units."""
     limits = trajectory_budgets(model, budgets, kl_budget)
     validate_iterations(
@@ -38,7 +42,7 @@ def solve(
     for k in range(1, max_iter + 1):
         ev = run.evaluation
         assert ev.kl_value is not None
-        # The current-action entropy goes into the prox; Q contains only future KL.
+        # The current-action entropy goes into the prox; q contains only future KL.
         q = (
             ev.reward_q
             - prices[:2] @ ev.cost_q
@@ -47,7 +51,7 @@ def solve(
         delta = np.zeros_like(q)
         delta[active] = (
             eta
-            / (1 + eta * prices[2])
+            / (1.0 + eta * prices[2])
             * (q[active] + prices[2] * (log_prior - run.logits[active]))
         )
         run.advance(delta)

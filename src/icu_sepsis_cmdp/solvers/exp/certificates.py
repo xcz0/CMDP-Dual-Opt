@@ -1,0 +1,177 @@
+"""KKT certification, Bellman dual verification, and price refinement for EXP."""
+
+from typing import Any
+
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.special import rel_entr
+
+from ..._types import ArrayLike, FloatArray
+from ...core.duals import trajectory_kl_dual
+from ...core.evaluation import Evaluation, evaluate
+from ...core.kl import FiniteKLSupport
+from ...core.model import Model
+from .common import (
+    REFERENCE_TOL,
+    ConeLayout,
+    ExpResult,
+    policy_metrics,
+    trajectory_budgets,
+    within_reference_tol,
+)
+
+
+def exp_violation(x: FloatArray, y: FloatArray, z: FloatArray) -> float:
+    """Maximum violation of the closed exponential cone, avoiding exp overflow."""
+    violation = np.maximum.reduce((np.zeros_like(x), -y, -z))
+    # For x <= 0 the exponential is bounded; y = 0 uses the closure x <= 0.
+    neg_x = (y > 0) & (x <= 0)
+    with np.errstate(over="ignore", under="ignore"):
+        violation[neg_x] = np.maximum(
+            violation[neg_x], y[neg_x] * np.exp(x[neg_x] / y[neg_x]) - z[neg_x]
+        )
+    pos_x = (y > 0) & (x > 0)
+    # A positive x requires z >= y and x <= y log(z/y).
+    violation[pos_x] = np.maximum.reduce(
+        (
+            violation[pos_x],
+            y[pos_x] - z[pos_x],
+            x[pos_x] + rel_entr(y[pos_x], np.maximum(y[pos_x], z[pos_x])),
+        )
+    )
+    return float(np.maximum(violation, np.where(y <= 0, x, 0.0)).max())
+
+
+def kkt_certificate(
+    model: Model,
+    support: FiniteKLSupport,
+    layout: ConeLayout,
+    limits: FloatArray,
+    primal_x: ArrayLike,
+    dual_z: ArrayLike,
+    evaluation: Evaluation,
+    policy_slack: FloatArray,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Compute full conic primal/dual KKT residuals and export certificate arrays."""
+    mu, t, nu = layout.split_primal(primal_x)
+    flow_dual, marginal_dual, prices, cone = layout.split_dual(dual_z)
+    u, v, w = cone.reshape(support.n_edges, 3).T
+
+    states = support.state_indices
+    prior = support.prior
+    flow = support.flow
+    clinical = model.C[:, support.edges]
+    reference = nu[states] * prior
+    cone_slack = limits - np.r_[clinical @ mu, t.sum()]
+    stationarity = np.r_[
+        flow.T @ flow_dual
+        + marginal_dual[states]
+        + clinical.T @ prices[:2]
+        - model.r[support.edges]
+        - v,
+        prices[2] + u,
+        -marginal_dual - np.bincount(states, prior * w),
+    ]
+    objective = float(support.d0 @ flow_dual + limits @ prices)
+
+    report: dict[str, Any] = dict(
+        flow_residual=float(np.max(abs(flow @ mu - support.d0))),
+        marginal_residual=float(np.max(abs(np.bincount(states, mu) - nu))),
+        cone_budget_slack=cone_slack,
+        cone_budget_complementarity=prices * cone_slack,
+        primal_cone_violation=exp_violation(-t, mu, reference),
+        price_violation=float(max(0.0, -prices.min())),
+        dual_cone_violation=exp_violation(-v, -u, np.e * w),
+        stationarity_residual=float(np.max(abs(stationarity))),
+        max_edge_complementarity=float(np.max(abs(-t * u + mu * v + reference * w))),
+        policy_budget_slack=policy_slack,
+        policy_budget_complementarity=prices * policy_slack,
+        dual_objective=objective,
+        duality_gap=objective - evaluation.reward_return,
+    )
+    arrays: dict[str, np.ndarray] = dict(
+        reachable_states=np.flatnonzero(support.reachable),
+        support_edges=np.flatnonzero(support.edges),
+        cone_mu=mu,
+        cone_t=t,
+        cone_nu=nu,
+        cone_dual=cone.reshape(support.n_edges, 3),
+        cone_flow_dual=flow_dual,
+        cone_marginal_dual=marginal_dual,
+        budget_multipliers=prices,
+    )
+    return report, arrays
+
+
+def verify_bellman_dual(
+    model: Model,
+    limits: FloatArray,
+    policy: FloatArray,
+    evaluation: Evaluation,
+    prices: FloatArray,
+) -> tuple[dict[str, Any], FloatArray | None, FloatArray | None]:
+    """Run independent Soft-Bellman policy iteration at nonnegative cone prices."""
+    # Keep the raw prices in the cone certificate; Bellman requires nonnegative prices.
+    bellman_prices = np.maximum(prices, 0.0)
+    try:
+        dual = trajectory_kl_dual(model, limits, bellman_prices)
+    except RuntimeError as error:
+        return {"error": str(error)}, None, None
+
+    visits = evaluation.state_occupancy
+    tv = 0.5 * (visits[model.states] @ np.abs(policy - dual.policy)) / visits.sum()
+    report = dict(
+        objective=dual.objective,
+        duality_gap=dual.objective - evaluation.reward_return,
+        residual=dual.bellman_residual,
+        prices=bellman_prices,
+        kl_price_above_tolerance=bool(prices[2] > REFERENCE_TOL),
+        budget_slack=dual.budget_slack,
+        visit_weighted_policy_tv=float(tv),
+    )
+    return report, dual.value, dual.policy
+
+
+def refine_prices(
+    model: Model,
+    budgets: ArrayLike,
+    *,
+    kl_budget: float,
+    initial_prices: ArrayLike,
+) -> ExpResult:
+    """Recover a policy via Bellman dual complementarity and check its objective gap."""
+    limits = trajectory_budgets(model, budgets, kl_budget)
+
+    def complementarity(prices: FloatArray) -> FloatArray:
+        dual = trajectory_kl_dual(model, limits, prices)
+        return np.minimum(prices, dual.budget_slack)
+
+    fit = least_squares(
+        complementarity,
+        np.maximum(np.asarray(initial_prices, dtype=float), 0.0),
+        bounds=(0.0, np.inf),
+        xtol=1e-13,
+        ftol=1e-13,
+        gtol=1e-13,
+        max_nfev=100,
+    )
+    dual = trajectory_kl_dual(model, limits, fit.x)
+    evaluation = evaluate(model, dual.policy)
+    diagnostics = policy_metrics(model, evaluation, budgets, kl_budget)
+    gap = dual.objective - evaluation.reward_return
+    diagnostics.update(
+        dual_objective=dual.objective,
+        duality_gap=gap,
+        bellman_residual=dual.bellman_residual,
+    )
+    errors = [
+        abs(gap),
+        dual.bellman_residual,
+        diagnostics["budget_violation"],
+        diagnostics["policy_flow_residual"],
+    ]
+    if not within_reference_tol(errors):
+        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+    return ExpResult(
+        dual.policy, evaluation.edge_occupancy, fit.x, [], "optimal", diagnostics
+    )

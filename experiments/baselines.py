@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from icu_sepsis_cmdp.mdp_ops import evaluate
-from icu_sepsis_cmdp.solvers import lp_exact
+from icu_sepsis_cmdp.core import evaluate
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 
 def baseline_rows(model):

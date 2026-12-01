@@ -5,11 +5,11 @@ from pathlib import Path
 import clarabel
 import numpy as np
 
-from icu_sepsis_cmdp.env_loader import action_levels
-from icu_sepsis_cmdp.mdp_ops import evaluate, trajectory_kl
+from icu_sepsis_cmdp.core import action_levels, evaluate, trajectory_kl
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
-from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
-from icu_sepsis_cmdp.solvers.exp_common import REFERENCE_TOL
+from icu_sepsis_cmdp.solvers.exp import certificates as exp_certificates, cone_exact as exp_cone_solver
+from icu_sepsis_cmdp.solvers.exp.common import REFERENCE_TOL
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 if __package__:
     from .cli import config, parser, read_model
@@ -180,7 +180,7 @@ def scan(model, radii=RADII, targets=TARGETS):
                 row["cone_budget_violation"] = result.diagnostics["budget_violation"]
                 row["method"] = "bellman_refinement"
                 try:
-                    result = exp_cone_solver.refine_prices(
+                    result = exp_certificates.refine_prices(
                         model,
                         budgets,
                         kl_budget=radius,

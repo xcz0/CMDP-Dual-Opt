@@ -3,7 +3,7 @@
 from types import ModuleType
 from typing import Any
 
-from icu_sepsis_cmdp.solvers import admm_lp, alm_npg, npg_pd, pd_pg
+from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, alm_npg, npg_pd, pd_pg
 
 
 def admm_penalty_scan(model, budgets, limit):

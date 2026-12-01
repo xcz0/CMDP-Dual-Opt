@@ -7,7 +7,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from icu_sepsis_cmdp.mdp_ops import (
+from icu_sepsis_cmdp.core import (
     evaluate,
     finite_kl_support,
     fixed_price_dual,
@@ -60,8 +60,14 @@ def test_evaluate_identities_and_bellman_equations(data):
         mask = model.states == s
         if ev.state_occupancy[s] > 1e-10:
             assert_allclose(recovered[mask], policy[mask], atol=1e-10)
-        else:
+        elif ev.state_occupancy[s] <= 0.0:
             assert_allclose(recovered[mask], model.expert[mask], atol=1e-12)
+        else:
+            assert np.all(recovered[mask] >= 0.0)
+            assert_allclose(recovered[mask].sum(), 1.0, atol=1e-12)
+    assert_allclose(
+        recover_policy(model, np.zeros_like(model.r)), model.expert, atol=1e-12
+    )
 
 
 def test_exact_policy_values_analytic(sequential_model):

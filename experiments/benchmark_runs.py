@@ -7,8 +7,8 @@ from typing import Any
 import numpy as np
 from scipy.special import rel_entr
 
-from icu_sepsis_cmdp.mdp_ops import active_action_counts, evaluate, fixed_price_dual
-from icu_sepsis_cmdp.solvers import lp_exact, npg_pd
+from icu_sepsis_cmdp.core import active_action_counts, evaluate, fixed_price_dual
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact, npg_pd
 
 from .benchmark_trace import FEAS_TOL, METRICS, checkpoint_rows
 

@@ -3,9 +3,10 @@
 import clarabel
 import numpy as np
 
-from icu_sepsis_cmdp.mdp_ops import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
-from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
-from icu_sepsis_cmdp.solvers.exp_common import policy_metrics
+from icu_sepsis_cmdp.core import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
+from icu_sepsis_cmdp.solvers.exp import cone_exact as exp_cone_solver
+from icu_sepsis_cmdp.solvers.exp.common import policy_metrics
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
 if __package__:
     from .cli import config, parser, read_model

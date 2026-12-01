@@ -7,8 +7,8 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from icu_sepsis_cmdp.mdp_ops import evaluate, fixed_price_dual, recover_policy
-from icu_sepsis_cmdp.solvers import admm_lp, alm_npg, lp_exact, npg_pd, pd_pg
+from icu_sepsis_cmdp.core import evaluate, fixed_price_dual, recover_policy
+from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, alm_npg, exact as lp_exact, npg_pd, pd_pg
 from tests.strategies import (
     absorbing_models,
     feasible_lp_instances,

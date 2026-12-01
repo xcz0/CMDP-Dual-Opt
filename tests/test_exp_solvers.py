@@ -7,15 +7,15 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from icu_sepsis_cmdp.mdp_ops import evaluate, finite_kl_support, trajectory_kl
-from icu_sepsis_cmdp.solvers import (
-    admm_exp,
-    exp_cone_solver,
-    lp_exact,
-    npg_pd,
-    npg_pd_exp,
+from icu_sepsis_cmdp.core import evaluate, finite_kl_support, trajectory_kl
+from icu_sepsis_cmdp.solvers.exp import (
+    admm as admm_exp,
+    certificates as exp_certificates,
+    cone_exact as exp_cone_solver,
+    npg_pd as npg_pd_exp,
 )
-from icu_sepsis_cmdp.solvers.admm_exp import _AffineProjection
+from icu_sepsis_cmdp.solvers.exp.admm import _AffineProjection
+from icu_sepsis_cmdp.solvers.lp import exact as lp_exact, npg_pd
 from tests.strategies import (
     absorbing_models,
     feasible_exp_instances,
@@ -139,7 +139,7 @@ def test_slater_witness_boundary_and_zero_radius(one_step_model):
 
 def test_refine_prices_analytic(binary_model):
     radius = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
-    result = exp_cone_solver.refine_prices(
+    result = exp_certificates.refine_prices(
         binary_model, [1, 1], kl_budget=radius, initial_prices=[0, 0, 0.8]
     )
     assert result.status == "optimal", result.diagnostics
@@ -210,7 +210,7 @@ def test_refine_prices_recovers_active_kl_solution(data):
     assert ref.budget_multipliers is not None
     assert ref.budget_multipliers[2] > 1e-3
 
-    refined = exp_cone_solver.refine_prices(
+    refined = exp_certificates.refine_prices(
         model,
         budgets,
         kl_budget=kl_budget,

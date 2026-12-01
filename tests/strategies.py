@@ -5,8 +5,7 @@ import numpy as np
 from scipy import sparse
 from scipy.special import rel_entr
 
-from icu_sepsis_cmdp.env_loader import Model
-from icu_sepsis_cmdp.mdp_ops import evaluate, trajectory_kl
+from icu_sepsis_cmdp.core import Model, evaluate, trajectory_kl
 
 
 def _finite_float(min_value: float, max_value: float):

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from icu_sepsis_cmdp.mdp_ops import evaluate
+from icu_sepsis_cmdp.core import evaluate
 
 if __package__:
     from .baselines import baseline_rows, budget_point

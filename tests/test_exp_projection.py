@@ -5,7 +5,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from icu_sepsis_cmdp.solvers.exp_projection import project_exp_cone
+from icu_sepsis_cmdp.solvers.exp.projection import project_exp_cone
 from tests.strategies import cone_points, exp_cone_violation, moreau_cone_pairs
 
 

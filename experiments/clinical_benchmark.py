@@ -8,9 +8,9 @@ from time import perf_counter
 
 import numpy as np
 
-from icu_sepsis_cmdp.mdp_ops import evaluate
+from icu_sepsis_cmdp.core import evaluate
 from icu_sepsis_cmdp.plotting import plot_benchmark
-from icu_sepsis_cmdp.solvers import admm_lp, npg_pd
+from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, npg_pd
 
 from .benchmark_methods import admm_penalty_scan, benchmark_methods, plateau_controls
 from .benchmark_runs import (

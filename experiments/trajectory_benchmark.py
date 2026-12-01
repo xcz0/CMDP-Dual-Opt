@@ -4,21 +4,19 @@ from pathlib import Path
 
 import numpy as np
 
-from icu_sepsis_cmdp.mdp_ops import (
+from icu_sepsis_cmdp.core import (
     evaluate,
     fixed_price_dual,
     trajectory_kl,
     trajectory_kl_dual,
 )
 from icu_sepsis_cmdp.plotting import plot_exp_benchmark
-from icu_sepsis_cmdp.solvers import (
-    admm_exp,
-    admm_lp,
-    exp_cone_solver,
-    lp_exact,
-    npg_pd,
-    npg_pd_exp,
+from icu_sepsis_cmdp.solvers.exp import (
+    admm as admm_exp,
+    cone_exact as exp_cone_solver,
+    npg_pd as npg_pd_exp,
 )
+from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, exact as lp_exact, npg_pd
 
 from .benchmark_trace import FEAS_TOL, METRICS, checkpoint_rows, write_trace
 from .cli import config, read_model

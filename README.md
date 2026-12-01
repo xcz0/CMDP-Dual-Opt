@@ -64,7 +64,7 @@ OPENBLAS_NUM_THREADS=1 uv run python experiments/exp_reference.py --kl-budget 1
 
 `exp_reference.json` 中的 `reward`、`clinical_costs` 和 `trajectory_kl` 来自恢复策略的独立重评。`budget_deviations` 按 SOFA、剂量、KL 排列，正数表示超额。LP 的 KL 超额仅供对照，无穷偏离记为字符串 `"Infinity"`。`budget_multipliers` 沿用相同顺序，零半径解析解的乘子记为 `null`。`solver_gap` 是 Clarabel 的原始与对偶目标绝对差，`duality_gap` 是对偶目标减去重评收益。正半径下，`optimal` 要求 Clarabel 返回 `Solved`，并通过 $10^{-8}$ 的流量、非负性、预算超额及目标间隙检查。`exp_reference.npz` 保存 `status`、`states`、`actions`，仅在通过验收时包含 `policy` 与 `edge_occupancy`。
 
-### 模块二的对偶证书与策略结构
+### 轨迹 KL 对偶证书与策略结构
 
 | 默认实例 | 双临床预算 LP | 三预算 EXP |
 |---|---:|---:|
@@ -81,18 +81,18 @@ OPENBLAS_NUM_THREADS=1 uv run python experiments/exp_reference.py --kl-budget 1
 - `exp.kkt` 记录原始与对偶锥可行性、驻点、逐边互补和两套预算互补乘积。`exp.bellman` 给出独立对偶目标、残差、实际使用的价格和策略差异。正 KL 价格下，其 `budget_slack` 是对偶梯度；接近零时可同时查看原始价格和 `kkt.policy_budget_slack`。零半径解析分支的两份证书均为 `null`。
 - NPZ 的 `support_edges` 和 `reachable_states` 将紧凑的 `cone_*` 数组映射回模型索引。`cone_dual` 每行按 $(u,v,w)$ 排列。`bellman_value` 与 `bellman_policy` 使用全模型索引，可达支撑以外分别填零和安全医生策略。`slater_occupancy` 使用全边索引，`slater_t` 按 `support_edges` 排列。符号换算、残差公式和逐项实测值见[数学推导](docs/数学推导.md)。
 
-## 模块三：LP 与 EXP 手写求解器对照
+## LP 与 EXP 手写求解器对照
 
 在同一模型上重算 HiGHS 与 Clarabel 基准，再运行 LP 和 EXP 各自的 NPG-PD 与 ADMM。默认两项临床预算为安全医生代价的 90%，轨迹 KL 预算为 1 nat/病程，NPG-PD 运行 5,000 步，ADMM 最多 20,000 步，每 50 步记录一次。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/module3-smoke
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
 ```
 
-默认目录 `results/module3/` 包含 [逐步轨迹](results/module3/trace.csv)、[参数、参考解与各方法终点](results/module3/benchmark.json)、[重评用策略及边索引](results/module3/policies.npz) 和三张并列图。CSV 的 `reward_error` 为策略收益减本问题的精确基准收益，`duality_gap` 为固定价格的 Bellman 上界减策略收益。求上界时将 ADMM 的原始预算价格截到非负，乘子图保留原始估计。`feasible` 按各自问题的全部预算检查，允许 $10^{-8}$ 的数值超额。NPG 的 `avg` 与 `tail` 分别从全程和后半程平均占有测度恢复。JSON 的 `final_window` 统计末次策略轨迹最后 10% 的**已记录检查点**，按 SOFA、剂量、KL 顺序列出最大超额和峰峰值。
+默认目录 `results/trajectory_benchmark/` 包含 [逐步轨迹](results/trajectory_benchmark/trace.csv)、[参数、参考解与各方法终点](results/trajectory_benchmark/benchmark.json)、[重评用策略及边索引](results/trajectory_benchmark/policies.npz) 和三张并列图。CSV 的 `reward_error` 为策略收益减本问题的精确基准收益，`duality_gap` 为固定价格的 Bellman 上界减策略收益。求上界时将 ADMM 的原始预算价格截到非负，乘子图保留原始估计。`feasible` 按各自问题的全部预算检查，允许 $10^{-8}$ 的数值超额。NPG 的 `avg` 与 `tail` 分别从全程和后半程平均占有测度恢复。JSON 的 `final_window` 统计末次策略轨迹最后 10% 的**已记录检查点**，按 SOFA、剂量、KL 顺序列出最大超额和峰峰值。
 
-Python 接口为 `npg_pd_exp.solve(model, budgets, kl_budget=1.0)` 和 `admm_exp.solve(model, budgets, kl_budget=1.0)`。两者均返回 `SolverResult`。正半径时，`budget_multipliers` 的第三项是每 nat 的 KL 价格。零半径时直接核验安全医生，乘子为 `None`。实验按各自参考求解器的状态决定是否运行对应迭代。[实验结果](docs/report.md#模块三实验记录)
+Python 接口为 `npg_pd_exp.solve(model, budgets, kl_budget=1.0)` 和 `admm_exp.solve(model, budgets, kl_budget=1.0)`。两者均返回 `SolverResult`。正半径时，`budget_multipliers` 的第三项是每 nat 的 KL 价格。零半径时直接核验安全医生，乘子为 `None`。实验按各自参考求解器的状态决定是否运行对应迭代。[实验结果](docs/report.md#lp-与-exp-求解器的末次迭代对照)
 
 ## 在 Python 中使用
 

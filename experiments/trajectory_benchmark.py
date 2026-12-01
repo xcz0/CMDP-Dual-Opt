@@ -110,7 +110,7 @@ def comparison_methods(problem, args):
 
 
 def add_arguments(cli):
-    cli.set_defaults(out_dir=Path("results/module3"))
+    cli.set_defaults(out_dir=Path("results/trajectory_benchmark"))
     cli.add_argument("--budget-factor", type=float, default=0.9)
     cli.add_argument("--kl-budget", type=float, default=1.0)
     cli.add_argument("--iterations", type=int, default=5000)

@@ -3,8 +3,9 @@
 import numpy as np
 
 from ..mdp_ops import finite_kl_support, trajectory_kl
-from .common import PolicyRun, project_multipliers, validate_iterations
+from .common import project_multipliers, validate_iterations
 from .exp_common import trajectory_budgets, zero_radius
+from .policy_run import PolicyRun
 
 
 def solve(

@@ -57,6 +57,14 @@ def state_softmax(model: Model, logits):
     return weights / totals[model.states]
 
 
+OCCUPANCY_THRESHOLD = 1e-9
+
+
+def active_action_counts(model: Model, occupancy):
+    """Count actions with positive occupancy above the support threshold per state."""
+    return np.bincount(model.states[occupancy > OCCUPANCY_THRESHOLD], minlength=model.n)
+
+
 def recover_policy(model: Model, mu):
     """Normalize nonnegative edge occupancy; use the safe clinician at zero mass."""
     mu = np.asarray(mu, dtype=float)

@@ -2,7 +2,8 @@
 
 import numpy as np
 
-from .common import PolicyRun, budget_vector, project_multipliers, validate_iterations
+from .common import budget_vector, project_multipliers, validate_iterations
+from .policy_run import PolicyRun
 
 
 def solve(model, budgets, *, max_iter=500, log_every=1, eta=1.0, dual_step=0.02):

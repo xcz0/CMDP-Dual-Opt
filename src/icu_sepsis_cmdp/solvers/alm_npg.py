@@ -3,12 +3,12 @@
 import numpy as np
 
 from .common import (
-    PolicyRun,
     budget_scale,
     budget_vector,
     project_multipliers,
     validate_iterations,
 )
+from .policy_run import PolicyRun
 
 
 def solve(

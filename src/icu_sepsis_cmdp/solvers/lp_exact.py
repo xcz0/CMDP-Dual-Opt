@@ -6,7 +6,7 @@ import numpy as np
 from scipy import sparse
 from scipy.optimize import linprog
 
-from ..mdp_ops import recover_policy
+from ..mdp_ops import active_action_counts, recover_policy
 from .common import SolverResult, budget_vector, trace_row
 
 
@@ -26,7 +26,7 @@ def _kkt_diagnostics(model, budgets, mu, flow_dual, budget_multipliers, costs, r
         dual_slack += model.C.T @ budget_multipliers
         cs_budget = np.max(np.abs(budget_multipliers * (budgets - costs)))
         violation = np.max(np.maximum(costs - budgets, 0))
-    supports = np.bincount(model.states[mu > 1e-9], minlength=model.n)
+    supports = active_action_counts(model, mu)
     return dict(
         primal_objective=reward,
         dual_objective=dual_objective,

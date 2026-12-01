@@ -3,15 +3,22 @@
 import clarabel
 import numpy as np
 
-from icu_sepsis_cmdp.experiment_io import config, parser, read_model, write_json
-from icu_sepsis_cmdp.mdp_ops import evaluate
+from icu_sepsis_cmdp.mdp_ops import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
 from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
+from icu_sepsis_cmdp.solvers.exp_common import policy_metrics
+
+if __package__:
+    from .cli import config, parser, read_model
+    from .files import write_json
+else:  # Direct script execution.
+    from cli import config, parser, read_model
+    from files import write_json
 
 
 def policy_structure(model, occupancy):
-    counts = np.bincount(model.states[occupancy > 1e-9], minlength=model.n)
+    counts = active_action_counts(model, occupancy)
     return dict(
-        occupancy_threshold=1e-9,
+        occupancy_threshold=OCCUPANCY_THRESHOLD,
         randomized_states=int(np.count_nonzero(counts > 1)),
         extra_actions=int(np.maximum(counts - 1, 0).sum()),
     )
@@ -36,9 +43,7 @@ def main():
     lp_row = {"status": lp.status}
     if lp.policy is not None:
         lp_row.update(
-            exp_cone_solver.policy_metrics(
-                model, evaluate(model, lp.policy), budgets, args.kl_budget
-            )
+            policy_metrics(model, evaluate(model, lp.policy), budgets, args.kl_budget)
         )
         # At tau_hard=0 the clinical LP can visit a zero-prior action.
         if np.isposinf(lp_row["trajectory_kl"]):
@@ -62,9 +67,7 @@ def main():
         "safe_pairs": len(model.states),
         "clinical_budgets": budgets,
         "kl_budget": args.kl_budget,
-        "safe_expert": exp_cone_solver.policy_metrics(
-            model, expert, budgets, args.kl_budget
-        ),
+        "safe_expert": policy_metrics(model, expert, budgets, args.kl_budget),
         "lp": lp_row,
         "exp": exp_row,
         "slater": slater,

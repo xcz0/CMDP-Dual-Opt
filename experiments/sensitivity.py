@@ -5,15 +5,16 @@ from argparse import Namespace
 import numpy as np
 
 from icu_sepsis_cmdp.env_loader import action_levels, clinical_features
-from icu_sepsis_cmdp.experiment_io import (
-    config,
-    parser,
-    read_model,
-    write_csv,
-    write_json,
-)
-from icu_sepsis_cmdp.mdp_ops import evaluate
+
+from icu_sepsis_cmdp.mdp_ops import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
 from icu_sepsis_cmdp.solvers import lp_exact
+
+if __package__:
+    from .cli import config, parser, read_model
+    from .files import write_csv, write_json
+else:  # Direct script execution.
+    from cli import config, parser, read_model
+    from files import write_csv, write_json
 
 
 FEATURE_SOURCE = (
@@ -25,8 +26,8 @@ FEATURE_SOURCE = (
 def profile(model, result, data_dir):
     sofa, mean_bp, lactate = clinical_features(data_dir, model.n)
     ev = evaluate(model, result.policy)
-    active = result.edge_occupancy > 1e-9
-    counts = np.bincount(model.states[active], minlength=model.n)
+    active = result.edge_occupancy > OCCUPANCY_THRESHOLD
+    counts = active_action_counts(model, result.edge_occupancy)
     rows = []
     for edge in np.flatnonzero(active & (counts[model.states] > 1)):
         s, a = model.states[edge], model.actions[edge]

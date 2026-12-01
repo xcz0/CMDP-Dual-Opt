@@ -6,17 +6,16 @@ from multiprocessing import get_context
 
 import numpy as np
 
-from icu_sepsis_cmdp.experiment_io import (
-    baseline_rows,
-    budget_point,
-    config,
-    parser,
-    read_csv,
-    read_model,
-    write_csv,
-    write_json,
-)
 from icu_sepsis_cmdp.plotting import plot_pareto
+
+if __package__:
+    from .baselines import baseline_rows, budget_point
+    from .cli import config, parser, read_model
+    from .files import read_csv, write_csv, write_json
+else:  # Direct script execution.
+    from baselines import baseline_rows, budget_point
+    from cli import config, parser, read_model
+    from files import read_csv, write_csv, write_json
 
 
 def solve_point(model, point):

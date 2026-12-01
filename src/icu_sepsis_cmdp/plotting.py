@@ -398,3 +398,114 @@ def plot_exp_benchmark(rows, references, out_dir):
         if names:
             fig.legend(handles, names, loc="outside lower center", ncols=len(names))
         _save(fig, out_dir, filename)
+
+
+def plot_kl_frontier(rows, profiles, summary, out_dir):
+    """Plot survival against achieved path KL and full focus-state distributions."""
+    frontier = [r for r in rows if r["status"] == "optimal"]
+    fig = Figure(figsize=(8, 4.6), layout="constrained")
+    ax = fig.subplots()
+    ax.plot(
+        _column(frontier, "trajectory_kl"),
+        100 * _column(frontier, "reward"),
+        "o-",
+        ms=4,
+        color="#136e75",
+        label="Feasible frontier",
+    )
+    for key, label, marker, color in [
+        ("safe_doctor", "Safe clinician (reference)", "X", "#934d27"),
+        ("clinical_lp", "Clinical LP", "s", "#333333"),
+    ]:
+        ref = summary[key]
+        if ref["trajectory_kl"] is not None:
+            ax.scatter(
+                ref["trajectory_kl"],
+                100 * ref["reward"],
+                marker=marker,
+                s=65,
+                color=color,
+                label=label,
+                zorder=4,
+            )
+    candidate = summary["knee_refined"]
+    if candidate is not None:
+        ax.axvline(
+            candidate["trajectory_kl"],
+            ls="--",
+            lw=1.2,
+            color="#77717b",
+            label=f"Chord-distance candidate ({candidate['kl_budget']:g} nat)",
+        )
+    ax.set(
+        xlabel="Achieved trajectory KL (nat per episode)", ylabel="Model survival (%)"
+    )
+    ax.grid(axis="y", alpha=0.2)
+    ax.legend(frameon=False)
+    _save(fig, out_dir, "frontier.png")
+
+    fig = Figure(figsize=(9, 6.1), layout="constrained")
+    axes = fig.subplots(2, 2, squeeze=False)
+    for col, (state, focus_action) in enumerate(summary["targets"]):
+        state_rows = [r for r in profiles if r["state"] == state]
+        actions = sorted({r["action"] for r in state_rows})
+        positions = np.arange(len(actions))
+        ax, trend = axes[:, col]
+        for i, (key, label, color) in enumerate(
+            [
+                ("safe_doctor", "Safe clinician", "#a7582e"),
+                ("frontier", "KL-constrained policy", "#136e75"),
+                ("clinical_lp", "Clinical LP", "#55566f"),
+            ]
+        ):
+            reference = {
+                r["action"]: r["probability"]
+                for r in state_rows
+                if r["source"] == key and (key != "frontier" or r["kl_budget"] == 1)
+            }
+            if reference:
+                ax.bar(
+                    positions + (i - 1) * 0.25,
+                    [100 * reference[a] for a in actions],
+                    0.25,
+                    label=label,
+                    color=color,
+                )
+                if key != "frontier":
+                    trend.axhline(
+                        100 * reference.get(focus_action, 0),
+                        ls="--",
+                        lw=1.3,
+                        color=color,
+                    )
+        ax.set(
+            title=f"State {state} at 1 nat",
+            xlabel="Safe action",
+            xticks=positions,
+            xticklabels=[str(a) for a in actions],
+            ylim=(0, 105),
+        )
+        by_radius = {
+            r["kl_budget"]: r["probability"]
+            for r in state_rows
+            if r["source"] == "frontier" and r["action"] == focus_action
+        }
+        trend.plot(
+            _column(frontier, "trajectory_kl"),
+            [100 * by_radius.get(r["kl_budget"], 0) for r in frontier],
+            "o-",
+            ms=3.5,
+            color="#136e75",
+        )
+        trend.set(
+            title=f"Action {focus_action}",
+            xlabel="Achieved trajectory KL (nat per episode)",
+        )
+        for panel in (ax, trend):
+            panel.grid(axis="y", alpha=0.2)
+            panel.set_axisbelow(True)
+            if col == 0:
+                panel.set_ylabel("Action probability (%)")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncols=3, frameon=False)
+    _save(fig, out_dir, "state_actions.png")

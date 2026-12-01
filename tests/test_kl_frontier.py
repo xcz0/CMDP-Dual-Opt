@@ -4,6 +4,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
+from experiments.kl_frontier import knee, scan
 from icu_sepsis_cmdp.mdp_ops import evaluate
 from icu_sepsis_cmdp.solvers import exp_cone_solver, lp_exact
 from test_cmdp import make_model
@@ -36,6 +37,40 @@ def test_local_caps_condition_on_visits_and_preserve_dual():
     for invalid in [{(0, 3): -0.1}, {(0, 15): 0.5}]:
         with pytest.raises(ValueError, match="Invalid action cap"):
             lp_exact.solve(model, budgets, action_caps=invalid)
+
+
+def test_frontier_refines_grid_and_separates_local_limits():
+    rows, profiles, local, summary = scan(
+        two_state_model(), [0, 0.001, 0.1, 0.5, 1], targets=((0, 3), (1, 3))
+    )
+    by_budget = {r["kl_budget"]: r for r in rows}
+    assert by_budget[0]["status"] == by_budget[0.001]["status"] == "infeasible"
+    assert "reward" not in by_budget[0]
+    assert_allclose(summary["clinical_lp"]["trajectory_kl"], np.log(5))
+    assert rows[-1]["method"] == "lp_certificate"
+    assert rows[-1]["gain_pp_per_budget_nat"] == 0
+    assert summary["knee_refined"] is not None
+    original = summary["knee_initial"]
+    for other in original["neighbors"]:
+        assert 0.5 * (other + original["kl_budget"]) in by_budget
+    assert all(row["status"] == "optimal" for row in rows if row["kl_budget"] >= 0.1)
+    for row in rows:
+        if row["status"] == "optimal":
+            for state in [0, 1]:
+                actions = [
+                    p
+                    for p in profiles
+                    if p["state"] == state
+                    and p["kl_budget"] == row["kl_budget"]
+                    and p["source"] == "frontier"
+                ]
+                assert len(actions) == 2
+                assert_allclose(sum(p["probability"] for p in actions), 1)
+    assert len(local) == 3
+    # With exactly two binary states these two binding upper bounds specify the EXP optimum.
+    assert_allclose(local[-1]["reward"], by_budget[1]["reward"], atol=1e-8)
+    assert all(row["reward"] > local[-1]["reward"] for row in local[:2])
+    assert knee([rows[-1], rows[-1]]) is None
 
 
 def test_bellman_refinement_matches_known_active_kl_policy():

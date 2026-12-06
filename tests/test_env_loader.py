@@ -56,6 +56,27 @@ def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(
     )
 
 
+def test_loader_audits_safe_edges_and_weighted_dose_grid(make_loader_dir):
+    root, _ = make_loader_dir()
+    audit = load_model(root, w_iv=0.8, w_vp=1.5).audit
+    assert audit["model_matrix_s"] >= 0
+    assert audit["safe_pairs"] == 3
+    assert audit["admissible_pairs"] == 5
+    assert (audit["safe_actions_min"], audit["safe_actions_max"]) == (1, 2)
+    assert audit["argmax_fallback_states"] == 1
+    assert audit["high_sofa_states"] == 1
+    assert audit["action_grid"] == [
+        {
+            "action": 5 * iv + vp,
+            "iv_level": iv,
+            "vp_level": vp,
+            "weighted_exposure": 0.8 * (iv >= 3) + 1.5 * (vp >= 3),
+        }
+        for iv in range(5)
+        for vp in range(5)
+    ]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [

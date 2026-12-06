@@ -135,6 +135,25 @@ def verify_bellman_dual(
     return report, dual.value, dual.policy
 
 
+def certificates_within_tolerance(kkt: dict[str, Any], bellman_gap: float) -> bool:
+    """Check conic feasibility, stationarity, complementarity and both objective gaps."""
+    errors = [
+        kkt["flow_residual"],
+        kkt["marginal_residual"],
+        max(0.0, -float(kkt["cone_budget_slack"].min())),
+        kkt["primal_cone_violation"],
+        kkt["price_violation"],
+        kkt["dual_cone_violation"],
+        kkt["stationarity_residual"],
+        kkt["max_edge_complementarity"],
+        float(np.max(np.abs(kkt["cone_budget_complementarity"]))),
+        float(np.max(np.abs(kkt["policy_budget_complementarity"]))),
+        abs(kkt["duality_gap"]),
+        abs(bellman_gap),
+    ]
+    return within_reference_tol(errors)
+
+
 def refine_prices(
     model: Model,
     budgets: ArrayLike,

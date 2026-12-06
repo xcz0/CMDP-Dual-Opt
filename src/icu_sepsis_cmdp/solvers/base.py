@@ -6,7 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from .._types import ArrayLike, FloatArray
+from .._types import ArrayLike, BoolArray, FloatArray
+from ..core import Model, evaluate, recover_policy, trajectory_kl
 
 
 @dataclass
@@ -111,6 +112,44 @@ def trace_row(
     if len(mult_arr) == 3:
         row["tau"] = float(mult_arr[2])
     return row
+
+
+def record_admm_checkpoint(
+    model: Model,
+    budgets: FloatArray,
+    timer: RunTimer,
+    trace: list[dict[str, Any]],
+    edge_mass: FloatArray,
+    projection_dual: FloatArray,
+    *,
+    iteration: int,
+    rho: float,
+    primal_residual: float,
+    dual_residual: float,
+    kl_edges: BoolArray | None = None,
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Record one policy evaluation and return the policy, occupancy and budget prices."""
+    tick, core_s = timer.begin_diagnostic()
+    if kl_edges is not None:
+        full_mass = np.zeros_like(model.r, dtype=float)
+        full_mass[kl_edges] = edge_mass
+        edge_mass = full_mass
+    policy = recover_policy(model, edge_mass)
+    evaluation = evaluate(model, policy)
+    prices = rho * projection_dual[-len(budgets) :]
+    row = trace_row(iteration, timer.start, evaluation.returns, prices, budgets)
+    if kl_edges is not None:
+        path_kl = trajectory_kl(model, evaluation.edge_occupancy)
+        row.update(trajectory_kl=path_kl, violation_kl=path_kl - budgets[2])
+    row.update(
+        primal_residual=primal_residual,
+        dual_residual=dual_residual,
+        evaluations=len(trace) + 1,
+    )
+    row.update(timer.end_diagnostic(tick, core_s))
+    row.update(rho=rho, updates=iteration)
+    trace.append(row)
+    return policy, evaluation.edge_occupancy, prices
 
 
 def project_multipliers(

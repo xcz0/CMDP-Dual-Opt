@@ -9,13 +9,15 @@ import pytest
 
 from icu_sepsis_cmdp.core import evaluate, finite_kl_support, trajectory_kl
 from icu_sepsis_cmdp.solvers.exp import (
+    REFERENCE_TOL,
     admm as admm_exp,
+    certificates,
     cone_exact as exp_cone_solver,
     npg_pd as npg_pd_exp,
     refine_prices,
     slater_witness,
 )
-from icu_sepsis_cmdp.solvers.lp import exact as lp_exact, npg_pd
+from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, exact as lp_exact, npg_pd
 from tests.strategies import (
     absorbing_models,
     feasible_exp_instances,
@@ -44,6 +46,19 @@ def test_exp_solver_analytic_binary_boundary(binary_model):
     ):
         assert abs(kkt[field]) < 1e-8
     assert_allclose(kkt["policy_budget_complementarity"], 0, atol=1e-8)
+
+
+def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
+    violation = 2 * REFERENCE_TOL
+    monkeypatch.setattr(certificates, "exp_violation", lambda x, y, z: violation)
+    result = exp_cone_solver.solve(binary_model, [1, 1], kl_budget=0.1)
+
+    assert result.status == "inaccurate"
+    assert result.policy is None
+    assert result.certificate_arrays == {}
+    assert result.diagnostics["solver_status"] == "Solved"
+    assert result.diagnostics["kkt"]["primal_cone_violation"] == violation
+    assert abs(result.diagnostics["bellman"]["duality_gap"]) <= REFERENCE_TOL
 
 
 @settings(max_examples=20)
@@ -362,6 +377,28 @@ def test_admm_exp_affine_projection_matches_dense(data):
     triples, slack, prices = projection.project(w[:-3].reshape(-1, 3), w[-3:])
     assert_allclose(np.r_[triples.ravel(), slack], w - dense_a.T @ y, atol=1e-11)
     assert_allclose(prices, np.r_[y[:n_r], y[-3:]], atol=1e-11)
+
+
+@pytest.mark.parametrize(
+    ("solver", "options"), [(admm_lp, {}), (admm_exp, {"kl_budget": 0.75})]
+)
+def test_admm_checkpoints_evaluate_the_recovered_policy(
+    one_step_model, solver, options
+):
+    run = solver.solve(one_step_model, [0.2, 0.3], max_iter=7, log_every=3, **options)
+    assert run.status == "iteration_limit"
+    assert [row["iteration"] for row in run.trace] == [1, 3, 6, 7]
+    assert [row["evaluations"] for row in run.trace] == [1, 2, 3, 4]
+    last = run.trace[-1]
+    ev = evaluate(one_step_model, run.policy)
+    assert_allclose([last["reward"], last["cost1"], last["cost2"]], ev.returns)
+    assert_allclose(run.edge_occupancy, ev.edge_occupancy)
+    if solver is admm_exp:
+        kl = trajectory_kl(one_step_model, ev.edge_occupancy)
+        assert last["trajectory_kl"] == pytest.approx(kl)
+        assert last["violation_kl"] == pytest.approx(kl - options["kl_budget"])
+    else:
+        assert "trajectory_kl" not in last
 
 
 @pytest.mark.parametrize("solver", [npg_pd_exp, admm_exp])

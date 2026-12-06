@@ -52,15 +52,12 @@ class ConeLayout:
         """Split Clarabel dual vector into (flow_dual, marginal_dual, prices, cone)."""
         arr = np.asarray(z, dtype=float)
         n = self.n_states
-        flow_dual, marginal_dual, prices, cone = np.split(
-            arr, [n, 2 * n, 2 * n + 3]
-        )
+        flow_dual, marginal_dual, prices, cone = np.split(arr, [n, 2 * n, 2 * n + 3])
         return flow_dual, marginal_dual, prices, cone
 
     def prices(self, z: ArrayLike) -> FloatArray:
         """Extract the three budget shadow prices from Clarabel's dual vector."""
-        n = self.n_states
-        return np.asarray(z[2 * n : 2 * n + 3], dtype=float)
+        return np.asarray(z, dtype=float)[self.n_eq : self.n_eq + 3]
 
 
 def within_reference_tol(errors: Sequence[float]) -> bool:

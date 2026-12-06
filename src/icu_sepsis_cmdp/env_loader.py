@@ -139,31 +139,6 @@ def _safe_clinician_policy(
     return safe, weights[safe], safe_mass, fallback_states
 
 
-def _raw_clinician_metrics(
-    table: FloatArray,
-    clinician: FloatArray,
-    gamma: float,
-    d0: FloatArray,
-    high_sofa: FloatArray,
-    dose: FloatArray,
-    safe_mass: FloatArray,
-) -> tuple[FloatArray, float]:
-    """Evaluate the clinician on all published actions, including mean-imputed rows."""
-    n = len(d0)
-    transition = np.einsum("sa,sat->st", clinician, table[:n])
-    flow = sparse.eye(n, format="csc") - gamma * sparse.csc_matrix(transition[:, :n].T)
-    visits = np.asarray(splu(flow).solve(d0), dtype=float)
-    metrics = np.array(
-        [
-            visits @ transition[:, n + 1],
-            visits @ high_sofa,
-            visits @ (clinician @ dose),
-        ]
-    )
-    unsafe_fraction = float(visits @ (1 - safe_mass) / visits.sum())
-    return metrics, unsafe_fraction
-
-
 @dataclass
 class _Tables:
     metadata: dict[str, Any]
@@ -173,6 +148,29 @@ class _Tables:
     sofa: FloatArray
     admissible: BoolArray
     transition_error: float
+
+
+def _raw_clinician_metrics(
+    tables: _Tables,
+    gamma: float,
+    high_sofa: FloatArray,
+    dose: FloatArray,
+    safe_mass: FloatArray,
+) -> tuple[FloatArray, float]:
+    """Evaluate the clinician on all published actions, including mean-imputed rows."""
+    n = len(tables.d0)
+    transition = np.einsum("sa,sat->st", tables.clinician, tables.transition[:n])
+    flow = sparse.eye(n, format="csc") - gamma * sparse.csc_matrix(transition[:, :n].T)
+    visits = np.asarray(splu(flow).solve(tables.d0), dtype=float)
+    metrics = np.array(
+        [
+            visits @ transition[:, n + 1],
+            visits @ high_sofa,
+            visits @ (tables.clinician @ dose),
+        ]
+    )
+    unsafe_fraction = float(visits @ (1 - safe_mass) / visits.sum())
+    return metrics, unsafe_fraction
 
 
 def _read_tables(root: Path) -> _Tables:
@@ -256,61 +254,36 @@ def _dose_exposures(
     return levels_iv, levels_vp, np.asarray(dose, dtype=float)
 
 
-def _build_audit(
-    tables: _Tables,
-    model: Model,
-    safe: BoolArray,
-    high_sofa: FloatArray,
-    levels_iv: IntArray,
-    levels_vp: IntArray,
-    dose: FloatArray,
-    *,
-    matrix_s: float,
-    fallback_states: int,
-    closed_states: int,
-    layers: int,
-    unsafe_fraction: float,
-    gamma: float,
-    tau_hard: float,
-    tau_sofa: float,
-    w_vp: float,
-    w_iv: float,
-) -> dict[str, Any]:
-    n, n_actions = tables.clinician.shape
+def _action_grid_audit(
+    levels_iv: IntArray, levels_vp: IntArray, dose: FloatArray
+) -> list[dict[str, int | float]]:
+    return [
+        {
+            "action": action,
+            "iv_level": int(levels_iv[action]),
+            "vp_level": int(levels_vp[action]),
+            "weighted_exposure": float(dose[action]),
+        }
+        for action in range(len(dose))
+    ]
+
+
+def _model_counts(
+    tables: _Tables, model: Model, high_sofa: FloatArray
+) -> dict[str, int]:
+    n = model.n
+    actions_per_state = np.bincount(model.states, minlength=n)
     return {
-        "metadata": tables.metadata,
-        "model_matrix_s": matrix_s,
         "n_transient": n,
-        "n_actions": n_actions,
+        "n_actions": tables.clinician.shape[1],
         "death_state": n,
         "survival_state": n + 1,
         "absorbing_state": n + 2,
         "safe_pairs": len(model.states),
         "admissible_pairs": int(tables.admissible.sum()),
-        "argmax_fallback_states": fallback_states,
-        "safe_actions_min": int(safe.sum(1).min()),
-        "safe_actions_max": int(safe.sum(1).max()),
+        "safe_actions_min": int(actions_per_state.min()),
+        "safe_actions_max": int(actions_per_state.max()),
         "high_sofa_states": int(high_sofa.sum()),
-        "max_transition_sum_error": tables.transition_error,
-        "closed_safe_states": closed_states,
-        "absorption_layers": layers,
-        "raw_clinician_unsafe_action_fraction": unsafe_fraction,
-        "action_mapping": "IV = action // 5, vasopressor = action % 5",
-        "action_grid": [
-            {
-                "action": a,
-                "iv_level": int(levels_iv[a]),
-                "vp_level": int(levels_vp[a]),
-                "weighted_exposure": float(dose[a]),
-            }
-            for a in range(n_actions)
-        ],
-        "action_source": ACTION_SOURCE,
-        "gamma": gamma,
-        "tau_hard": tau_hard,
-        "tau_sofa": tau_sofa,
-        "w_vp": w_vp,
-        "w_iv": w_iv,
     }
 
 
@@ -347,31 +320,24 @@ def load_model(
         )
 
     model.raw_metrics, unsafe_fraction = _raw_clinician_metrics(
-        tables.transition,
-        tables.clinician,
-        gamma,
-        tables.d0,
-        high_sofa,
-        dose,
-        safe_mass,
+        tables, gamma, high_sofa, dose, safe_mass
     )
-    model.audit = _build_audit(
-        tables,
-        model,
-        safe,
-        high_sofa,
-        levels_iv,
-        levels_vp,
-        dose,
-        matrix_s=matrix_s,
-        fallback_states=fallback_states,
-        closed_states=closed_states,
-        layers=layers,
-        unsafe_fraction=unsafe_fraction,
-        gamma=gamma,
-        tau_hard=tau_hard,
-        tau_sofa=tau_sofa,
-        w_vp=w_vp,
-        w_iv=w_iv,
-    )
+    model.audit = {
+        "metadata": tables.metadata,
+        "model_matrix_s": matrix_s,
+        **_model_counts(tables, model, high_sofa),
+        "argmax_fallback_states": fallback_states,
+        "max_transition_sum_error": tables.transition_error,
+        "closed_safe_states": closed_states,
+        "absorption_layers": layers,
+        "raw_clinician_unsafe_action_fraction": unsafe_fraction,
+        "action_mapping": "IV = action // 5, vasopressor = action % 5",
+        "action_grid": _action_grid_audit(levels_iv, levels_vp, dose),
+        "action_source": ACTION_SOURCE,
+        "gamma": gamma,
+        "tau_hard": tau_hard,
+        "tau_sofa": tau_sofa,
+        "w_vp": w_vp,
+        "w_iv": w_iv,
+    }
     return model

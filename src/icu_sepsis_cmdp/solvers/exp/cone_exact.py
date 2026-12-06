@@ -22,7 +22,11 @@ from ...core import (
     finite_kl_subgraph,
     recover_policy,
 )
-from .certificates import kkt_certificate, verify_bellman_dual
+from .certificates import (
+    certificates_within_tolerance,
+    kkt_certificate,
+    verify_bellman_dual,
+)
 from .common import (
     REFERENCE_TOL,
     ConeLayout,
@@ -106,7 +110,8 @@ def _evaluate_slater_mixture(
     scales: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     mu = np.zeros(len(support.edges))
-    mu[support.edges] = np.maximum(np.asarray(phase_x[: support.n_edges]), 0.0)
+    phase_mass = np.asarray(phase_x, dtype=float)[: support.n_edges]
+    mu[support.edges] = np.maximum(phase_mass, 0.0)
     candidate = evaluate(model, recover_policy(model, mu))
     clinician = evaluate(model, model.expert)
     clinical_slack = budgets - candidate.cost_returns
@@ -225,11 +230,11 @@ def _recover_and_check_primal(
     support: FiniteKLSupport,
     budgets: FloatArray,
     kl_budget: float,
-    solution_x: ArrayLike,
+    solution_x: FloatArray,
     diagnostics: dict[str, Any],
 ) -> tuple[FloatArray, Evaluation, bool]:
     mu = np.zeros(len(support.edges))
-    mu[support.edges] = np.asarray(solution_x[: support.n_edges], dtype=float)
+    mu[support.edges] = solution_x[: support.n_edges]
     negative_mass = max(0.0, -float(mu.min()))
     flow_residual = float(np.max(np.abs(model.B @ mu - model.d0)))
     policy = recover_policy(model, np.maximum(mu, 0.0))
@@ -268,10 +273,12 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         status = _CLARABEL_STATUS_MAP.get(raw_status, "failed")
         return ExpResult(None, None, None, [], status, diagnostics)
 
-    prices = layout.prices(solution.z)
+    primal_x = np.asarray(solution.x, dtype=float)
+    dual_z = np.asarray(solution.z, dtype=float)
+    prices = layout.prices(dual_z).copy()
     diagnostics["cone_prices"] = prices
     policy, evaluation, primal_ok = _recover_and_check_primal(
-        model, support, budget_arr, kl_budget, solution.x, diagnostics
+        model, support, budget_arr, kl_budget, primal_x, diagnostics
     )
     if not primal_ok:
         return ExpResult(None, None, None, [], "inaccurate", diagnostics)
@@ -281,34 +288,20 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         support,
         layout,
         limits,
-        solution.x,
-        solution.z,
+        primal_x,
+        dual_z,
         evaluation,
         -diagnostics["budget_deviations"],
     )
     bellman_report, bellman_value, bellman_policy = verify_bellman_dual(
         model, limits, policy, evaluation, prices
     )
-    if bellman_value is None or bellman_policy is None:
-        diagnostics.update(kkt=kkt, bellman=bellman_report)
-        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
-
     diagnostics.update(kkt=kkt, bellman=bellman_report)
-    certificate_errors = [
-        kkt["flow_residual"],
-        kkt["marginal_residual"],
-        max(0.0, -float(kkt["cone_budget_slack"].min())),
-        kkt["primal_cone_violation"],
-        kkt["price_violation"],
-        kkt["dual_cone_violation"],
-        kkt["stationarity_residual"],
-        kkt["max_edge_complementarity"],
-        float(np.max(np.abs(kkt["cone_budget_complementarity"]))),
-        float(np.max(np.abs(kkt["policy_budget_complementarity"]))),
-        abs(kkt["duality_gap"]),
-        abs(bellman_report["duality_gap"]),
-    ]
-    if not within_reference_tol(certificate_errors):
+    if (
+        bellman_value is None
+        or bellman_policy is None
+        or not certificates_within_tolerance(kkt, bellman_report["duality_gap"])
+    ):
         return ExpResult(None, None, None, [], "inaccurate", diagnostics)
 
     arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)

@@ -7,19 +7,11 @@ from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from ..._types import ArrayLike, BoolArray, FloatArray
-from ...core import (
-    Evaluation,
-    Model,
-    compress_kl_support,
-    evaluate,
-    finite_kl_support,
-    recover_policy,
-    trajectory_kl,
-)
+from ...core import Model, compress_kl_support, finite_kl_support
 from ..base import (
     RunTimer,
     SolverResult,
-    trace_row,
+    record_admm_checkpoint,
     validate_iterations,
     validate_relaxation,
 )
@@ -85,41 +77,6 @@ class _AffineProjection:
         return np.column_stack((first + tau, mass, z)), slack - prices[-3:], prices
 
 
-def _record_checkpoint(
-    model: Model,
-    limits: FloatArray,
-    edges: BoolArray,
-    timer: RunTimer,
-    iteration: int,
-    z: FloatArray,
-    dual: FloatArray,
-    rho: float,
-    primal_residual: float,
-    dual_residual: float,
-    evaluations_count: int,
-) -> tuple[FloatArray, Evaluation, FloatArray, dict[str, Any]]:
-    tick, core_s = timer.begin_diagnostic()
-    mu = np.zeros_like(model.r, dtype=float)
-    mu[edges] = z[:, 1]
-    policy = recover_policy(model, mu)
-    evaluation = evaluate(model, policy)
-    prices = rho * dual[-3:]
-    row = trace_row(
-        iteration, timer.start, evaluation.returns, prices, limits
-    )
-    path_kl = trajectory_kl(model, evaluation.edge_occupancy)
-    row.update(
-        trajectory_kl=path_kl,
-        violation_kl=path_kl - limits[2],
-        primal_residual=primal_residual,
-        dual_residual=dual_residual,
-        evaluations=evaluations_count,
-    )
-    row.update(timer.end_diagnostic(tick, core_s))
-    row.update(rho=rho, updates=iteration)
-    return policy, evaluation, prices, row
-
-
 def solve(
     model: Model,
     budgets: ArrayLike,
@@ -153,7 +110,7 @@ def solve(
     primal_residual = float("inf")
     dual_residual = float("inf")
     dual = np.zeros(int(reachable.sum()) + 3)
-    last_eval: tuple[FloatArray, Evaluation, FloatArray] | None = None
+    last_eval: tuple[FloatArray, FloatArray, FloatArray] | None = None
 
     for k in range(1, max_iter + 1):
         w = z - u
@@ -170,37 +127,35 @@ def solve(
             max(np.max(np.abs(x - z)), np.max(np.abs(x_slack - slack)))
         )
         dual_residual = float(
-            rho
-            * max(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
+            rho * max(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
         )
         if max(primal_residual, dual_residual) <= tol:
             status = "converged"
-        if k == 1 or k % log_every == 0 or k == max_iter or status == "converged":
-            policy, ev, prices, row = _record_checkpoint(
+        finished = k == max_iter or status == "converged"
+        if k == 1 or k % log_every == 0 or finished:
+            last_eval = record_admm_checkpoint(
                 model,
                 limits,
-                edges,
                 timer,
-                k,
-                z,
+                trace,
+                z[:, 1],
                 dual,
-                rho,
-                primal_residual,
-                dual_residual,
-                len(trace) + 1,
+                iteration=k,
+                rho=rho,
+                primal_residual=primal_residual,
+                dual_residual=dual_residual,
+                kl_edges=edges,
             )
-            trace.append(row)
-            last_eval = (policy, ev, prices)
-        if status == "converged":
+        if finished:
             break
 
     assert last_eval is not None
-    policy, ev, prices = last_eval
+    policy, edge_occupancy, prices = last_eval
     flow_dual = np.zeros(model.n)
     flow_dual[reachable] = rho * dual[:-3]
     return SolverResult(
         policy,
-        ev.edge_occupancy,
+        edge_occupancy,
         prices,
         trace,
         status,

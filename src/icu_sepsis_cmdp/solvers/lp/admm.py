@@ -7,12 +7,12 @@ from scipy import sparse
 from scipy.linalg import cho_factor, cho_solve
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Evaluation, Model, evaluate, recover_policy
+from ...core import Model
 from ..base import (
     RunTimer,
     SolverResult,
     budget_vector,
-    trace_row,
+    record_admm_checkpoint,
     validate_iterations,
     validate_relaxation,
 )
@@ -57,35 +57,6 @@ def _adapt_rho(
     return rho, False
 
 
-def _record_checkpoint(
-    model: Model,
-    budgets: FloatArray,
-    timer: RunTimer,
-    iteration: int,
-    z: FloatArray,
-    projection_dual: FloatArray,
-    rho: float,
-    primal_residual: float,
-    dual_residual: float,
-    evaluations_count: int,
-) -> tuple[FloatArray, Evaluation, FloatArray, dict[str, Any]]:
-    tick, core_s = timer.begin_diagnostic()
-    policy = recover_policy(model, z[:-2])
-    evaluation = evaluate(model, policy)
-    budget_multipliers = rho * projection_dual[-2:]
-    row = trace_row(
-        iteration, timer.start, evaluation.returns, budget_multipliers, budgets
-    )
-    row.update(
-        primal_residual=primal_residual,
-        dual_residual=dual_residual,
-        evaluations=evaluations_count,
-    )
-    row.update(timer.end_diagnostic(tick, core_s))
-    row.update(rho=rho, updates=iteration)
-    return policy, evaluation, budget_multipliers, row
-
-
 def solve(
     model: Model,
     budgets: ArrayLike,
@@ -115,7 +86,7 @@ def solve(
     primal_residual = float("inf")
     dual_residual = float("inf")
     projection_dual = np.zeros(len(projection.b))
-    last_eval: tuple[FloatArray, Evaluation, FloatArray] | None = None
+    last_eval: tuple[FloatArray, FloatArray, FloatArray] | None = None
 
     for k in range(1, max_iter + 1):
         w = z - u - c / rho
@@ -128,22 +99,21 @@ def solve(
         dual_residual = float(rho * np.max(np.abs(z - previous)))
         if max(primal_residual, dual_residual) <= tol:
             status = "converged"
-        if k == 1 or k % log_every == 0 or k == max_iter or status == "converged":
-            policy, ev, budget_multipliers, row = _record_checkpoint(
+        finished = k == max_iter or status == "converged"
+        if k == 1 or k % log_every == 0 or finished:
+            last_eval = record_admm_checkpoint(
                 model,
                 budget_arr,
                 timer,
-                k,
-                z,
+                trace,
+                z[:-2],
                 projection_dual,
-                rho,
-                primal_residual,
-                dual_residual,
-                len(trace) + 1,
+                iteration=k,
+                rho=rho,
+                primal_residual=primal_residual,
+                dual_residual=dual_residual,
             )
-            trace.append(row)
-            last_eval = (policy, ev, budget_multipliers)
-        if status == "converged" or k == max_iter:
+        if finished:
             break
         if adaptive and k % _ADAPTIVE_INTERVAL == 0:
             rho, changed = _adapt_rho(rho, u, primal_residual, dual_residual)
@@ -151,7 +121,7 @@ def solve(
                 rho_updates += 1
 
     assert last_eval is not None
-    policy, ev, budget_multipliers = last_eval
+    policy, edge_occupancy, budget_multipliers = last_eval
     diagnostics = dict(
         primal_residual=primal_residual,
         dual_residual=dual_residual,
@@ -162,7 +132,7 @@ def solve(
     )
     return SolverResult(
         policy,
-        ev.edge_occupancy,
+        edge_occupancy,
         budget_multipliers,
         trace,
         status,

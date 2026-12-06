@@ -10,8 +10,8 @@
 |---|---|---|---|---|---|
 | **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | 对偶单纯形法 + 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
 | **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | 非对称指数锥内点法 + Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
-| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶上升（反面病态基准） | `solvers/lp/pd_pg.py` |
-| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶上升 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
+| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/pd_pg.py` |
+| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
 | **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
 | **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
 | **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/npg_pd.py` |
@@ -43,8 +43,8 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 ### 4. 固定价格对偶求值
 
-- **LP 对偶 `fixed_price_dual`**：在给定非负价格 $\lambda \in \mathbb{R}_+^2$ 下，使用带稳定平局打破与热启动的 Howard 策略迭代求解复合奖励 $r_\lambda = r - \lambda^\top C$ 的最优状态价值 $V_\lambda^\star$，直到 Bellman 残差 $\max_s \vert\max_a Q_\lambda(s, a) - V(s)\vert \le \text{tol}$。
-- **EXP 对偶 `trajectory_kl_dual`**：在可达正先验支撑上对固定价格 $(\lambda_1, \lambda_2, \tau) \in \mathbb{R}_+^3$ 迭代求解 Soft-Bellman 不动点。$\tau > 0$ 时以 $\max_a Q$ 中心化并用 `log1p`/`expm1` 保证大温度数值精度；每步求解线性系统 $(I - P_{\pi_{\text{greedy}}}) \Delta V = T(V) - V$，等价于 $T(V) - V = 0$ 的精确牛顿步（亦即正则化策略迭代）。
+- **LP 对偶固定价格求值**：给定非负价格 $\lambda$，使用带稳定平局打破与热启动的 Howard 策略迭代求解复合奖励的最优状态价值，直到 Bellman 残差不超过指定容差。
+- **EXP 对偶固定价格求值**：在可达正先验支撑上求解 Soft-Bellman 不动点。$\tau>0$ 时以 $\max_a Q$ 中心化并用 log1p/expm1 保证大温度数值精度；每步求解 $(I-P_{\pi_{\mathrm{greedy}}})\Delta V=T(V)-V$，等价于正则化策略迭代。$\tau=0$ 时使用同一支撑上的硬最大。有限残差下返回的是对偶值的数值近似，严格上界需另做误差修正，见[数学建模](math_modeling.md)。
 
 ---
 
@@ -59,8 +59,8 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 - 在可达正先验支撑上以变量 $(\mu, t, \nu)$ 构造标准锥规划（等式用 `ZeroConeT`、三预算用 `NonnegativeConeT(3)`、每条安全边用 `ExponentialConeT`），采用 `qdldl` 直接线性求解器求解。
 - **验收与双重证书**：正半径解必须返回 `Solved`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，否则标记为 `inaccurate`。
-- **Phase-I Slater 见证 `slater_witness`**：引入自由共同余量变量 $\delta$，将预算右端收紧为 $d_i - \delta \max(1, \vert d_i \vert)$ 并最大化 $\delta$；随后将所得占有测度与安全医生按保留至少一半临床余量的比例 $\alpha$ 混合，确保全可达支撑严格正质量并分配正上境余量 $t_e$。
-- **Bellman 价格精修 `refine_prices`**：在极小 KL 半径（如 0.05、0.1 nat）内点法恢复策略出现微超额时，以锥乘子为初值，在三维非负乘子空间上用 `scipy.optimize.least_squares` 求解互补方程 $\min(\lambda_i, d_i - J_i(\pi_{\lambda,\tau}^\star)) = 0$，直接恢复满足 $10^{-8}$ 验收的精确策略与价格。
+- **Phase-I Slater 见证**：引入自由共同余量 $\delta$，将三项预算右端收紧为 $d_i-\delta\max(1,|d_i|)$ 并最大化 $\delta$。若取得正余量，将占有测度与安全医生按保留至少一半临床余量的比例 $\alpha$ 混合，确保全可达支撑严格正质量。由于医生 KL 为零，凸性保证混合不增加 KL；再为各 $t_e$ 分配总量小于剩余 KL 余量的正上境余量。数值见证应以独立重评核查。
+- **Bellman 价格精修**：在极小 KL 半径（如 0.05、0.1 nat）内点法恢复策略出现微超额时，以锥乘子为初值，在三维非负乘子空间上用 scipy.optimize.least_squares 求解互补方程 $\min(\lambda_i,d_i-J_i(\pi_{\lambda,\tau}^\star))=0$（第三项以 $\tau$ 为乘子），再独立验收预算、Bellman 残差和间隙。正温度下的闭式策略适合该过程；零温度时可能需要在并列最优动作之间恢复满足预算的混合策略，不能保证任一贪心策略均可行。
 
 ---
 
@@ -84,7 +84,7 @@ $$\lambda_i^{(k+1)} = \max\!\Big(0,\; \lambda_i^{(k)} + \eta_\lambda\big(J_i^{\p
 
 $$\pi^{(k+1)}(\cdot \mid s) = \arg\max_{p \in \Delta(\mathcal{A}_{\text{safe}}(s))} \left\{\big\langle p, Q_{\lambda^{(k)}}^{\pi^{(k)}}(s, \cdot) \big\rangle - \frac{1}{\eta_\pi} D_{\mathrm{KL}}\big(p \,\Vert\, \pi^{(k)}(\cdot \mid s)\big)\right\}$$
 
-闭式更新在 logit 空间等价于加上 $\eta_\pi A_{\lambda^{(k)}}^{\pi^{(k)}}(s, a)$，随后执行投影对偶上升（支持可选预算无量纲化及占有测度全程/尾平均恢复）。
+闭式更新在 logit 空间等价于加上 $\eta_\pi A_{\lambda^{(k)}}^{\pi^{(k)}}(s, a)$，随后执行投影对偶下降（支持可选预算无量纲化及占有测度全程/尾平均恢复）。
 
 ### 3. Augmented Lagrangian NPG（`solvers/lp/alm_npg.py`）
 
@@ -108,7 +108,7 @@ $$A = \begin{bmatrix} B & 0 \\ C & I_2 \end{bmatrix}, \qquad b = \begin{bmatrix}
 2. **可选超松弛与非负投影 $z$-更新**：$\tilde x^{(k+1)} = \alpha x^{(k+1)} + (1-\alpha) z^{(k)}$（$\alpha \in (0, 2)$），$z^{(k+1)} = \max(0,\, \tilde x^{(k+1)} + u^{(k)})$；
 3. **缩放对偶更新**：$u^{(k+1)} = u^{(k)} + \tilde x^{(k+1)} - z^{(k+1)}$。
 
-第 $k+1$ 步的预算乘子估计为 $\rho_k y^{(k+1)}_{[-2:]}$。当真实一致性残差 $\Vert x - z \Vert_\infty$ 与对偶残差 $\rho \Vert z^{(k+1)} - z^{(k)} \Vert_\infty$ 均不超 `tol` 时终止。开启 `adaptive=True` 时，每 50 步按两残差 10 倍比值将 $\rho$ 倍增或减半并同步重缩放 $u$（不改变预缓存的 $L$）。
+第 $k+1$ 步的预算乘子估计为 $\rho_k y^{(k+1)}_{[-2:]}$。当真实一致性残差 $\|x-z\|_\infty$ 与记录的对偶残差 $\rho_k\|z^{(k+1)}-z^{(k)}\|_\infty$ 均不超 tol 时终止。开启自适应罚参数时，每 50 步按两残差 10 倍比值调整 $\rho$ 并同步重缩放 $u$。上述是迭代停机判据，不等价于恢复策略的预算可行性或统一最优性精度；应独立重评真实占有测度和预算，并报告数值对偶间隙。近似流残差在策略恢复时可被 $(I-\gamma P_\pi^\top)^{-1}$ 放大；超松弛配置下也应独立核查驻点残差。
 
 ---
 
@@ -122,13 +122,15 @@ $$Q_{\lambda, \tau}^{\pi}(s, a) := r(s, a) - \sum_{i=1}^2 \lambda_i c_i(s, a) + 
 
 由正则化性能差引理，保留当步凸 KL 项不作线性化，以逐状态 KL 作为 Bregman 邻近步长，第 $k$ 步复合镜面上升子问题为：
 
-$$\pi^{(k+1)}(\cdot \mid s) = \arg\max_{p \in \Delta(\mathcal{A}_{\text{safe}}(s))} \left\{\big\langle p, Q_{\lambda^{(k)}, \tau^{(k)}}^{\pi^{(k)}}(s, \cdot)\big\rangle - \tau^{(k)} D_{\mathrm{KL}}(p \Vert \pi_0(\cdot \mid s)) - \frac{1}{\eta_\pi} D_{\mathrm{KL}}(p \Vert \pi^{(k)}(\cdot \mid s))\right\}$$
+$$\pi^{(k+1)}(\cdot\mid s)=\arg\max_{p\in\Delta(\mathcal A_+(s))}\{\langle p,Q_{\lambda^{(k)},\tau^{(k)}}^{\pi^{(k)}}(s,\cdot)\rangle-\tau^{(k)}D_{\mathrm{KL}}(p\Vert\pi_0(\cdot\mid s))-\eta_\pi^{-1}D_{\mathrm{KL}}(p\Vert\pi^{(k)}(\cdot\mid s))\}$$
+
+其中 $\mathcal A_+(s)=\{a:(s,a)\in\mathcal E_+\}$，零温度时仍固定该支撑。
 
 在可达正先验支撑 $\mathcal{E}_+$ 上，一阶最优性条件给出严格闭式的**几何平均–指数权重更新**（在 logit 空间执行）：
 
 $$\pi^{(k+1)}(a \mid s) \propto \pi^{(k)}(a \mid s)^{\frac{1}{1 + \eta_\pi \tau^{(k)}}}\,\pi_0(a \mid s)^{\frac{\eta_\pi \tau^{(k)}}{1 + \eta_\pi \tau^{(k)}}}\exp\!\left(\frac{\eta_\pi}{1 + \eta_\pi \tau^{(k)}} Q_{\lambda^{(k)}, \tau^{(k)}}^{\pi^{(k)}}(s, a)\right)$$
 
-当 $\tau^{(k)} = 0$ 时精确退化为标准 LP NPG-PD；当 $\tau^{(k)} > 0$ 时压缩因子 $\frac{1}{1+\eta_\pi\tau^{(k)}} < 1$ 在对数概率空间引入强收缩，随后同步更新三项非负乘子：
+当 $\tau^{(k)}=0$ 时，在正先验可达支撑上退化为 LP NPG-PD；只有有效支撑一致时才与原始 LP 更新等价。当 $\tau^{(k)}>0$ 时，系数 $1/(1+\eta_\pi\tau^{(k)})<1$ 显式阻尼旧对数概率项，但动作价值及乘子也依赖于迭代状态，因此这并不是整体更新映射的收缩性证明。随后执行三项非负乘子的投影对偶下降（即对约束超额进行正向修正）：
 
 $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}} - d_i)\big]_+, \qquad \tau^{(k+1)} = \big[\tau^{(k)} + \eta_\tau (J_{\mathrm{KL}}^{\pi^{(k+1)}} - d_{\mathrm{KL}})\big]_+$$
 
@@ -142,11 +144,11 @@ $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}}
 - 在该子空间内，流守恒与双临床预算 $F = \begin{bmatrix} B \\ C \end{bmatrix}$ 的约化 Gram 矩阵仅为 $(N_+ + 2) \times (N_+ + 2)$ 维稀疏矩阵：
   $$G_{\text{red}} = F F^\top - (F H^\top)\operatorname{diag}(\gamma_s)(F H^\top)^\top + \operatorname{diag}(0_{N_+}, 1, 1)$$
   迭代前仅做一次 `splu(G_red)` 预分解；
-- KL 预算等式完全解耦，价格更新为标量闭式 $\tau = \frac{-\sum_e (-t_e) + s_3 - d_{\mathrm{KL}}}{M_+ + 1}$。
+- KL 预算等式完全解耦，其仿射投影等式乘子为 $y_{\mathrm{KL}}=(-\sum_e(-t_e)+s_3-d_{\mathrm{KL}})/(M_++1)$（右侧取待投影点的分量）；与 ADMM 预算价格估计对应时需乘以当步罚参数 $\rho$，不应把未缩放投影乘子直接解释为 KL 影子价格。
 
 **2. 批量一维牛顿三维指数锥欧氏投影（`solvers/exp/projection.py`）**：
 对输入点集 $(a, b, c) \in \mathbb{R}^{M_+ \times 3}$ 先按行无穷范数归一化，分四个互不相交区域处理：
 - 锥内部（$b>0, c>0, a \le b\log(c/b)$）：原样返回；
 - 极锥 $-K_{\exp}^*$（$a>0, c<0, b \le a(1 + \log(-c/a))$）：投影至原点 $(0,0,0)$；
 - 平坦边界面（$a \le 0, b \le 0$）：投影至 $(a, 0, \max(c, 0))$；
-- 曲面边界区域：用射线参数 $k = x/y \in [-45, 45]$ 参数化最近点 $y(k, 1, e^k)$ 及法向量 $d(1, 1-k, -e^{-k})$，由前两维解析解出 $y(k), d(k) \ge 0$ 的有界区间，对第三维单调残差方程 $y(k)e^k - d(k)e^{-k} = c$（经指数缩放防溢出）执行带区间二分兜底的批量向量化一维牛顿法（收敛精度 $2\times10^{-14}$，最多 80 步），按 Moreau 分解精确返回欧氏投影。
+- 曲面边界区域：以射线参数 $k=x/y$ 表示候选最近点 $y(k,1,e^k)$ 及法向量 $d(1,1-k,-e^{-k})$，由前两维解出 $y(k),d(k)\ge0$，求第三维残差 $y(k)e^k-d(k)e^{-k}-c=0$。现有文档描述的数值搜索区间为 $[-45,45]$，带二分兜底的一维牛顿法容差 $2\times10^{-14}$、上限 80 步。真实曲面参数域为 $\mathbb R$，输入归一化不限制 $x/y$，故固定区间本身不能证明全局精确投影。当前应视为带数值截断的投影算法；全域边界正确性待核查。建议用自适应括区，并按 Moreau 条件验证 $p\in K_{\exp}$、$v-p\in-K_{\exp}^*$、$\langle p,v-p\rangle=0$（实际计算采用尺度相关容差），见[后续计划](../future_work/algorithms_and_solvers.md)。

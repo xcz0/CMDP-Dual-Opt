@@ -16,19 +16,19 @@ $$\mathcal{A}_{\text{safe}}(s) = \Big\{a \in \mathcal{A}_{\text{adm}}(s) \;\Big\
 
 安全状态–动作支撑集为 $\mathcal{E} = \{(s, a) \mid s \in \mathcal{S}_{\text{trans}},\; a \in \mathcal{A}_{\text{safe}}(s)\}$，维数 $M = \vert\mathcal{E}\vert$（默认 $M = 2{,}238$）。将医生策略限制在 $\mathcal{A}_{\text{safe}}(s)$ 上重新归一化，得到安全医生策略 $\pi_0 \equiv \pi_{\text{safe}}$。
 
-在无折扣模型（$\gamma = 1$）下，加载器递归剔除所有必然可逃逸至终态的状态，验证安全动作图不存在封闭瞬态子集，从而任意安全平稳策略 $\pi \in \Pi_{\text{safe}}$ 均满足均匀吸收性 $\rho(P_\pi) < 1$。
+在无折扣模型（$\gamma=1$）下，加载器递归剔除所有必然可逃逸至终态的状态，验证安全动作图不存在封闭瞬态子集。因此任意安全平稳策略均满足 $\rho(P_\pi)<1$；有限状态动作集进一步给出统一的有限期望吸收时间上界 $H_{\max}=\sup_{\pi,s}\mathbb E_s^\pi[T]<\infty$。这里的安全动作集是统计行为支持约束，并非临床安全保证。
 
 ### 2. 主目标与双临床代价
 
 在安全边集 $\mathcal{E}$ 上定义即时收益与两项临床代价向量 $r, c_{\mathrm{SOFA}}, c_{\mathrm{dose}} \in \mathbb{R}^M$：
 
 - **主目标（90 天存活概率）**：一步转移到存活终态的概率 $r(s, a) = P(s_{\text{alive}} \mid s, a)$。当 $\gamma = 1$ 时，$J_R^\pi = \mathbb{E}_\pi\big[\sum_{t=0}^{T-1} r(s_t, a_t)\big]$ 严格等于模型存活率。
-- **临床约束 1（严重器官衰竭滞留时长）**：
-  $$c_{\mathrm{SOFA}}(s, a) = \mathbb{I}\big(\text{SOFA}(s) \ge \tau_{\text{sofa}}\big)$$
-  每步对应 4 小时临床窗口，$J_{\mathrm{SOFA}}^\pi \le d_{\mathrm{SOFA}}$ 约束处于高 SOFA 状态的期望滞留时间不超过 $4 d_{\mathrm{SOFA}}$ 小时。
-- **临床约束 2（高剂量升压药与输液毒性暴露）**：将动作 $a \in \{0,\dots,24\}$ 映射为输液等级 $i_{\text{IV}}(a) = \lfloor a/5 \rfloor$ 与升压药等级 $i_{\text{VP}}(a) = a \bmod 5$，定义单步加权暴露：
-  $$c_{\mathrm{dose}}(s, a) = w_{\mathrm{VP}}\,\mathbb{I}\big(i_{\mathrm{VP}}(a) \ge 3\big) + w_{\mathrm{IV}}\,\mathbb{I}\big(i_{\mathrm{IV}}(a) \ge 3\big)$$
-  $J_{\mathrm{dose}}^\pi \le d_{\mathrm{dose}}$ 限制全病程高剂量暴露的期望加权步数。
+- **临床约束 1（高平均 SOFA 状态滞留时长代理）**：
+  $$c_{\mathrm{SOFA}}(s,a)=\mathbb I(\overline{\mathrm{SOFA}}(s)\ge\tau_{\mathrm{sofa}})$$
+  每步对应 4 小时临床窗口；$\gamma=1$ 时约束模型中高平均 SOFA 聚类状态的期望累计滞留时间不超过 $4d_{\mathrm{SOFA}}$ 小时。聚类均值阈值不等价于个体 SOFA 阈值。
+- **临床约束 2（高剂量升压药与输液暴露代理）**：将动作 $a\in\{0,\dots,24\}$ 映射为 $i_{\mathrm{IV}}(a)=\lfloor a/5\rfloor$ 与 $i_{\mathrm{VP}}(a)=a\bmod 5$，定义
+  $$c_{\mathrm{dose}}(s,a)=w_{\mathrm{VP}}\mathbb I(i_{\mathrm{VP}}(a)\ge3)+w_{\mathrm{IV}}\mathbb I(i_{\mathrm{IV}}(a)\ge3).$$
+  无折扣时约束全病程期望加权暴露步数，不直接衡量药物毒性事件；$\gamma<1$ 时两项代价均为折扣累计量，不能直接解释为实际累计时长或步数。死亡与存活均终止计数，因此较短病程（包括提前死亡）可能降低累计代价；人群收益最大化并不排除亚群风险转移。
 
 ---
 
@@ -49,7 +49,7 @@ $$\begin{aligned}
 & \mu \ge 0
 \end{aligned}$$
 
-若对特定状态–动作对 $(s, a)$ 施加条件概率上限 $p \in [0, 1]$（用于局部限幅定价实验），只需追加线性齐次约束 $\mu(s, a) - p \sum_{b \in \mathcal{A}_{\text{safe}}(s)} \mu(s, b) \le 0$（当 $\nu(s)=0$ 时该约束自然平凡满足）。
+若追加局部概率上限 $p\in[0,1]$，记对应约束行为 $D_j\mu=\mu(s,a)-p\sum_b\mu(s,b)\le0$，多条约束组成 $D\mu\le0$。当 $\nu(s)=0$ 时它平凡满足，因此仅约束实际访问状态的条件概率，不保证不可达状态的回退策略满足限幅。若要求所有状态均限幅，零访问状态必须另行选择满足局部上限的概率分布，并检查该分布是否存在。
 
 求得最优占有测度 $\mu^\star$ 后，最优平稳随机策略由下式恢复：
 
@@ -67,10 +67,11 @@ $$\begin{aligned}
 \text{(D-LP)} \qquad \min_{V \in \mathbb{R}^N,\; \lambda \in \mathbb{R}_+^2} \quad & d_0^\top V + \lambda_{\mathrm{SOFA}} d_{\mathrm{SOFA}} + \lambda_{\mathrm{dose}} d_{\mathrm{dose}} \\
 \text{s.t.} \quad & V(s) \ge r_\lambda(s, a) + \gamma \sum_{s' \in \mathcal{S}_{\text{trans}}} P_{\mathcal{E}}[(s,a), s'] V(s'), \quad \forall (s, a) \in \mathcal{E}
 \end{aligned}$$
+若原问题追加 $D\mu\le0$，则对偶追加乘子 $\kappa\ge0$，约束变为 $B^\top V+C^\top\lambda+D^\top\kappa\ge r$，目标仍为 $d_0^\top V+d^\top\lambda$，另有 $\kappa_j(D_j\mu)=0$。下文未特别说明时均指不含局部限幅的基准问题。
 
 其中复合即时奖励 $r_\lambda = r - \lambda_{\mathrm{SOFA}} c_{\mathrm{SOFA}} - \lambda_{\mathrm{dose}} c_{\mathrm{dose}}$。对固定 $\lambda \ge 0$，最小化 $d_0^\top V$ 恰在无约束复合 MDP 的最优价值 $V_\lambda^\star$ 处达到，从而拉格朗日对偶函数为 $g(\lambda) = d_0^\top V_\lambda^\star + d^\top \lambda$。
 
-- **Slater 条件与强对偶**：有界可行 LP 自动满足强对偶性；进一步地，只要存在严格可行策略 $\bar\pi$ 使 $J_i^{\bar\pi} < d_i$（$i \in \mathcal{I}$），最优乘子集 $\Lambda^\star$ 有界，保证原始–对偶一阶算法收敛分析的前提成立。在最优值可微处，$\lambda_i^\star = \partial J_R^\star / \partial d_i$ 给出预算放宽的边际存活率估值。
+- **Slater 条件与强对偶**：有界可行 LP 自动满足强对偶性；进一步地，只要存在严格可行策略 $\bar\pi$ 使 $J_i^{\bar\pi} < d_i$（$i \in \mathcal{I}$），最优乘子集 $\Lambda^\star$ 有界，保证原始–对偶一阶算法收敛分析的前提成立。最优乘子是预算最优值函数的超梯度；在最优值可微处，$\lambda_i^\star = \partial J_R^\star / \partial d_i$ 给出预算放宽的边际存活率估值。
 - **KKT 互补松弛**：在 $(\mu^\star, V^\star, \lambda^\star)$ 处满足零对偶间隙 $r^\top \mu^\star = d_0^\top V^\star + (\lambda^\star)^\top d$，以及：
   1. 策略支撑最优性：$\mu^\star(s, a) > 0 \implies Q_{\lambda^\star}(s, a) = V^\star(s)$；
   2. 预算紧性：$\lambda_i^\star (c_i^\top \mu^\star - d_i) = 0$（$i \in \mathcal{I}$）。
@@ -81,7 +82,11 @@ $$\begin{aligned}
 
 $$\sum_{s:\,\nu^\star(s) > 0} \Big(\big\vert\operatorname{supp}(\pi^\star(\cdot \mid s))\big\vert - 1\Big) \le 2$$
 
-即几乎所有状态确定性选优，至多在 2 个状态上随机化。正因最优解需混合动作，内层最优动作价值在 $\lambda^\star$ 处出现并列，导致分段线性对偶函数 $g(\lambda)$ 在 $\lambda^\star$ 处**不可微（存在折角）**：对乘子的任意微小扰动 $\lambda^\star \pm \epsilon$ 都会令内层最优确定性策略在相邻顶点间跳变。这正是标准原始–对偶策略梯度在 LP 下产生边界震荡的数学根源。
+该定理是存在性结论：存在至多在 2 个实际访问状态随机化的最优平稳策略，并不意味着每个最优策略都如此，也不意味着最优解一定需要随机化。LP 对偶函数是有限个确定性策略对应仿射函数的逐点最大值。由 Danskin 定理（将函数延拓至整个价格空间），
+
+$$\partial g(\lambda)=\operatorname{conv}\{d-J_C^\pi:\pi\in\arg\max_{\pi'}[J_R^{\pi'}-\lambda^\top(J_C^{\pi'}-d)]\}.$$
+
+故在同一价格下存在不同累计代价向量的内层最优策略，才会导致对偶不可微；动作价值并列本身不充分。在本实例的状态 187、648 上，两组并列动作的累计代价存在非零差异（见[实验结果](../results.md)）。固定其他状态策略，将其中一个正访问状态切换为不同的并列动作，仍满足复合奖励 Bellman 最优性；由性能差引理，累计代价之差等于切换后该状态的正访问量乘以相应代价动作价值差，因而非零。这为该实例最优价格处的折角提供依据（数值上按容差核查）。折角和内层策略切换是末次迭代波动的可能机制，而非任意原始–对偶算法必然震荡的证明。
 
 ---
 
@@ -95,7 +100,7 @@ $$\sum_{s:\,\nu^\star(s) > 0} \Big(\big\vert\operatorname{supp}(\pi^\star(\cdot 
 
 $$J_{\mathrm{KL}}(\pi) = \mathbb{E}_\pi\!\left[\sum_{t=0}^{T-1} D_{\mathrm{KL}}\big(\pi(\cdot \mid s_t) \,\Vert{}\, \pi_0(\cdot \mid s_t)\big)\right]$$
 
-有限轨迹 KL 要求在零医生先验边上不能分配正占有量，因此 EXP 问题构造**可达正先验支撑集** $\mathcal{E}_+ \subseteq \mathcal{E}$ 与可达状态集 $\mathcal{S}_+ \subseteq \mathcal{S}_{\text{trans}}$：从 $\{s \mid d_0(s) > 0\}$ 出发，仅沿满足 $\pi_0(a \mid s) > 0$ 的安全边做图可达闭包（注：默认 $\tau_{\text{hard}} = 0.01$ 时 $\pi_0$ 在全部 2,238 条安全边上均严格为正；当 $\tau_{\text{hard}} = 0$ 时 $\mathcal{E}_+$ 可能真包含于 $\mathcal{E}$）。
+有限轨迹 KL 要求在零医生先验边上不能分配正占有量，因此 EXP 构造**可达正先验支撑集** $\mathcal E_+\subseteq\mathcal E$ 与可达状态集 $\mathcal S_+\subseteq\mathcal S_{\mathrm{trans}}$：从 $\{s:d_0(s)>0\}$ 出发，仅沿满足 $\pi_0(a\mid s)>0$ 的安全边和正概率后继做可达闭包。默认阈值下安全边的先验均为正，但仍须区分可达与不可达状态；当 $\tau_{\mathrm{hard}}=0$ 时还可能存在零先验安全边。记 $\Pi_+=\{\pi\in\Pi_{\mathrm{safe}}:J_{\mathrm{KL}}(\pi)<\infty\}$，所有 EXP 对偶价格（包括零温度）均使用这一固定定义域。在相同初始分布、相同转移核且轨迹几乎必然吸收的条件下，轨迹概率比中的初始分布和转移概率相消，KL 链式法则给出 $J_{\mathrm{KL}}=D_{\mathrm{KL}}(\mathbb P_\pi\Vert\mathbb P_{\pi_0})$。
 
 在占有测度空间中，代入 $\pi(a \mid s) = \mu(s, a) / \nu(s)$ 得：
 
@@ -124,7 +129,7 @@ $$\begin{aligned}
 & \big(-t_{s,a},\, \mu(s, a),\, \nu(s)\pi_0(a \mid s)\big) \in K_{\exp}, \qquad \forall (s, a) \in \mathcal{E}_+
 \end{aligned}$$
 
-边界情形 $d_{\mathrm{KL}} = 0$ 直接解析处理：仅有安全医生策略 $\pi_0$ 满足零 KL，直接评估 $\pi_0$ 并核查两项临床预算即可。
+边界情形 $d_{\mathrm{KL}}=0$ 直接解析处理：零 KL 要求策略在实际访问状态上与 $\pi_0$ 一致，故其轨迹分布和占有测度唯一且等于安全医生的；不可达状态的动作概率不影响该结论。直接评估 $\pi_0$ 并核查两项临床预算即可。
 
 ### 3. 三预算 Slater 条件
 
@@ -132,7 +137,7 @@ $$\begin{aligned}
 
 $$d_{\mathrm{KL}}^{\min}(d_1, d_2) := \min_{\mu \in \mathcal{F}_{\text{clin}}} J_{\mathrm{KL}}(\mu)$$
 
-**命题（三预算 Slater 条件）**：设存在满足两项临床严格余量的 $\mu_{\text{strict}} \in \mathcal{F}_{\text{clin}}$（$c_i^\top \mu_{\text{strict}} < d_i$）。则当且仅当 $d_{\mathrm{KL}} > d_{\mathrm{KL}}^{\min}(d_1, d_2)$ 时，(P-EXP) 满足 Slater 条件，强对偶性成立且三预算最优乘子 $(\lambda_1^\star, \lambda_2^\star, \tau^\star)$ 有界。
+**命题（三预算 Slater 条件）**：设存在满足两项临床严格余量的 $\mu_{\mathrm{strict}}\in\mathcal F_{\mathrm{clin}}$。则当且仅当 $d_{\mathrm{KL}}>d_{\mathrm{KL}}^{\min}(d_1,d_2)$ 时，(P-EXP) 满足 Slater 条件；此时强对偶成立、对偶最优解可达且三预算最优乘子集合有界。反之，Slater 不成立本身并不推出存在对偶间隙。若 $\mathcal F_{\mathrm{clin}}$ 为空，约定最小 KL 为 $+\infty$。
 
 **证明概要**：取达到 $d_{\mathrm{KL}}^{\min}$ 的 $\mu_{\min} \in \mathcal{F}_{\text{clin}}$，令 $\mu_\alpha = (1-\alpha)\mu_{\min} + \alpha \mu_{\text{strict}}$（$\alpha \in (0,1)$）。由流守恒线性性与 $J_{\mathrm{KL}}$ 凸性，临床预算严格满足，且充分小的 $\alpha$ 保证 $J_{\mathrm{KL}}(\mu_\alpha) < d_{\mathrm{KL}}$；再混入极小比例的 $\mu_0$ 并为 $t_{s,a}$ 分配正上境余量，即得严格落于锥内部 $\operatorname{int}(K_{\exp})$ 的 Slater 见证点。
 
@@ -155,11 +160,13 @@ $$\begin{aligned}
 
 1. **激活情形（$\tau > 0$）**：将 $u_{s,a} = -\tau$ 代入 $K_{\exp}^*$ 定义并对 $a$ 以 $\pi_0(a \mid s)$ 加权求和，令 $x_s = V(s) - \psi(s) \ge 0$ 与 $Z_s = \sum_a \pi_0(a \mid s) \exp(Q_{\lambda, V}(s, a)/\tau)$，得 $\tau e^{-V(s)/\tau} Z_s \le x_s e^{1 - x_s/\tau}$。因 $h(x) = x e^{1 - x/\tau}$ 在 $x^* = \tau$ 处取唯一最大值 $\tau$，存在可行 $(\psi, w)$ 当且仅当满足 **Soft Bellman 最优性不等式**：
    $$V(s) \ge \tau \log \sum_{a:\,(s,a)\in\mathcal{E}_+} \pi_0(a \mid s) \exp\!\left(\frac{Q_{\lambda, V}(s, a)}{\tau}\right), \qquad \forall s \in \mathcal{S}_+$$
-2. **松弛/极限情形（$\tau = 0$）**：由 $K_{\exp}^*$ 边界 $v_{s,a} \ge 0, w_{s,a} \ge 0$，立即退化为硬最大 Bellman 不等式 $V(s) \ge \max_a Q_{\lambda, V}(s, a)$，恰为 $\tau \to 0^+$ 极限。
+2. **零温度情形（$\tau=0$）**：由对偶锥边界 $v_{s,a}\ge0,w_{s,a}\ge0$，退化为在 $\mathcal E_+$ 上的硬最大 Bellman 不等式 $V(s)\ge\max_{a:(s,a)\in\mathcal E_+}Q_{\lambda,V}(s,a)$，也是 $\tau\to0^+$ 的极限。它仅在有效可达动作支撑相同的条件下等价于原始安全边 LP；即使预算紧，最优乘子也可能为零。
 
 对任意固定非负乘子 $(\lambda_1, \lambda_2, \tau)$，由于均匀吸收性，Soft Bellman 算子具有唯一不动点 $V_{\lambda, \tau}^\star$，且锥对偶目标最小值与策略空间拉格朗日对偶函数精确相等：
 
-$$g(\lambda_1, \lambda_2, \tau) := \max_{\pi \in \Pi_{\text{safe}}} \Big\{ J_R(\pi) - \sum_{i=1}^2 \lambda_i(J_{C_i}(\pi) - d_i) - \tau(J_{\mathrm{KL}}(\pi) - d_{\mathrm{KL}}) \Big\} = d_0^\top V_{\lambda, \tau}^\star + \lambda_1 d_1 + \lambda_2 d_2 + \tau d_{\mathrm{KL}}$$
+$$g(\lambda_1,\lambda_2,\tau):=\max_{\pi\in\Pi_+}\{J_R(\pi)-\sum_{i=1}^2\lambda_i(J_{C_i}(\pi)-d_i)-\tau(J_{\mathrm{KL}}(\pi)-d_{\mathrm{KL}})\}=d_0^\top V_{\lambda,\tau}^\star+\lambda_1d_1+\lambda_2d_2+\tau d_{\mathrm{KL}}.$$
+
+固定 $\Pi_+$ 避免在零温度时出现 $0\cdot\infty$。
 
 ### 5. KKT 互补松弛、唯一 Softmax 闭式策略与可复算残差
 
@@ -181,16 +188,18 @@ $$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qqu
 
 ## 四、理论性质跃迁（LP vs EXP）与统一原始–对偶间隙证书
 
-| 理论维度 | 双临床预算 LP（$\tau^\star = 0$） | 轨迹 KL 三预算 EXP（$\tau^\star > 0$） |
+| 理论维度 | 双临床预算 LP | 轨迹 KL 三预算 EXP（$\tau^\star>0$） |
 |---|---|---|
-| **锥几何结构** | 对称自对偶锥 $\mathbb{R}_+^M$ | 非对称非自对偶锥 $K_{\exp}^{\vert\mathcal{E}_+\vert}$（$K_{\exp}^* \neq K_{\exp}$） |
-| **最优策略支撑** | 几乎处处确定性，至多 2 个临界状态随机化 | 可达正先验支撑上**全支撑严格正概率** |
-| **内层解唯一性** | 在最优影子价格处存在动作价值并列，最优解不唯一 | 固定 $(\lambda, \tau)$ 时负相对熵严格凹，内层最优策略 $\pi_{\lambda,\tau}^\star$ 唯一 |
-| **对偶函数光滑性** | $g(\lambda_1, \lambda_2)$ 分段线性，在最优价格处有**不可微折角** | 由 Danskin 定理，$g(\lambda_1, \lambda_2, \tau)$ 在 $\{\tau > 0\}$ 上**连续可微**，梯度为预算余量 |
-| **乘子边际含义** | $\lambda_1^\star, \lambda_2^\star$ 为 SOFA 与剂量预算的边际存活率回报 | 在可微处新增 $\tau^\star = \partial J_R^\star / \partial d_{\mathrm{KL}}$，给出每 nat 的局部边际存活率收益 |
+| **锥几何结构** | 对称自对偶锥 $\mathbb R_+^M$ | 非对称非自对偶锥 $K_{\exp}^{|\mathcal E_+|}$ |
+| **最优策略支撑** | 存在至多 2 个访问状态随机化的最优解 | 可达正先验支撑上全支撑严格正概率 |
+| **内层解唯一性** | 可能存在多个内层最优策略；默认实例出现动作价值并列 | 固定正温度时逐状态严格凹的正则 Bellman 子问题给出唯一可达策略及占有测度 |
+| **对偶函数光滑性** | 分段线性；当最优策略的累计代价向量不同才存在折角 | 在 $\tau>0$ 上连续可微，梯度为预算余量；不自动意味着强凸或耦合迭代收敛 |
+| **乘子边际含义** | 最优乘子是预算价值函数的超梯度，在可微处等于边际收益 | KL 最优乘子同理，在可微处给出每 nat 的局部边际存活率收益 |
 
-**独立原始–对偶间隙证书**：对任意满足全部预算约束的可行策略 $\pi$ 及任意非负价格 $\lambda \ge 0$（EXP 中为 $(\lambda_1, \lambda_2, \tau) \ge 0$），仅需在固定价格下独立求解 Bellman（或 Soft-Bellman）不动点，即可不依赖参考最优值 $J_R^\star$ 直接给出严格次优度上界：
+**独立原始–对偶间隙证书**：对任意精确满足全部预算的可行策略 $\pi$（允许预算取等号）以及任意非负价格，使用精确的固定价格 Bellman 对偶值 $g$，有
 
-$$0 \le J_R^\star - J_R(\pi) \le g(\lambda) - J_R(\pi)$$
+$$0\le J_R^\star-J_R(\pi)\le g(\lambda)-J_R(\pi).$$
 
-在基准记录中保留 $g(\lambda) - J_R(\pi)$ 的符号；仅当策略满足全部预算容差时，该上界才构成严格的次优度保证。
+EXP 的价格向量含 $\tau$，且定义域固定为 $\Pi_+$。实际浮点计算中，预算偏差 $\le10^{-8}$ 仅表示数值验收通过，Bellman 残差达标也不保证近似对偶值严格为上界。因此记录有符号间隙，允许数值量级的负值，并称其为**数值最优性证书**，不宣称无容差的严格次优度保证。
+
+若需严格证书，可在无折扣 SSP 下使用经证明的统一吸收时间上界 $H_{\max}$：若 $\|\widehat V-T\widehat V\|_\infty\le\epsilon_B$，则 $g(\lambda)\le\widehat g(\lambda)+H_{\max}\epsilon_B$，由固定策略评估及 Bellman 最优性得到。对于轻微超额的真实策略占有测度 $\mu$，若有 Slater 见证 $\mu_w$，令各预算偏差 $v_i=[J_i(\mu)-d_i]_+$、见证余量 $s_i=d_i-J_i(\mu_w)>0$，取 $\alpha\ge\max_i v_i/(v_i+s_i)$，则 $\widetilde\mu=(1-\alpha)\mu+\alpha\mu_w$ 满足所有预算（KL 使用凸性）。对修复策略重评后可与修正对偶上界配对；若要涵盖浮点舍入，还须使用经过验证的误差界。以上是理论上的证书增强方案，非当前实验已实施的严格验证。

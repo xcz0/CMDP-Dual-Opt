@@ -9,8 +9,8 @@
 | 专题文档 | 覆盖范围 |
 |---|---|
 | [优化理论与问题建模](theory_and_modeling.md) | 分布鲁棒 CMDP、CVaR / 风险敏感轨迹约束、一般 $f$-散度与状态加权行为约束 |
-| [求解算法与收敛加速](algorithms_and_solvers.md) | LP 末次迭代收敛（Optimistic / 同伦退火）、EXP 自适应/预处理 ADMM 与 ALM-EXP、三维对偶牛顿法 |
-| [离线评估与临床可解释性](evaluation_and_clinical.md) | 带置信区间的离线策略评估（Bootstrap / OPE）、全状态亚群偏离归因与临床规则提炼 |
+| [求解算法与收敛加速](algorithms_and_solvers.md) | 双预算 LP 对偶相图与末次迭代收敛（外梯度 / 微弱熵正则）、EXP 自适应/预处理 ADMM 与 ALM-EXP、三维对偶牛顿法 |
+| [离线评估与临床可解释性](evaluation_and_clinical.md) | 固定策略的轨迹 VaR / CVaR、Stochastic NPG-PD 约束违背率对照、带置信区间的离线策略评估（Bootstrap / OPE）、亚群偏离归因与临床规则提炼 |
 | [工程化与可扩展性](engineering_and_scaling.md) | 大规模或连续状态空间函数逼近、配置驱动的通用多基准实验流水线 |
 
 ---

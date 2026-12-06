@@ -1,12 +1,17 @@
 """Property-based tests for batched 3D exponential-cone Euclidean projection."""
 
-from hypothesis import given, strategies as st
+from hypothesis import given
 import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
 from icu_sepsis_cmdp.solvers.exp import project_exp_cone
-from tests.strategies import cone_points, exp_cone_violation, moreau_cone_pairs
+from tests.strategies import (
+    finite_floats,
+    cone_points,
+    exp_cone_violation,
+    moreau_cone_pairs,
+)
 
 
 @given(moreau_cone_pairs())
@@ -71,7 +76,7 @@ def test_project_exp_cone_kkt_geometry(points):
 
 @given(
     cone_points(min_rows=1, max_rows=8, bound=1e4),
-    st.floats(1e-4, 1e4, allow_nan=False, allow_infinity=False, allow_subnormal=False),
+    finite_floats(1e-4, 1e4),
 )
 def test_project_exp_cone_positive_homogeneity(points, alpha):
     scaled = project_exp_cone(alpha * points)

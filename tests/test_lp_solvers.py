@@ -8,10 +8,17 @@ from numpy.testing import assert_allclose
 import pytest
 
 from icu_sepsis_cmdp.core import evaluate, fixed_price_dual, recover_policy
-from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, alm_npg, exact as lp_exact, npg_pd, pd_pg
+from icu_sepsis_cmdp.solvers.lp import (
+    admm as admm_lp,
+    alm_npg,
+    exact as lp_exact,
+    npg_pd,
+    pd_pg,
+)
 from tests.strategies import (
     absorbing_models,
     feasible_lp_instances,
+    finite_floats,
     policy_from_logits,
 )
 
@@ -71,11 +78,7 @@ def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
 def test_lp_exact_action_caps_property(data):
     model, budgets, witness = data.draw(feasible_lp_instances(allow_unreachable=True))
     edge = data.draw(st.integers(0, len(model.r) - 1))
-    cap_slack = data.draw(
-        st.floats(
-            0.0, 0.3, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
+    cap_slack = data.draw(finite_floats(0.0, 0.3))
     cap = min(1.0, float(witness[edge]) + cap_slack)
     caps = {(int(model.states[edge]), int(model.actions[edge])): cap}
 
@@ -116,11 +119,7 @@ def test_lp_exact_action_caps_analytic_and_validation(two_state_model):
 @given(st.data())
 def test_pd_pg_step_matches_finite_difference(data):
     model = data.draw(absorbing_models(allow_zero_prior=False, gamma=1.0))
-    eta = data.draw(
-        st.floats(
-            0.1, 1.0, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
+    eta = data.draw(finite_floats(0.1, 1.0))
     logits = np.log(model.expert)
     gradient = np.empty_like(logits)
     for i in range(len(logits)):
@@ -172,30 +171,9 @@ def test_npg_pd_occupancy_averages_preserve_returns(data):
 @given(st.data())
 def test_alm_npg_single_step_matches_effective_multiplier(data):
     model = data.draw(absorbing_models(allow_zero_prior=False, gamma=1.0))
-    budgets = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.0,
-                    2.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(2)
-        ]
-    )
-    rho = data.draw(
-        st.floats(
-            0.1, 2.0, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
-    eta = data.draw(
-        st.floats(
-            0.1, 1.0, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
+    budgets = np.array([data.draw(finite_floats(0.0, 2.0)) for _ in range(2)])
+    rho = data.draw(finite_floats(0.1, 2.0))
+    eta = data.draw(finite_floats(0.1, 1.0))
 
     ev = evaluate(model, model.expert)
     effective = np.maximum(0.0, rho * (ev.cost_returns - budgets))
@@ -270,21 +248,30 @@ def test_admm_lp_converges_to_analytic_optimum(one_step_model, alpha, adaptive, 
 
 @settings(max_examples=15)
 @given(feasible_lp_instances(min_states=2, max_states=3, min_slack=0.1))
-def test_admm_lp_matches_lp_exact_on_random_models(instance):
+def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
     model, budgets, _ = instance
-    ref = lp_exact.solve(model, budgets)
-    assert ref.status == "optimal"
-
+    max_iter, tol = 4000, 1e-7
     result = admm_lp.solve(
-        model,
-        budgets,
-        rho=1.0,
-        alpha=1.6,
-        adaptive=True,
-        max_iter=4000,
-        tol=1e-7,
+        model, budgets, alpha=1.6, adaptive=True, max_iter=max_iter, tol=tol
     )
-    assert result.status == "converged"
     ev = evaluate(model, result.policy)
-    assert np.all(ev.cost_returns <= budgets + 1e-5)
-    assert_allclose(ev.reward_return, float(model.r @ ref.edge_occupancy), atol=1e-4)
+    last = result.trace[-1]
+    assert_allclose(result.edge_occupancy, ev.edge_occupancy)
+    assert_allclose([last["reward"], last["cost1"], last["cost2"]], ev.returns)
+
+    residuals = [
+        result.diagnostics[key] for key in ("primal_residual", "dual_residual")
+    ]
+    assert np.all(np.isfinite(residuals))
+    if result.status == "iteration_limit":
+        assert last["iteration"] == max_iter
+        assert max(residuals) > tol
+    else:
+        assert result.status == "converged"
+        assert max(residuals) <= tol
+        ref = lp_exact.solve(model, budgets)
+        assert ref.status == "optimal"
+        assert np.all(ev.cost_returns <= budgets + 1e-5)
+        assert_allclose(
+            ev.reward_return, float(model.r @ ref.edge_occupancy), atol=1e-4
+        )

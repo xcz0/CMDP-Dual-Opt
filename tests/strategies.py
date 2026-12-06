@@ -8,7 +8,7 @@ from scipy.special import rel_entr
 from icu_sepsis_cmdp.core import Model, evaluate, trajectory_kl
 
 
-def _finite_float(min_value: float, max_value: float):
+def finite_floats(min_value: float, max_value: float):
     return st.floats(
         min_value=min_value,
         max_value=max_value,
@@ -127,9 +127,9 @@ def absorbing_models(
     transitions = np.zeros((m, n), dtype=float)
     for e in range(m):
         weights = np.array(
-            [draw(_finite_float(0.0, 1.0)) for _ in range(n)], dtype=float
+            [draw(finite_floats(0.0, 1.0)) for _ in range(n)], dtype=float
         )
-        exit_weight = draw(_finite_float(0.25, 1.0))
+        exit_weight = draw(finite_floats(0.25, 1.0))
         total = float(weights.sum() + exit_weight)
         row = weights / total
         # Guarantee transient row sum <= 0.85 so every policy is well-conditioned absorbing.
@@ -139,7 +139,7 @@ def absorbing_models(
         transitions[e] = row
 
     d0_weights = np.array(
-        [draw(_finite_float(0.1, 1.0)) for _ in range(n)], dtype=float
+        [draw(finite_floats(0.1, 1.0)) for _ in range(n)], dtype=float
     )
     if allow_unreachable and n >= 2:
         drop_mask = draw(st.lists(st.booleans(), min_size=n, max_size=n))
@@ -152,7 +152,7 @@ def absorbing_models(
     expert = np.zeros(m, dtype=float)
     idx = 0
     for s, k in enumerate(counts):
-        w = np.array([draw(_finite_float(0.1, 1.0)) for _ in range(k)], dtype=float)
+        w = np.array([draw(finite_floats(0.1, 1.0)) for _ in range(k)], dtype=float)
         if allow_zero_prior and k >= 2:
             zero_flags = draw(st.lists(st.booleans(), min_size=k, max_size=k))
             keep = draw(st.integers(0, k - 1))
@@ -162,15 +162,15 @@ def absorbing_models(
         expert[idx : idx + k] = w / w.sum()
         idx += k
 
-    rewards = np.array([draw(_finite_float(0.0, 1.0)) for _ in range(m)], dtype=float)
+    rewards = np.array([draw(finite_floats(0.0, 1.0)) for _ in range(m)], dtype=float)
     costs = np.array(
-        [[draw(_finite_float(0.0, 2.0)) for _ in range(m)] for _ in range(2)],
+        [[draw(finite_floats(0.0, 2.0)) for _ in range(m)] for _ in range(2)],
         dtype=float,
     )
     discount = (
         float(gamma)
         if gamma is not None
-        else draw(st.one_of(st.just(1.0), _finite_float(0.5, 0.99)))
+        else draw(st.one_of(st.just(1.0), finite_floats(0.5, 0.99)))
     )
     return make_model(
         states, actions, transitions, rewards, costs, d0, expert, gamma=discount
@@ -195,7 +195,7 @@ def policies_for(
         else:
             eligible = indices
         weights = np.array(
-            [draw(_finite_float(0.05, 1.0)) for _ in range(len(eligible))],
+            [draw(finite_floats(0.05, 1.0)) for _ in range(len(eligible))],
             dtype=float,
         )
         if not positive_only and len(eligible) >= 2:
@@ -233,7 +233,7 @@ def feasible_lp_instances(
     witness = draw(policies_for(model))
     ev = evaluate(model, witness)
     slack = np.array(
-        [draw(_finite_float(min_slack, max_slack)) for _ in range(2)], dtype=float
+        [draw(finite_floats(min_slack, max_slack)) for _ in range(2)], dtype=float
     )
     budgets = ev.cost_returns + slack
     if positive_budgets:
@@ -261,14 +261,14 @@ def feasible_exp_instances(
         )
     )
     base = draw(policies_for(model, respect_expert_support=True))
-    alpha = draw(_finite_float(0.25, 1.0))
+    alpha = draw(finite_floats(0.25, 1.0))
     witness = (1.0 - alpha) * base + alpha * model.expert
     ev = evaluate(model, witness)
     kl_w = trajectory_kl(model, ev.edge_occupancy)
     clinical_slack = np.array(
-        [draw(_finite_float(0.05, 0.5)) for _ in range(2)], dtype=float
+        [draw(finite_floats(0.05, 0.5)) for _ in range(2)], dtype=float
     )
-    kl_slack = draw(_finite_float(0.05, 1.0))
+    kl_slack = draw(finite_floats(0.05, 1.0))
     budgets = ev.cost_returns + clinical_slack
     kl_budget = kl_w + kl_slack
     return model, budgets, kl_budget, witness
@@ -278,20 +278,20 @@ def feasible_exp_instances(
 def moreau_cone_pairs(draw) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Generate orthogonal primal/polar exponential-cone pairs with log scaling."""
     count = draw(st.integers(6, 20))
-    ks = np.array([draw(_finite_float(-35.0, 35.0)) for _ in range(count)], dtype=float)
+    ks = np.array([draw(finite_floats(-35.0, 35.0)) for _ in range(count)], dtype=float)
     ys = np.array(
-        [draw(_finite_float(0.01, 1.0)) for _ in range(count)], dtype=float
+        [draw(finite_floats(0.01, 1.0)) for _ in range(count)], dtype=float
     ) * np.exp(-np.maximum(ks, 0.0))
     ds = np.array(
-        [draw(_finite_float(0.01, 1.0)) for _ in range(count)], dtype=float
+        [draw(finite_floats(0.01, 1.0)) for _ in range(count)], dtype=float
     ) * np.exp(np.minimum(ks, 0.0))
     curved_p = np.column_stack((ks * ys, ys, ys * np.exp(ks)))
     curved_q = np.column_stack((ds, (1.0 - ks) * ds, -ds * np.exp(-ks)))
 
     # Append boundary face, interior, polar interior, and origin pairs.
-    flat_x = draw(_finite_float(-5.0, 0.0))
-    flat_z = draw(_finite_float(0.0, 5.0))
-    flat_qy = draw(_finite_float(-5.0, 0.0))
+    flat_x = draw(finite_floats(-5.0, 0.0))
+    flat_z = draw(finite_floats(0.0, 5.0))
+    flat_qy = draw(finite_floats(-5.0, 0.0))
     extra_p = np.array(
         [
             [flat_x, 0.0, flat_z],
@@ -310,7 +310,7 @@ def moreau_cone_pairs(draw) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     )
     primal = np.vstack((curved_p, extra_p))
     polar = np.vstack((curved_q, extra_q))
-    log_scale = draw(_finite_float(-10.0, 10.0))
+    log_scale = draw(finite_floats(-10.0, 10.0))
     scale = np.full((len(primal), 1), 10.0**log_scale)
     return primal, polar, scale
 
@@ -323,8 +323,8 @@ def cone_points(
     rows = draw(st.integers(min_rows, max_rows))
     coord = st.one_of(
         st.just(0.0),
-        _finite_float(-10.0, 10.0),
-        _finite_float(-bound, bound),
+        finite_floats(-10.0, 10.0),
+        finite_floats(-bound, bound),
     )
     data = [[draw(coord) for _ in range(3)] for _ in range(rows)]
     return np.asarray(data, dtype=float)

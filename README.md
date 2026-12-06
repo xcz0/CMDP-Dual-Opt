@@ -15,13 +15,13 @@
 | [假设、口径与默认值规范](docs/assumptions_and_defaults.md) | 建模假设与临床边界、数据编码、公式↔代码字段映射、全仓库默认超参与数值容差 |
 | [代码架构与数据流说明](docs/architecture.md) | 仓库目录分层、模块依赖图、核心数据结构、输出文件 Schema 与测试覆盖 |
 | [未来可能拓展方向](docs/future_work/README.md) | 按理论建模、求解算法、离线评估与工程化分专题维护的拓展计划目录 |
-| [测试体系说明](../tests/README.md) |  |
+| [测试体系说明](tests/README.md) | 合成数据集成测试、解析回归与数学性质验证 |
 
 ---
 
-## 开发环境与静态/单元测试
+## 开发环境与测试
 
-需要 Python 3.12+。单元测试使用合成 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/`。
+需要 Python 3.12+。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/`。
 
 ```bash
 uv sync

@@ -153,6 +153,10 @@ def evaluate(model: Model, policy: ArrayLike, *, with_kl: bool = False) -> Evalu
         rhs = np.column_stack((rhs, local_kl))
 
     values, nu = _solve_bellman_system(model, policy_transition, rhs)
+    if not np.isfinite(nu).all() or np.any(nu < -NEGATIVE_OCCUPANCY_TOL):
+        raise ValueError("Bellman evaluation produced invalid state occupancy")
+    # LU roundoff can give an unreachable state a slightly negative visit count.
+    np.maximum(nu, 0.0, out=nu)
     q_values = signals + model.gamma * (model.edge_transition @ values[:, :3])
     returns = model.d0 @ values
     return Evaluation(

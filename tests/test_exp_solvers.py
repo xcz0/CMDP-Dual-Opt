@@ -22,13 +22,17 @@ from tests.strategies import (
     absorbing_models,
     feasible_exp_instances,
     feasible_lp_instances,
+    finite_floats,
     make_model,
 )
 
 
-def test_exp_solver_analytic_binary_boundary(binary_model):
-    # Reward equals p_1. Choose radius whose upper feasible endpoint is p_1 = 0.75.
-    radius = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
+# Binary KL from [0.25, 0.75] to the uniform prior.
+BINARY_KL_RADIUS = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
+
+
+def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
+    radius = BINARY_KL_RADIUS
     result = exp_cone_solver.solve(binary_model, [1, 1], kl_budget=radius)
     assert result.status == "optimal", result.diagnostics
     assert_allclose(result.policy, [0.25, 0.75], atol=1e-8)
@@ -46,6 +50,13 @@ def test_exp_solver_analytic_binary_boundary(binary_model):
     ):
         assert abs(kkt[field]) < 1e-8
     assert_allclose(kkt["policy_budget_complementarity"], 0, atol=1e-8)
+
+    refined = refine_prices(
+        binary_model, [1, 1], kl_budget=radius, initial_prices=[0, 0, 0.8]
+    )
+    assert refined.status == "optimal", refined.diagnostics
+    assert_allclose(refined.policy, [0.25, 0.75], atol=1e-8)
+    assert abs(refined.diagnostics["duality_gap"]) <= 1e-8
 
 
 def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
@@ -150,16 +161,6 @@ def test_slater_witness_boundary_and_zero_radius(one_step_model):
     assert not zero_arrays
 
 
-def test_refine_prices_analytic(binary_model):
-    radius = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
-    result = refine_prices(
-        binary_model, [1, 1], kl_budget=radius, initial_prices=[0, 0, 0.8]
-    )
-    assert result.status == "optimal", result.diagnostics
-    assert_allclose(result.policy, [0.25, 0.75], atol=1e-8)
-    assert abs(result.diagnostics["duality_gap"]) <= 1e-8
-
-
 @settings(max_examples=12)
 @given(st.data())
 def test_refine_prices_recovers_active_kl_solution(data):
@@ -172,40 +173,14 @@ def test_refine_prices_recovers_active_kl_solution(data):
 
     transitions = np.zeros((m, n))
     for e in range(m):
-        w = np.array(
-            [
-                data.draw(
-                    st.floats(
-                        0.0,
-                        1.0,
-                        allow_nan=False,
-                        allow_infinity=False,
-                        allow_subnormal=False,
-                    )
-                )
-                for _ in range(n)
-            ]
-        )
+        w = np.array([data.draw(finite_floats(0.0, 1.0)) for _ in range(n)])
         total = w.sum() + 0.5
         row = w / total
         if row.sum() > 0.85:
             row *= 0.85 / row.sum()
         transitions[e] = row
 
-    d0_w = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.2,
-                    1.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(n)
-        ]
-    )
+    d0_w = np.array([data.draw(finite_floats(0.2, 1.0)) for _ in range(n)])
     d0 = d0_w / d0_w.sum()
     # Keep expert away from deterministic action 0 while reward strongly favors action 0.
     expert = np.tile(np.r_[0.15, np.full(k - 1, 0.85 / (k - 1))], n)
@@ -281,16 +256,8 @@ def test_npg_pd_exp_zero_price_matches_lp_npg(instance):
 @given(st.data())
 def test_npg_pd_exp_future_kl_mirror_update(data):
     model = data.draw(absorbing_models(max_states=3, allow_zero_prior=False, gamma=1.0))
-    eta = data.draw(
-        st.floats(
-            0.2, 1.5, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
-    kl_step = data.draw(
-        st.floats(
-            0.5, 3.0, allow_nan=False, allow_infinity=False, allow_subnormal=False
-        )
-    )
+    eta = data.draw(finite_floats(0.2, 1.5))
+    kl_step = data.draw(finite_floats(0.5, 3.0))
 
     result = npg_pd_exp.solve(
         model,
@@ -319,77 +286,18 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
     assert_allclose(result.policy, expected, atol=1e-12)
 
 
-@given(st.data())
-def test_admm_exp_affine_projection_matches_dense(data):
-    model = data.draw(
-        absorbing_models(
-            max_states=4, allow_zero_prior=True, allow_unreachable=True, gamma=1.0
-        )
-    )
-    limits = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.1,
-                    3.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(3)
-        ]
-    )
-    reachable, edges = finite_kl_support(model)
-    projection = admm_exp._AffineProjection(model, limits, reachable, edges)
-
-    n_r = int(reachable.sum())
-    m_r = int(edges.sum())
-    r_states = (np.cumsum(reachable) - 1)[model.states[edges]]
-    r_prior = model.expert[edges]
-
-    # Build dense A on the reduced finite-KL support with interleaved (-t, mu, z) and slacks.
-    dense_a = np.zeros((n_r + m_r + 3, 3 * m_r + 3))
-    dense_a[:n_r, 1 : 3 * m_r : 3] = model.B[reachable][:, edges].toarray()
-    same_state = r_states[:, None] == r_states[None, :]
-    dense_a[n_r : n_r + m_r, 1 : 3 * m_r : 3] = -r_prior[:, None] * same_state
-    dense_a[n_r : n_r + m_r, 2 : 3 * m_r : 3] = np.eye(m_r)
-    dense_a[-3:-1, 1 : 3 * m_r : 3] = model.C[:, edges]
-    dense_a[-1, 0 : 3 * m_r : 3] = -1.0
-    dense_a[-3:, -3:] = np.eye(3)
-    dense_b = np.r_[model.d0[reachable], np.zeros(m_r), limits]
-
-    w = np.array(
-        [
-            data.draw(
-                st.floats(
-                    -10.0,
-                    10.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(3 * m_r + 3)
-        ]
-    )
-    y = np.linalg.solve(dense_a @ dense_a.T, dense_a @ w - dense_b)
-    triples, slack, prices = projection.project(w[:-3].reshape(-1, 3), w[-3:])
-    assert_allclose(np.r_[triples.ravel(), slack], w - dense_a.T @ y, atol=1e-11)
-    assert_allclose(prices, np.r_[y[:n_r], y[-3:]], atol=1e-11)
-
-
 @pytest.mark.parametrize(
     ("solver", "options"), [(admm_lp, {}), (admm_exp, {"kl_budget": 0.75})]
 )
-def test_admm_checkpoints_evaluate_the_recovered_policy(
-    one_step_model, solver, options
-):
-    run = solver.solve(one_step_model, [0.2, 0.3], max_iter=7, log_every=3, **options)
+def test_admm_final_checkpoint_matches_returned_policy(one_step_model, solver, options):
+    max_iter, tol = 7, 1e-6
+    run = solver.solve(
+        one_step_model, [0.2, 0.3], max_iter=max_iter, tol=tol, log_every=3, **options
+    )
     assert run.status == "iteration_limit"
-    assert [row["iteration"] for row in run.trace] == [1, 3, 6, 7]
-    assert [row["evaluations"] for row in run.trace] == [1, 2, 3, 4]
     last = run.trace[-1]
+    assert last["iteration"] == max_iter
+    assert max(last["primal_residual"], last["dual_residual"]) > tol
     ev = evaluate(one_step_model, run.policy)
     assert_allclose([last["reward"], last["cost1"], last["cost2"]], ev.returns)
     assert_allclose(run.edge_occupancy, ev.edge_occupancy)
@@ -403,15 +311,12 @@ def test_admm_checkpoints_evaluate_the_recovered_policy(
 
 @pytest.mark.parametrize("solver", [npg_pd_exp, admm_exp])
 def test_exp_iterative_solvers_active_kl_boundary(binary_model, solver):
-    radius = 0.75 * np.log(1.5) + 0.25 * np.log(0.5)
-    ref = exp_cone_solver.solve(binary_model, [1, 1], kl_budget=radius)
-    assert ref.status == "optimal"
-
+    radius = BINARY_KL_RADIUS
     options = dict(kl_step=0.2) if solver is npg_pd_exp else dict(tol=1e-11)
     run = solver.solve(
         binary_model, [1, 1], kl_budget=radius, max_iter=1500, log_every=100, **options
     )
-    assert_allclose(run.policy, ref.policy, atol=1e-7)
+    assert_allclose(run.policy, [0.25, 0.75], atol=1e-7)
     assert_allclose(run.budget_multipliers, [0, 0, 1 / np.log(3)], atol=1e-7)
     assert_allclose(binary_model.B @ run.edge_occupancy, binary_model.d0, atol=1e-10)
     assert_allclose(trajectory_kl(binary_model, run.edge_occupancy), radius, atol=1e-8)

@@ -16,7 +16,7 @@ from icu_sepsis_cmdp.core import (
     trajectory_kl,
     trajectory_kl_dual,
 )
-from tests.strategies import absorbing_models, policies_for
+from tests.strategies import finite_floats, absorbing_models, make_model, policies_for
 
 
 @given(st.data())
@@ -79,24 +79,30 @@ def test_exact_policy_values_analytic(sequential_model):
     assert_allclose(result.edge_occupancy, mu)
 
 
+def test_unreachable_state_roundoff_preserves_trajectory_kl():
+    # State 0 loops with probability 2/3 and cannot reach state 1.
+    model = make_model(
+        [0, 0, 1],
+        [0, 1, 0],
+        [[0, 0], [2 / 3, 0], [47 / 135, 8 / 45]],
+        [0, 0, 0],
+        np.zeros((2, 3)),
+        [1, 0],
+        [0.5, 0.5, 1],
+    )
+    ev = evaluate(model, [0, 1, 1])
+    assert np.all(ev.state_occupancy >= 0)
+    assert np.all(ev.edge_occupancy >= 0)
+    assert_allclose(ev.state_occupancy, [3, 0], atol=1e-14)
+    assert_allclose(model.B @ ev.edge_occupancy, model.d0, atol=1e-14)
+    assert_allclose(trajectory_kl(model, ev.edge_occupancy), 3 * np.log(2))
+
+
 @given(st.data())
 def test_state_softmax_invariance_and_masking(data):
     model = data.draw(absorbing_models(min_actions=2, max_actions=4))
     m = len(model.r)
-    logits = np.array(
-        [
-            data.draw(
-                st.floats(
-                    -30.0,
-                    30.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(m)
-        ]
-    )
+    logits = np.array([data.draw(finite_floats(-30.0, 30.0)) for _ in range(m)])
     masked = logits.copy()
     for s in range(model.n):
         indices = np.flatnonzero(model.states == s)
@@ -108,20 +114,7 @@ def test_state_softmax_invariance_and_masking(data):
             if i != keep and drop_flags[i]:
                 masked[edge] = -np.inf
 
-    shifts = np.array(
-        [
-            data.draw(
-                st.floats(
-                    -50.0,
-                    50.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(model.n)
-        ]
-    )
+    shifts = np.array([data.draw(finite_floats(-50.0, 50.0)) for _ in range(model.n)])
     probs = state_softmax(model, masked)
     shifted = state_softmax(model, masked + shifts[model.states])
     assert_allclose(probs, shifted, atol=1e-12)
@@ -187,34 +180,8 @@ def test_path_kl_analytic(sequential_model):
 def test_fixed_price_dual_weak_duality_and_warm_start(data):
     model = data.draw(absorbing_models(gamma=None, allow_unreachable=True))
     policy = data.draw(policies_for(model))
-    budgets = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.0,
-                    5.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(2)
-        ]
-    )
-    prices = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.0,
-                    5.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(2)
-        ]
-    )
+    budgets = np.array([data.draw(finite_floats(0.0, 5.0)) for _ in range(2)])
+    prices = np.array([data.draw(finite_floats(0.0, 5.0)) for _ in range(2)])
 
     upper, edges, residual = fixed_price_dual(model, budgets, prices)
     assert residual <= 1e-12
@@ -232,34 +199,8 @@ def test_fixed_price_dual_matches_deterministic_optimum(data):
     model = data.draw(
         absorbing_models(min_states=2, max_states=3, min_actions=1, max_actions=3)
     )
-    budgets = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.0,
-                    3.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(2)
-        ]
-    )
-    prices = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.0,
-                    3.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(2)
-        ]
-    )
+    budgets = np.array([data.draw(finite_floats(0.0, 3.0)) for _ in range(2)])
+    prices = np.array([data.draw(finite_floats(0.0, 3.0)) for _ in range(2)])
 
     state_edges = [np.flatnonzero(model.states == s) for s in range(model.n)]
     best = -np.inf
@@ -281,34 +222,8 @@ def test_trajectory_kl_dual_weak_duality_and_envelope_gradient(data):
         absorbing_models(gamma=1.0, allow_zero_prior=True, allow_unreachable=True)
     )
     policy = data.draw(policies_for(model, respect_expert_support=True))
-    budgets = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.1,
-                    3.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(3)
-        ]
-    )
-    prices = np.array(
-        [
-            data.draw(
-                st.floats(
-                    0.05,
-                    2.0,
-                    allow_nan=False,
-                    allow_infinity=False,
-                    allow_subnormal=False,
-                )
-            )
-            for _ in range(3)
-        ]
-    )
+    budgets = np.array([data.draw(finite_floats(0.1, 3.0)) for _ in range(3)])
+    prices = np.array([data.draw(finite_floats(0.05, 2.0)) for _ in range(3)])
 
     dual = trajectory_kl_dual(model, budgets, prices)
     assert dual.bellman_residual <= 1e-11

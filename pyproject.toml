@@ -37,7 +37,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.pyright]
-include = ["src"]
+include = ["src", "experiments"]
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
 venvPath = "."

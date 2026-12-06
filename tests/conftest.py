@@ -112,12 +112,16 @@ def make_loader_dir(tmp_path):
         tx[:2, [3, 15], 2] = 0.0
         tx[:2, [3, 15], 3] = 1.0
         tx[2:, :, 4] = 1.0
+        centers = np.zeros((5, 47))
+        centers[:2, 9] = [-0.4, 0.2]
+        centers[:2, 30] = [1.1, -0.3]
         for filename, data in (
             ("transitionFunction.csv", tx.reshape(-1, 5)),
             ("rewardFunction.csv", [[0, 0, 0, 1, 0]]),
             ("initialStateDistribution.csv", [[0.6, 0.4, 0, 0, 0]]),
             ("expertPolicy.csv", expert),
             ("extras/sofaScores.csv", [[10, 9, 0, 0, 0]]),
+            ("extras/stateClusterCenters.csv", centers),
         ):
             np.savetxt(root / filename, data, delimiter=",")
         return root, tx

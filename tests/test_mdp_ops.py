@@ -9,12 +9,17 @@ import pytest
 
 from icu_sepsis_cmdp.core import (
     evaluate,
+    expert_budgets,
+    finite_kl_subgraph,
     finite_kl_support,
     fixed_price_dual,
+    policy_structure,
     recover_policy,
     state_softmax,
     trajectory_kl,
     trajectory_kl_dual,
+    uniform_policy,
+    visit_weighted_kl,
 )
 from tests.strategies import finite_floats, absorbing_models, make_model, policies_for
 
@@ -289,3 +294,55 @@ def test_mdp_ops_input_validation(one_step_model):
         trajectory_kl(one_step_model, np.zeros_like(one_step_model.r))
     with pytest.raises(ValueError, match="gamma=1"):
         trajectory_kl_dual(one_step_model, [1, 1, 1], [0, 0, 1])
+
+
+@given(st.data())
+def test_uniform_policy_structure_budgets_and_visit_weighted_kl(data):
+    model = data.draw(absorbing_models(min_actions=2, max_actions=4))
+    uni = uniform_policy(model)
+    assert_allclose(np.bincount(model.states, uni, minlength=model.n), 1.0, atol=1e-12)
+    ev_uni = evaluate(model, uni)
+    struct = policy_structure(model, ev_uni.edge_occupancy)
+    assert struct["randomized_states"] >= 1
+    assert struct["extra_actions"] >= struct["randomized_states"]
+
+    expert_costs = evaluate(model, model.expert).cost_returns
+    assert_allclose(expert_budgets(model, 0.9), 0.9 * expert_costs)
+    assert_allclose(
+        expert_budgets(model, [0.7, 1.1]), np.array([0.7, 1.1]) * expert_costs
+    )
+    with pytest.raises(ValueError, match="budget factor"):
+        expert_budgets(model, -0.1)
+
+    other = data.draw(policies_for(model))
+    assert visit_weighted_kl(model, ev_uni.edge_occupancy, uni, uni) == pytest.approx(
+        0.0, abs=1e-14
+    )
+    assert visit_weighted_kl(model, ev_uni.edge_occupancy, uni, other) >= 0.0
+
+
+@given(st.data())
+def test_trajectory_kl_dual_support_cache_and_warm_value(data):
+    model = data.draw(
+        absorbing_models(gamma=1.0, allow_zero_prior=True, allow_unreachable=True)
+    )
+    budgets = np.array([data.draw(finite_floats(0.1, 2.0)) for _ in range(3)])
+    prices = np.array([data.draw(finite_floats(0.05, 1.5)) for _ in range(3)])
+    support = finite_kl_subgraph(model)
+
+    cold = trajectory_kl_dual(model, budgets, prices)
+    warm_full = trajectory_kl_dual(
+        model, budgets, prices, support=support, value=cold.value * 0.95
+    )
+    warm_sub = trajectory_kl_dual(
+        model,
+        budgets,
+        prices,
+        support=support,
+        value=cold.value[support.reachable],
+    )
+    for warm in (warm_full, warm_sub):
+        assert warm.bellman_residual <= 1e-12
+        assert_allclose(warm.objective, cold.objective, atol=1e-11)
+        assert_allclose(warm.value, cold.value, atol=1e-11)
+        assert_allclose(warm.policy, cold.policy, atol=1e-11)

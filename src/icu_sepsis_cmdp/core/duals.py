@@ -1,14 +1,16 @@
 """Fixed-price Howard and regularized Newton-Bellman dual evaluators."""
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from scipy import sparse
+from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import spsolve
 
 from .._types import ArrayLike, FloatArray, IntArray
-from .evaluation import evaluate
-from .kl import finite_kl_subgraph, trajectory_kl
+from .evaluation import DENSE_SOLVE_MAX_STATES, evaluate
+from .kl import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
 from .model import Model
 
 MAX_POLICY_ITERATIONS = 1000
@@ -119,8 +121,45 @@ def _regularized_bellman_backup(
     return greedy, target
 
 
+def _initial_dual_value(
+    model: Model, support: FiniteKLSupport, value: ArrayLike | None
+) -> FloatArray:
+    if value is None:
+        return np.zeros(support.n_states, dtype=float)
+    arr = np.asarray(value, dtype=float)
+    if not np.isfinite(arr).all():
+        raise ValueError("warm-start value must be finite")
+    if arr.shape == (model.n,):
+        return arr[support.reachable].copy()
+    if arr.shape == (support.n_states,):
+        return arr.copy()
+    raise ValueError("warm-start value must match full or reachable state count")
+
+
+def _newton_bellman_step(
+    support: FiniteKLSupport,
+    weights: sparse.csr_matrix,
+    rhs: FloatArray,
+) -> FloatArray:
+    n_sub = support.n_states
+    if n_sub <= DENSE_SOLVE_MAX_STATES:
+        policy_transition = cast(sparse.csr_matrix, weights @ support.transition)
+        system = policy_transition.toarray(order="F")
+        system *= -1.0
+        system.flat[:: n_sub + 1] += 1.0
+        lu = lu_factor(system, overwrite_a=True, check_finite=False)
+        return np.asarray(lu_solve(lu, rhs, check_finite=False), dtype=float)
+    return np.asarray(spsolve((weights @ support.flow.T).tocsc(), rhs), dtype=float)
+
+
 def trajectory_kl_dual(
-    model: Model, budgets: ArrayLike, prices: ArrayLike, *, tol: float = 1e-12
+    model: Model,
+    budgets: ArrayLike,
+    prices: ArrayLike,
+    *,
+    support: FiniteKLSupport | None = None,
+    value: ArrayLike | None = None,
+    tol: float = 1e-12,
 ) -> TrajectoryDual:
     """Evaluate the three-price dual by regularized policy iteration on finite-KL."""
     budget_arr = np.asarray(budgets, dtype=float)
@@ -141,24 +180,24 @@ def trajectory_kl_dual(
         raise ValueError("expected three finite nonnegative prices")
     _validate_positive_tol(tol)
 
-    support = finite_kl_subgraph(model)
-    reward = model.r[support.edges] - price_arr[:2] @ model.C[:, support.edges]
+    kl_support = finite_kl_subgraph(model) if support is None else support
+    reward = model.r[kl_support.edges] - price_arr[:2] @ model.C[:, kl_support.edges]
     tau = float(price_arr[2])
-    edge_ids = np.arange(support.n_edges)
-    value = np.zeros(support.n_states)
+    edge_ids = np.arange(kl_support.n_edges)
+    val = _initial_dual_value(model, kl_support, value)
     residual = float("inf")
 
     for _ in range(MAX_POLICY_ITERATIONS):
-        q = reward + support.transition @ value
+        q = reward + kl_support.transition @ val
         greedy, target = _regularized_bellman_backup(
-            q, support.prior, support.state_indices, support.state_starts, tau
+            q, kl_support.prior, kl_support.state_indices, kl_support.state_starts, tau
         )
-        residual = float(np.max(np.abs(target - value)))
+        residual = float(np.max(np.abs(target - val)))
         if residual <= tol:
             full_value = np.zeros(model.n)
-            full_value[support.reachable] = value
+            full_value[kl_support.reachable] = val
             full_policy = model.expert.copy()
-            full_policy[support.edges] = greedy
+            full_policy[kl_support.edges] = greedy
             evaluation = evaluate(model, full_policy)
             costs = np.r_[
                 evaluation.cost_returns, trajectory_kl(model, evaluation.edge_occupancy)
@@ -172,8 +211,8 @@ def trajectory_kl_dual(
             )
         # The Newton step for T(V) - V exactly evaluates the greedy policy.
         weights = sparse.csr_matrix(
-            (greedy, (support.state_indices, edge_ids)), shape=support.flow.shape
+            (greedy, (kl_support.state_indices, edge_ids)),
+            shape=kl_support.flow.shape,
         )
-        delta = spsolve((weights @ support.flow.T).tocsc(), target - value)
-        value += np.asarray(delta, dtype=float)
+        val += _newton_bellman_step(kl_support, weights, target - val)
     raise RuntimeError(f"Trajectory KL dual failed Bellman residual check: {residual}")

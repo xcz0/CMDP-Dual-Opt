@@ -9,7 +9,7 @@ from scipy import sparse
 from scipy.optimize import linprog
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Model, active_action_counts, recover_policy
+from ...core import Model, policy_structure, recover_policy
 from ..base import SolverResult, budget_vector, trace_row
 
 HIGHS_OPTIONS: dict[str, float] = {
@@ -29,21 +29,25 @@ def _constraint_rows(
     budgets: FloatArray | None,
     action_caps: Mapping[tuple[int, int], float],
 ) -> tuple[sparse.csr_matrix | None, FloatArray | None]:
-    rows: list[FloatArray] = []
+    blocks: list[FloatArray] = []
     limits: list[float] = []
     if budgets is not None:
-        rows.extend(model.C)
+        blocks.append(model.C)
         limits.extend(budgets)
-    for (state, action), probability in action_caps.items():
-        state_edges = model.states == state
-        edge = state_edges & (model.actions == action)
-        if not edge.any() or not 0 <= probability <= 1:
-            raise ValueError(f"Invalid action cap {(state, action, probability)}")
-        rows.append(edge.astype(float) - probability * state_edges)
-        limits.append(0.0)
-    if not rows:
+    if action_caps:
+        cap_rows: list[FloatArray] = []
+        for (state, action), probability in action_caps.items():
+            state_edges = model.states == state
+            edge = state_edges & (model.actions == action)
+            if not edge.any() or not 0 <= probability <= 1:
+                raise ValueError(f"Invalid action cap {(state, action, probability)}")
+            cap_rows.append(edge.astype(float) - probability * state_edges)
+            limits.append(0.0)
+        blocks.append(np.vstack(cap_rows))
+    if not blocks:
         return None, None
-    return sparse.csr_matrix(rows), np.asarray(limits, dtype=float)
+    matrix = blocks[0] if len(blocks) == 1 else np.vstack(blocks)
+    return sparse.csr_matrix(matrix), np.asarray(limits, dtype=float)
 
 
 def _kkt_diagnostics(
@@ -65,7 +69,7 @@ def _kkt_diagnostics(
         dual_slack += matrix.T @ prices
         cs_budget = float(np.max(np.abs(prices * slack)))
         violation = float(np.max(np.maximum(-slack, 0.0)))
-    supports = active_action_counts(model, mu)
+    structure = policy_structure(model, mu)
     return dict(
         primal_objective=reward,
         dual_objective=dual_objective,
@@ -74,8 +78,8 @@ def _kkt_diagnostics(
         budget_violation=violation,
         dual_violation=float(max(0.0, -dual_slack.min(), -prices.min(initial=0.0))),
         complementarity=float(max(cs_budget, np.max(np.abs(mu * dual_slack)))),
-        extra_actions=int(np.maximum(0, supports - 1).sum()),
-        randomized_states=int(np.count_nonzero(supports > 1)),
+        extra_actions=structure["extra_actions"],
+        randomized_states=structure["randomized_states"],
     )
 
 

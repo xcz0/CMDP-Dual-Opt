@@ -11,11 +11,12 @@ CMDP-Dual-Opt/
 ├── src/icu_sepsis_cmdp/        # 可复用核心库（零 CLI 耦合，完整静态类型标注）
 │   ├── _types.py               # 内部 NumPy / Path 类型别名
 │   ├── core/                   # CMDP 模型、精确 Bellman 评估、轨迹 KL 与固定价格对偶
-│   ├── env_loader.py           # 数据校验、安全动作集构建、递归吸收性审计 -> Model
+│   ├── env_loader.py           # 表读取缓存、安全动作集构建、递归吸收性审计 -> Model
+│   ├── analysis.py             # 临床基线、LP 证书核验、状态画像与轨迹 KL 前沿分析纯函数
 │   ├── plotting/               # 四套实验图表渲染（style / clinical / trajectory）
-│   └── solvers/                # 公共底座（base / policy_runner）与 LP/EXP 双研究线求解器
-├── experiments/                # 可复现实验 CLI 入口与通用批处理/归档工具
-├── tests/                      # 面向核心库的纯 pytest + Hypothesis 属性与解析测试（无需真实数据）
+│   └── solvers/                # 公共底座（base / policy_runner / trace）与 LP/EXP 双研究线求解器
+├── experiments/                # 统一 CLI（python -m experiments <cmd>）与实验批处理/归档（含静态类型标注）
+├── tests/                      # 面向核心库与 CLI 的 pytest + Hypothesis 测试（无需真实数据）
 ├── data/                       # 本地官方 ICU-Sepsis CSV 表（Git 忽略；含 extras/）
 ├── results/                    # 实验运行默认输出目录（Git 忽略）
 └── docs/                       # 项目文档与图表快照（docs/figures/）
@@ -27,13 +28,15 @@ CMDP-Dual-Opt/
 
 ```mermaid
 flowchart LR
-    DATA["data/*.csv & extras/"] --> LOADER["env_loader.py<br/>load_model() -> Model"]
-    LOADER --> CORE["core/<br/>evaluate / trajectory_kl /<br/>fixed_price_dual / trajectory_kl_dual"]
-    LOADER --> SOLVERS["solvers/<br/>lp/: exact · pd_pg · npg_pd · alm_npg · admm<br/>exp/: cone_exact · certificates · npg_pd · admm"]
+    DATA["data/*.csv & extras/"] --> LOADER["env_loader.py<br/>load_tables · build_model · load_model"]
+    LOADER --> CORE["core/<br/>evaluate · trajectory_kl · visit_weighted_kl<br/>fixed_price_dual · trajectory_kl_dual"]
+    LOADER --> SOLVERS["solvers/<br/>lp/* · exp/* · trace.py"]
     CORE --> SOLVERS
+    CORE --> ANALYSIS["analysis.py<br/>clinical_baselines · verify_lp_reference<br/>profiles · chord_knee · frontier"]
+    SOLVERS --> ANALYSIS
 
-    SOLVERS --> EXP["experiments/<br/>data_audit · benchmark (clinical/trajectory)<br/>exp_reference · kl_frontier<br/>pareto_scan · sensitivity"]
-    CORE --> EXP
+    SOLVERS --> EXP["experiments/__main__.py<br/>audit · clinical · pareto · sensitivity<br/>reference · trajectory · frontier"]
+    ANALYSIS --> EXP
     EXP --> OUT["results/<br/>CSV · JSON · NPZ"]
     OUT --> PLOT["plotting/<br/>clinical · trajectory"]
     EXP --> PLOT
@@ -45,32 +48,34 @@ flowchart LR
 ## 三、核心包 `src/icu_sepsis_cmdp/` 详解
 
 ### 1. 环境加载与模型对象（`core/model.py` & `env_loader.py`）
-- `load_model(data_dir, gamma, tau_hard, tau_sofa, w_vp, w_iv) -> Model`：读取官方 `metadata.json` 与 6 张 CSV/TXT 表，校验转移概率/奖励/终态哨兵规则，按 `tau_hard` 构造安全边并执行 `_absorption_layers` 递归吸收性验证，同时评估原始医生指标（`raw_metrics`）并写入完整 `audit` 字典。
+- `load_tables(data_dir) -> SepsisTables` 与 `build_model(tables, *, gamma, tau_hard, tau_sofa, w_vp, w_iv) -> Model`：将官方 `metadata.json` 与 6 张 CSV/TXT 表的读取校验与安全模型构造解耦，支持参数敏感性扫描一次读盘、多次内存建模；`load_model(...)` 为两步合并入口。
 - `Model` 数据类字段（位于 `core/model.py`）：`n`、`states`、`actions`、`edge_transition`（CSR $M\times N$）、`B`（CSC $N\times M$）、`r`、`C`（$2\times M$）、`d0`、`gamma`、`expert`、`raw_metrics`、`audit`。
 - 辅助函数：`action_levels(actions)`（`core/model.py`）解码 `(IV, VP)` 剂量等级；`clinical_features(data_dir, n)`（`env_loader.py`）读取 SOFA 与聚类中心血压/乳酸 z 值。
 
 ### 2. MDP 核心算子（`core/`：`evaluation.py`、`kl.py`、`duals.py`）
 - `evaluate(model, policy, *, with_kl=False) -> Evaluation`：单次 LU 分解同时求状态价值、伴随访问测度、动作价值及可选未来路径 KL 价值 `kl_value`；$N \le 1024$ 用稠密列主序 LU，更大规模切换稀疏 `splu`。
-- `recover_policy(model, mu)`：边占有测度归一化恢复策略，零访问状态回退至 `model.expert`。
+- `recover_policy(model, mu)`、`uniform_policy(model)`、`expert_budgets(model, factor)`：边占有测度归一化恢复策略（零访问回退 `model.expert`）、安全均匀策略与相对安全医生的临床预算计算。
 - `finite_kl_support(model)` 与 `compress_kl_support(model, reachable, edges)` / `finite_kl_subgraph(model)`：计算并压缩从 `d0 > 0` 出发沿 `expert > 0` 边的可达状态与边掩码。
-- `trajectory_kl(model, mu)`：基于 `scipy.special.rel_entr` 计算无折扣轨迹 KL（nat/病程）。
-- `fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12)`：带热启动的 Howard 策略迭代，返回 `(g, warm_edges, residual)`。
-- `trajectory_kl_dual(model, budgets, prices, *, tol=1e-12) -> TrajectoryDual`：正则化牛顿策略迭代，返回 `objective`、`value`、`policy`、`budget_slack`、`bellman_residual`。
-- `state_softmax` 与 `active_action_counts`：数值稳定逐状态 Softmax 及按 `OCCUPANCY_THRESHOLD` 统计有效动作数。
+- `trajectory_kl(model, mu)` 与 `visit_weighted_kl(model, ref_occupancy, ref_policy, policy)`：基于 `scipy.special.rel_entr` 计算无折扣轨迹 KL（nat/病程）及按状态访问加权的策略条件 KL。
+- `fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12)`：带贪心边热启动的 Howard 策略迭代，返回 `(g, warm_edges, residual)`。
+- `trajectory_kl_dual(model, budgets, prices, *, support=None, value=None, tol=1e-12) -> TrajectoryDual`：支持可达子图复用、价值函数热启动与小规模稠密 LU 的正则化牛顿策略迭代。
+- `state_softmax`、`active_action_counts` 与 `policy_structure`：逐状态稳定 Softmax 及按 `OCCUPANCY_THRESHOLD` 统计有效动作与随机化支撑结构。
 
-### 3. 求解器子包（`solvers/`）
+### 3. 求解器子包与分析模块（`solvers/` & `analysis.py`）
 
 | 模块 | 职责 |
 |---|---|
-| `base.py` | 公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
-| `policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
-| `lp/exact.py` | HiGHS 对偶单纯形 LP、独立显式对偶验证与 `action_caps` 条件概率上限 |
-| `lp/pd_pg.py` / `lp/npg_pd.py` / `lp/alm_npg.py` / `lp/admm.py` | 双临床预算 LP 线的 4 个手写迭代求解器 |
-| `exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ExpResult`、`ConeLayout`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
-| `exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
-| `exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与价格精修 `refine_prices` |
-| `exp/cone_exact.py` | Clarabel 指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
-| `exp/npg_pd.py` / `exp/admm.py` | 轨迹 KL 三预算 EXP 线的 2 个手写迭代求解器（均记录双轨计时） |
+| `solvers/base.py` | 公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
+| `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
+| `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、检查点行展开 `checkpoint_rows`、带对偶热启动的全轨迹认证 `certify_trace`、恢复策略复核与末窗振荡统计 |
+| `solvers/lp/exact.py` | HiGHS 对偶单纯形 LP、独立显式对偶验证与 `action_caps` 条件概率上限 |
+| `solvers/lp/{pd_pg,npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 4 个手写迭代求解器 |
+| `solvers/exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ExpResult`、`ConeLayout`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
+| `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
+| `solvers/exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
+| `solvers/exp/cone_exact.py` | Clarabel 指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
+| `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个手写迭代求解器（均记录双轨计时） |
+| `analysis.py` | 4 组临床基线 `clinical_baselines`、单点 LP `solve_lp_budget_point`、LP 完整参考证书核验 `verify_lp_reference`、状态–动作/混合态画像、弦距肘点 `chord_knee` 与轨迹 KL 前沿/局部限幅求解 |
 
 ### 4. 绘图层（`plotting/`：`style.py`、`clinical.py`、`trajectory.py`）
 通过 `plotting/__init__.py` 统一导出四个顶层绘图入口，统一 160 DPI 白底输出并返回生成路径元组：
@@ -85,17 +90,18 @@ flowchart LR
 
 ### 1. 模块分工
 
-| 模块 | 类型 | 职责 |
+通过 `uv run python -m experiments <command>` 统一分派全部 7 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
+
+| 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
-| `cli.py` / `files.py` / `baselines.py` | 共享工具 | 通用模型 CLI 参数与运行元数据、CSV/JSON 读写、4 组临床基线与单预算点 LP 封装 |
-| `benchmark_trace.py` | 共享工具 | 将 LP 与 EXP 检查点统一转换为 32 列 `trace.csv` 格式（兼顾旧轨迹兼容读取） |
-| `benchmark_methods.py` / `benchmark_runs.py` | 共享工具 | 临床基准算法配置、ADMM 6 点罚参数扫描、条件平台复查、重复运行中位数计时与最优可行 NPG 归档 |
-| `data_audit.py` | CLI 入口 | 审计模型并输出 `audit.json`、`baselines.csv`、`budget_probe.csv` |
-| `benchmark.py` | CLI 分派器 | 提供 `clinical`（委托 `clinical_benchmark.py`）和 `trajectory`（委托 `trajectory_benchmark.py`）两个子命令 |
-| `exp_reference.py` | CLI 入口 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
-| `kl_frontier.py` | CLI 入口 | 扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP |
-| `pareto_scan.py` | CLI 入口 | 多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图 |
-| `sensitivity.py` | CLI 入口 | 提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
+| `__main__.py` / `common.py` | CLI 与 I/O | 顶层子命令分派、参数类型校验器（`positive_int` / `nonnegative_float`）、运行环境元数据与 CSV/JSON/NPZ 读写 |
+| `audit.py`（`audit`） | CLI 子命令 | 审计模型并输出 `audit.json`、`baselines.csv`、`budget_probe.csv` |
+| `clinical.py`（`clinical`） | CLI 子命令 | 双临床预算 LP 求解器对照、ADMM 6 点罚参数扫描（`--admm-penalty-scan`）、平台复查、三次重复中位数计时、最佳可行 NPG 归档与 `--plot-only` |
+| `pareto.py`（`pareto`） | CLI 子命令 | 多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
+| `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
+| `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
+| `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |
+| `frontier.py`（`frontier`） | CLI 子命令 | 扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |
 
 ### 2. 核心输出文件 Schema
 

@@ -1,9 +1,11 @@
-"""Compare the safe clinician, clinical LP and trajectory-KL EXP at one budget point."""
+"""Compare the safe clinician, clinical LP, and trajectory-KL EXP at one budget point."""
 
-import clarabel
+import argparse
+from typing import Any
+
 import numpy as np
 
-from icu_sepsis_cmdp.core import OCCUPANCY_THRESHOLD, active_action_counts, evaluate
+from icu_sepsis_cmdp import evaluate, policy_structure
 from icu_sepsis_cmdp.solvers.exp import (
     cone_exact as exp_cone_solver,
     policy_metrics,
@@ -11,40 +13,35 @@ from icu_sepsis_cmdp.solvers.exp import (
 )
 from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
 
-if __package__:
-    from .cli import config, parser, read_model
-    from .files import write_json
-else:  # Direct script execution.
-    from cli import config, parser, read_model
-    from files import write_json
+from .common import (
+    CommandSpec,
+    add_budget_factor,
+    nonnegative_float,
+    read_model,
+    require_undiscounted,
+    run_config,
+    run_standalone,
+    write_json,
+    write_npz,
+)
 
 
-def policy_structure(model, occupancy):
-    counts = active_action_counts(model, occupancy)
-    return dict(
-        occupancy_threshold=OCCUPANCY_THRESHOLD,
-        randomized_states=int(np.count_nonzero(counts > 1)),
-        extra_actions=int(np.maximum(counts - 1, 0).sum()),
+def add_arguments(cli: argparse.ArgumentParser) -> None:
+    add_budget_factor(cli)
+    cli.add_argument(
+        "--kl-budget", type=nonnegative_float, default=1.0, help="nats per episode"
     )
 
 
-def main():
-    cli = parser(__doc__)
-    cli.add_argument("--budget-factor", type=float, default=0.9)
-    cli.add_argument("--kl-budget", type=float, default=1.0, help="nats per episode")
-    args = cli.parse_args()
-    if args.gamma != 1:
-        cli.error("trajectory KL requires --gamma 1")
-    if not np.isfinite(args.kl_budget) or args.kl_budget < 0:
-        cli.error("--kl-budget must be finite and nonnegative")
-    if not np.isfinite(args.budget_factor) or args.budget_factor < 0:
-        cli.error("--budget-factor must be finite and nonnegative")
+def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
+    require_undiscounted(args, cli)
     model = read_model(args)
     expert = evaluate(model, model.expert)
     budgets = args.budget_factor * expert.cost_returns
     lp = lp_exact.solve(model, budgets)
     exp = exp_cone_solver.solve(model, budgets, kl_budget=args.kl_budget)
-    lp_row = {"status": lp.status}
+
+    lp_row: dict[str, Any] = {"status": lp.status}
     if lp.policy is not None:
         lp_row.update(
             policy_metrics(model, evaluate(model, lp.policy), budgets, args.kl_budget)
@@ -58,14 +55,16 @@ def main():
             )
     if lp.edge_occupancy is not None:
         lp_row["structure"] = policy_structure(model, lp.edge_occupancy)
+
     slater, witness_arrays = slater_witness(model, budgets, kl_budget=args.kl_budget)
-    exp_row = dict(
+    exp_row: dict[str, Any] = dict(
         status=exp.status, budget_multipliers=exp.budget_multipliers, **exp.diagnostics
     )
     if exp.edge_occupancy is not None:
         exp_row["structure"] = policy_structure(model, exp.edge_occupancy)
+
     report = {
-        "config": {**config(args), "clarabel": clarabel.__version__},
+        "config": run_config(args, with_clarabel=True),
         "safe_pairs": len(model.states),
         "clinical_budgets": budgets,
         "kl_budget": args.kl_budget,
@@ -76,12 +75,16 @@ def main():
     }
     output = args.out_dir / "exp_reference.json"
     write_json(output, report)
-    arrays = dict(states=model.states, actions=model.actions, status=exp.status)
+
+    arrays: dict[str, Any] = dict(
+        states=model.states, actions=model.actions, status=exp.status
+    )
     if exp.status == "optimal":
         arrays.update(policy=exp.policy, edge_occupancy=exp.edge_occupancy)
     arrays.update(exp.certificate_arrays)
     arrays.update(witness_arrays)
-    np.savez_compressed(args.out_dir / "exp_reference.npz", **arrays)
+    write_npz(args.out_dir / "exp_reference.npz", arrays)
+
     print(f"EXP {exp.status} ({output})")
     if exp.status not in ("infeasible", "optimal") or lp.status not in (
         "infeasible",
@@ -90,5 +93,12 @@ def main():
         raise SystemExit(1)
 
 
+SPEC = CommandSpec(
+    name="reference",
+    help="Compare safe clinician, clinical LP, and trajectory-KL EXP with certificates.",
+    add_arguments=add_arguments,
+    run=run,
+)
+
 if __name__ == "__main__":
-    main()
+    run_standalone(SPEC)

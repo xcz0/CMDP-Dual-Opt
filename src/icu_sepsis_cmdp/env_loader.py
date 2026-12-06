@@ -25,6 +25,10 @@ ACTION_SOURCE = (
     "https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/"
     "icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L106-L108"
 )
+FEATURE_SOURCE = (
+    "https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/"
+    "icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L17-L35"
+)
 
 
 def _read_table(path: Path, shape: tuple[int] | tuple[int, int]) -> FloatArray:
@@ -139,8 +143,10 @@ def _safe_clinician_policy(
     return safe, weights[safe], safe_mass, fallback_states
 
 
-@dataclass
-class _Tables:
+@dataclass(frozen=True)
+class SepsisTables:
+    """Validated official ICU-Sepsis tabular arrays reusable across model variants."""
+
     metadata: dict[str, Any]
     transition: FloatArray
     d0: FloatArray
@@ -151,7 +157,7 @@ class _Tables:
 
 
 def _raw_clinician_metrics(
-    tables: _Tables,
+    tables: SepsisTables,
     gamma: float,
     high_sofa: FloatArray,
     dose: FloatArray,
@@ -173,7 +179,9 @@ def _raw_clinician_metrics(
     return metrics, unsafe_fraction
 
 
-def _read_tables(root: Path) -> _Tables:
+def load_tables(data_dir: PathLike = "data") -> SepsisTables:
+    """Read and validate the official ICU-Sepsis metadata and tabular inputs once."""
+    root = Path(data_dir)
     metadata = json.loads((root / "metadata.json").read_text())
     total, n_actions = metadata["n_states"], metadata["n_actions"]
     n = total - N_TERMINAL_STATES
@@ -191,13 +199,13 @@ def _read_tables(root: Path) -> _Tables:
     rows = _read_table(root / "transitionFunction.csv", (total * n_actions, total))
     table = rows.reshape(total, n_actions, total)
     transition_error = _validate_tables(table, d0, reward, clinician)
-    return _Tables(
+    return SepsisTables(
         metadata, table, d0[:n], clinician, sofa, admissible, transition_error
     )
 
 
 def _build_safe_model(
-    tables: _Tables,
+    tables: SepsisTables,
     safe: BoolArray,
     expert: FloatArray,
     gamma: float,
@@ -220,7 +228,7 @@ def _build_safe_model(
         B=(incidence - gamma * edge_transition.T).tocsc(),
         r=selected[:, n + 1].copy(),
         C=np.stack([high_sofa[states], dose[actions]]),
-        d0=tables.d0,
+        d0=tables.d0.copy(),
         gamma=gamma,
         expert=expert,
     )
@@ -269,7 +277,7 @@ def _action_grid_audit(
 
 
 def _model_counts(
-    tables: _Tables, model: Model, high_sofa: FloatArray
+    tables: SepsisTables, model: Model, high_sofa: FloatArray
 ) -> dict[str, int]:
     n = model.n
     actions_per_state = np.bincount(model.states, minlength=n)
@@ -287,17 +295,17 @@ def _model_counts(
     }
 
 
-def load_model(
-    data_dir: PathLike = "data",
+def build_model(
+    tables: SepsisTables,
+    *,
     gamma: float = 1.0,
     tau_hard: float = 0.01,
     tau_sofa: float = 10.0,
     w_vp: float = 1.0,
     w_iv: float = 0.5,
 ) -> Model:
-    """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
+    """Construct a safe, absorbing CMDP from pre-loaded ICU-Sepsis tables."""
     _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
-    tables = _read_tables(Path(data_dir))
     n, n_actions = tables.clinician.shape
     safe, expert, safe_mass, fallback_states = _safe_clinician_policy(
         tables.admissible, tables.clinician, tau_hard
@@ -341,3 +349,23 @@ def load_model(
         "w_iv": w_iv,
     }
     return model
+
+
+def load_model(
+    data_dir: PathLike = "data",
+    gamma: float = 1.0,
+    tau_hard: float = 0.01,
+    tau_sofa: float = 10.0,
+    w_vp: float = 1.0,
+    w_iv: float = 0.5,
+) -> Model:
+    """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
+    _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
+    return build_model(
+        load_tables(data_dir),
+        gamma=gamma,
+        tau_hard=tau_hard,
+        tau_sofa=tau_sofa,
+        w_vp=w_vp,
+        w_iv=w_iv,
+    )

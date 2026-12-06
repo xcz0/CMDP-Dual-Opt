@@ -5,7 +5,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 
-from icu_sepsis_cmdp import load_model
+from icu_sepsis_cmdp import build_model, load_model, load_tables
 from icu_sepsis_cmdp.core import action_levels
 
 
@@ -84,3 +84,24 @@ def test_loader_rejects_invalid_hyperparameters(make_loader_dir, kwargs, match):
     root, _ = make_loader_dir()
     with pytest.raises(ValueError, match=match):
         load_model(root, **kwargs)
+
+
+def test_load_tables_and_build_model_reuse_matches_load_model(make_loader_dir):
+    root, _ = make_loader_dir()
+    tables = load_tables(root)
+    for kwargs in (
+        {},
+        {"tau_hard": 0.0},
+        {"w_vp": 1.5, "w_iv": 0.0},
+        {"gamma": 0.9, "tau_sofa": 15.0},
+    ):
+        direct = load_model(root, **kwargs)
+        reused = build_model(tables, **kwargs)
+        assert_allclose(reused.states, direct.states)
+        assert_allclose(reused.actions, direct.actions)
+        assert_allclose(reused.r, direct.r)
+        assert_allclose(reused.C, direct.C)
+        assert_allclose(reused.d0, direct.d0)
+        assert_allclose(reused.expert, direct.expert)
+        assert reused.raw_metrics is not None and direct.raw_metrics is not None
+        assert_allclose(reused.raw_metrics, direct.raw_metrics)

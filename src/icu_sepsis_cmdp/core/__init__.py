@@ -6,8 +6,11 @@ from .evaluation import (
     Evaluation,
     active_action_counts,
     evaluate,
+    expert_budgets,
+    policy_structure,
     recover_policy,
     state_softmax,
+    uniform_policy,
 )
 from .kl import (
     FiniteKLSupport,
@@ -15,6 +18,7 @@ from .kl import (
     finite_kl_subgraph,
     finite_kl_support,
     trajectory_kl,
+    visit_weighted_kl,
 )
 from .model import ACTION_GRID_SIZE, Model, action_levels
 
@@ -29,11 +33,15 @@ __all__ = [
     "active_action_counts",
     "compress_kl_support",
     "evaluate",
+    "expert_budgets",
     "finite_kl_subgraph",
     "finite_kl_support",
     "fixed_price_dual",
+    "policy_structure",
     "recover_policy",
     "state_softmax",
     "trajectory_kl",
     "trajectory_kl_dual",
+    "uniform_policy",
+    "visit_weighted_kl",
 ]

@@ -94,9 +94,7 @@ def _render_exp_benchmark_figure(
             if spec.is_multipliers:
                 prices = references[problem]["prices"]
                 if prices is not None:
-                    ax.axhline(
-                        prices[i], color=".4", ls=":", label="Reference price"
-                    )
+                    ax.axhline(prices[i], color=".4", ls=":", label="Reference price")
             else:
                 ax.axhline(0, color=".6", lw=0.6)
                 ax.set_yscale("symlog", linthresh=1e-8)

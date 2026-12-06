@@ -15,7 +15,11 @@ else:  # Direct script execution.
 
 
 def main():
-    args = parser(__doc__).parse_args()
+    cli = parser(__doc__)
+    cli.add_argument("--budget-factor", type=float, default=0.9)
+    args = cli.parse_args()
+    if not np.isfinite(args.budget_factor) or args.budget_factor < 0:
+        cli.error("--budget-factor must be finite and nonnegative")
     model = read_model(args)
     baselines = baseline_rows(model)
     costs = evaluate(model, model.expert).cost_returns
@@ -31,7 +35,7 @@ def main():
             "config": config(args),
             "model": model.audit,
             "safe_pairs": int(model.states.size),
-            "main_budgets": 0.9 * np.asarray(costs),
+            "main_budgets": args.budget_factor * np.asarray(costs),
         },
     )
 

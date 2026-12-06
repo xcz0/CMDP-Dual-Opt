@@ -139,7 +139,7 @@ def local_comparisons(
     return rows
 
 
-def scan(model, radii=RADII, targets=TARGETS):
+def scan(model, radii=RADII, targets=TARGETS, *, budget_factor=0.9):
     states = [s for s, _ in targets]
     if (
         len(targets) != 2
@@ -150,7 +150,7 @@ def scan(model, radii=RADII, targets=TARGETS):
             "The case study requires two distinct target states in the model"
         )
     doctor = evaluate(model, model.expert)
-    budgets = 0.9 * doctor.cost_returns
+    budgets = budget_factor * doctor.cost_returns
     lp = lp_exact.solve(model, budgets)
     if lp.status != "optimal":
         raise RuntimeError(f"Clinical LP: {lp.status}, {lp.diagnostics}")
@@ -266,10 +266,15 @@ def scan(model, radii=RADII, targets=TARGETS):
 def main():
     cli = parser(__doc__)
     cli.set_defaults(out_dir=Path("results/kl_frontier"))
+    cli.add_argument("--budget-factor", type=float, default=0.9)
     args = cli.parse_args()
     if args.gamma != 1:
         cli.error("trajectory KL requires --gamma 1")
-    rows, profiles, local, summary = scan(read_model(args))
+    if not np.isfinite(args.budget_factor) or args.budget_factor < 0:
+        cli.error("--budget-factor must be finite and nonnegative")
+    rows, profiles, local, summary = scan(
+        read_model(args), budget_factor=args.budget_factor
+    )
     out = args.out_dir
     write_csv(out / "frontier.csv", rows)
     write_csv(out / "state_profiles.csv", profiles)
@@ -282,7 +287,7 @@ def main():
         out / "summary.json",
         dict(
             config={**config(args), "clarabel": clarabel.__version__},
-            budget_factor=0.9,
+            budget_factor=args.budget_factor,
             initial_radii=RADII,
             **summary,
         ),

@@ -94,9 +94,7 @@ def _render_exp_benchmark_figure(
             if spec.is_multipliers:
                 prices = references[problem]["prices"]
                 if prices is not None:
-                    ax.axhline(
-                        prices[i], color=".4", ls=":", label="Reference price"
-                    )
+                    ax.axhline(prices[i], color=".4", ls=":", label="Reference price")
             else:
                 ax.axhline(0, color=".6", lw=0.6)
                 ax.set_yscale("symlog", linthresh=1e-8)
@@ -179,6 +177,12 @@ def _frontier_figure(
     return fig
 
 
+def _optional_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
 def _state_actions_figure(
     frontier: Sequence[Mapping[str, Any]],
     profiles: Sequence[Mapping[str, Any]],
@@ -191,16 +195,18 @@ def _state_actions_figure(
         ("frontier", "KL-constrained policy", _COLOR_FRONTIER),
         ("clinical_lp", "Clinical LP", _COLOR_LP_BAR),
     )
-    for col, (state, focus_action) in enumerate(summary["targets"]):
-        state_rows = [r for r in profiles if r["state"] == state]
-        actions = sorted({r["action"] for r in state_rows})
+    for col, (raw_state, raw_action) in enumerate(summary["targets"]):
+        state, focus_action = int(raw_state), int(raw_action)
+        state_rows = [r for r in profiles if int(r["state"]) == state]
+        actions = sorted({int(r["action"]) for r in state_rows})
         positions = np.arange(len(actions))
         ax, trend = axes[:, col]
         for i, (key, label, color) in enumerate(sources):
             reference = {
-                r["action"]: r["probability"]
+                int(r["action"]): float(r["probability"])
                 for r in state_rows
-                if r["source"] == key and (key != "frontier" or r["kl_budget"] == 1)
+                if r["source"] == key
+                and (key != "frontier" or _optional_float(r["kl_budget"]) == 1.0)
             }
             if reference:
                 ax.bar(
@@ -212,7 +218,7 @@ def _state_actions_figure(
                 )
                 if key != "frontier":
                     trend.axhline(
-                        100 * reference.get(focus_action, 0),
+                        100 * reference.get(focus_action, 0.0),
                         ls="--",
                         lw=1.3,
                         color=color,
@@ -225,13 +231,13 @@ def _state_actions_figure(
             ylim=(0, 105),
         )
         by_radius = {
-            r["kl_budget"]: r["probability"]
+            _optional_float(r["kl_budget"]): float(r["probability"])
             for r in state_rows
-            if r["source"] == "frontier" and r["action"] == focus_action
+            if r["source"] == "frontier" and int(r["action"]) == focus_action
         }
         trend.plot(
             float_column(frontier, "trajectory_kl"),
-            [100 * by_radius.get(r["kl_budget"], 0) for r in frontier],
+            [100 * by_radius.get(float(r["kl_budget"]), 0.0) for r in frontier],
             "o-",
             ms=3.5,
             color=_COLOR_FRONTIER,

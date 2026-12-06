@@ -18,6 +18,11 @@ def finite_floats(min_value: float, max_value: float):
     )
 
 
+def nonneg_floats(max_value: float, *, min_positive: float = 1e-3):
+    """Draw exact zero or a well-conditioned positive float."""
+    return st.one_of(st.just(0.0), finite_floats(min_positive, max_value))
+
+
 def make_model(
     states,
     actions,
@@ -126,9 +131,7 @@ def absorbing_models(
     m = len(states)
     transitions = np.zeros((m, n), dtype=float)
     for e in range(m):
-        weights = np.array(
-            [draw(finite_floats(0.0, 1.0)) for _ in range(n)], dtype=float
-        )
+        weights = np.array([draw(nonneg_floats(1.0)) for _ in range(n)], dtype=float)
         exit_weight = draw(finite_floats(0.25, 1.0))
         total = float(weights.sum() + exit_weight)
         row = weights / total
@@ -162,9 +165,9 @@ def absorbing_models(
         expert[idx : idx + k] = w / w.sum()
         idx += k
 
-    rewards = np.array([draw(finite_floats(0.0, 1.0)) for _ in range(m)], dtype=float)
+    rewards = np.array([draw(nonneg_floats(1.0)) for _ in range(m)], dtype=float)
     costs = np.array(
-        [[draw(finite_floats(0.0, 2.0)) for _ in range(m)] for _ in range(2)],
+        [[draw(nonneg_floats(2.0)) for _ in range(m)] for _ in range(2)],
         dtype=float,
     )
     discount = (

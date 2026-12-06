@@ -57,7 +57,7 @@
 
 | 参数 | CLI 选项 | 默认值 | 说明 |
 |---|---|---|---|
-| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 与 `kl_frontier` 默认子目录见下节 |
+| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 默认 `results/trajectory_benchmark`，`frontier` 默认 `results/kl_frontier` |
 | 折扣因子 $\gamma$ | `--gamma` | `1.0` | 无折扣吸收模型；轨迹 KL 实验强制要求 `1.0` |
 | 安全动作频率阈值 $\tau_{\text{hard}}$ | `--tau-hard` | `0.01` | 默认保留 2,238 对安全边（与官方全部容许对一致） |
 | 高危 SOFA 阈值 $\tau_{\text{sofa}}$ | `--tau-sofa` | `10.0` | 默认识别 90 个高危瞬态状态 |
@@ -67,23 +67,23 @@
 
 ### 2. 各扫描实验固定网格
 
-| 实验脚本 | 默认扫描范围 |
+| 实验子命令（`python -m experiments`） | 默认扫描范围 |
 |---|---|
-| `experiments/data_audit.py` | 预算比例探查 `(0.80, 0.85, 0.90, 0.95, 1.00)` |
-| `experiments/pareto_scan.py` | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
-| `experiments/sensitivity.py` | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
-| `experiments/kl_frontier.py` | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + LP 实测 KL 与 $1.1 \times$ LP 实测 KL（共 18 点）；局部限幅目标 `(187, 20)` 与 `(648, 1)` |
+| `audit`（`experiments/audit.py`） | 预算比例探查 `(0.80, 0.85, 0.90, 0.95, 1.00)` |
+| `pareto`（`experiments/pareto.py`） | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
+| `sensitivity`（`experiments/sensitivity.py`） | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
+| `frontier`（`experiments/frontier.py`） | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + LP 实测 KL 与 $1.1 \times$ LP 实测 KL（共 18 点）；局部限幅默认目标 `(187, 20)` 与 `(648, 1)` |
 
 ### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）
 
 | 求解器 | 库函数 `solve()` 默认值 | `clinical` 基准配置 | `trajectory` 基准配置 |
 |---|---|---|---|
-| `pd_pg` | `max_iter=500, log_every=1, eta=1.0, dual_step=0.02` | `max_iter=min(600, iterations), eta=1.0, dual_step=0.02, log_every=50` | — |
-| `npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
-| `alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
-| `admm_lp` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
-| `npg_pd_exp` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
-| `admm_exp` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `lp/pd_pg` | `max_iter=500, log_every=1, eta=1.0, dual_step=0.02` | `max_iter=min(600, iterations), eta=1.0, dual_step=0.02, log_every=50` | — |
+| `lp/npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
+| `lp/alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
+| `lp/admm` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `exp/npg_pd` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
+| `exp/admm` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
 
 > `clinical` 基准中，若归一化 NPG-PD 或 ALM-NPG 在 5,000 步与 LP 的收益差仍大于 0.1 个百分点且后 2,000 步进展小于 0.1 个百分点，会自动触发 `plateau_controls` 做步长/罚参数 $\times 0.5$、$\times 2.0$ 对照（默认数据上未触发）。
 
@@ -99,10 +99,10 @@
 | HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp/exact.py` |
 | Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
 | EXP 参考解与 Slater 验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp/common.py` |
-| 基准检查点预算可行判定容差（`feasible`） | `FEAS_TOL = 1e-8` | `experiments/benchmark_trace.py` |
+| 基准检查点预算可行判定容差（`feasible`） | `FEASIBILITY_TOL = 1e-8` | `solvers/trace.py` |
 | 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |
 | Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp/certificates.py` |
 | 一维牛顿三维指数锥投影相对收敛容差 | `2e-14`（最多 80 步） | `solvers/exp/projection.py` |
-| 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical_benchmark.py`、`benchmark_runs.py` |
+| 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical.py` |
 
 **容差解释**：`feasible` 表示数值验收通过，不等同于精确数学可行。ADMM 残差停机、恢复策略预算验收与最优性验收为不同判据。独立中位数之和也不必等于总耗时中位数。

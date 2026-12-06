@@ -12,6 +12,7 @@ from ...core import (
     FiniteKLSupport,
     Model,
     evaluate,
+    finite_kl_subgraph,
     trajectory_kl_dual,
 )
 from .common import (
@@ -112,12 +113,14 @@ def verify_bellman_dual(
     policy: FloatArray,
     evaluation: Evaluation,
     prices: FloatArray,
+    *,
+    support: FiniteKLSupport | None = None,
 ) -> tuple[dict[str, Any], FloatArray | None, FloatArray | None]:
     """Run independent Soft-Bellman policy iteration at nonnegative cone prices."""
     # Keep the raw prices in the cone certificate; Bellman requires nonnegative prices.
     bellman_prices = np.maximum(prices, 0.0)
     try:
-        dual = trajectory_kl_dual(model, limits, bellman_prices)
+        dual = trajectory_kl_dual(model, limits, bellman_prices, support=support)
     except RuntimeError as error:
         return {"error": str(error)}, None, None
 
@@ -163,9 +166,15 @@ def refine_prices(
 ) -> ExpResult:
     """Recover a policy via Bellman dual complementarity and check its objective gap."""
     limits = trajectory_budgets(model, budgets, kl_budget)
+    support = finite_kl_subgraph(model)
+    warm_value: FloatArray | None = None
 
     def complementarity(prices: FloatArray) -> FloatArray:
-        dual = trajectory_kl_dual(model, limits, prices)
+        nonlocal warm_value
+        dual = trajectory_kl_dual(
+            model, limits, prices, support=support, value=warm_value
+        )
+        warm_value = dual.value
         return np.minimum(prices, dual.budget_slack)
 
     fit = least_squares(
@@ -177,7 +186,7 @@ def refine_prices(
         gtol=1e-13,
         max_nfev=100,
     )
-    dual = trajectory_kl_dual(model, limits, fit.x)
+    dual = trajectory_kl_dual(model, limits, fit.x, support=support, value=warm_value)
     evaluation = evaluate(model, dual.policy)
     diagnostics = policy_metrics(model, evaluation, budgets, kl_budget)
     gap = dual.objective - evaluation.reward_return

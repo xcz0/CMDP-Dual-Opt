@@ -71,6 +71,24 @@ def active_action_counts(model: Model, occupancy: ArrayLike) -> IntArray:
     )
 
 
+def policy_structure(model: Model, occupancy: ArrayLike) -> dict[str, int | float]:
+    """Summarize randomized states and extra active actions above threshold."""
+    counts = active_action_counts(model, occupancy)
+    return {
+        "occupancy_threshold": OCCUPANCY_THRESHOLD,
+        "randomized_states": int(np.count_nonzero(counts > 1)),
+        "extra_actions": int(np.maximum(counts - 1, 0).sum()),
+    }
+
+
+def uniform_policy(model: Model) -> FloatArray:
+    """Return the uniform policy over safe actions at each transient state."""
+    counts = np.bincount(model.states, minlength=model.n)
+    if (counts <= 0).any():
+        raise ValueError("each state must have at least one safe action")
+    return 1.0 / counts[model.states]
+
+
 def recover_policy(model: Model, mu: ArrayLike) -> FloatArray:
     """Normalize nonnegative edge occupancy; use the safe clinician at zero mass."""
     mu_arr = np.asarray(mu, dtype=float)
@@ -170,3 +188,13 @@ def evaluate(model: Model, policy: ArrayLike, *, with_kl: bool = False) -> Evalu
         reward_q=q_values[:, 0],
         cost_q=q_values[:, 1:].T,
     )
+
+
+def expert_budgets(model: Model, factor: float | ArrayLike = 0.9) -> FloatArray:
+    """Scale the safe clinician's cumulative clinical costs by nonnegative factor(s)."""
+    scale = np.asarray(factor, dtype=float)
+    if scale.ndim not in (0, 1) or (scale.ndim == 1 and scale.shape != (2,)):
+        raise ValueError("budget factor must be a scalar or two-element vector")
+    if not np.isfinite(scale).all() or (scale < 0).any():
+        raise ValueError("budget factor must be finite and nonnegative")
+    return np.asarray(scale * evaluate(model, model.expert).cost_returns, dtype=float)

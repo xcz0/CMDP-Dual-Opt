@@ -21,7 +21,7 @@
 
 ## 开发环境与测试
 
-需要 Python 3.12+。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/`。
+需要 Python 3.12+。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
 
 ```bash
 uv sync
@@ -41,38 +41,40 @@ uv run pyright
 export OPENBLAS_NUM_THREADS=1
 
 # 1. 模型审计、临床基线与预算探查
-uv run python -m experiments.data_audit
+uv run python -m experiments audit
 
 # 2. 双临床预算 LP 求解器对照（含双轨计时、对偶间隙与补充 ADMM 罚参数扫描）
-uv run python -m experiments.benchmark clinical
-uv run python -m experiments.benchmark clinical --admm-penalty-scan
+uv run python -m experiments clinical
+uv run python -m experiments clinical --admm-penalty-scan
 
 # 3. 临界状态临床画像、安全阈值与剂量权重敏感性
-uv run python -m experiments.sensitivity
+uv run python -m experiments sensitivity
 
 # 4. 49 点双临床预算 Pareto 曲面扫描（--jobs 1 可串行）
-uv run python -m experiments.pareto_scan --jobs 4
+uv run python -m experiments pareto --jobs 4
 
 # 5. 轨迹 KL 三预算（默认 1 nat）精确 EXP 基准、Slater 见证与 KKT/Bellman 证书
-uv run python -m experiments.exp_reference --kl-budget 1
+uv run python -m experiments reference --kl-budget 1
 
 # 6. LP vs EXP 手写求解器（NPG-PD / ADMM）末次迭代稳定性对照
-uv run python -m experiments.benchmark trajectory
+uv run python -m experiments trajectory
 
 # 7. 轨迹 KL 18 半径前沿与临界状态（187 / 648）局部限幅定价
-uv run python -m experiments.kl_frontier
+uv run python -m experiments frontier
 ```
 
 **快速冒烟检查与仅重绘图表**：
 
 ```bash
 # 临床 / 轨迹基准快速全流程验证
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark clinical --iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments.benchmark trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments clinical --iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
 
-# 基于已保存 CSV/JSON 仅重绘图表
-uv run python -m experiments.benchmark clinical --plot-only
-uv run python -m experiments.pareto_scan --plot-only
+# 基于已保存 CSV/JSON 仅重绘全部四组图表
+uv run python -m experiments clinical --plot-only
+uv run python -m experiments pareto --plot-only
+uv run python -m experiments trajectory --plot-only
+uv run python -m experiments frontier --plot-only
 ```
 
 ---

@@ -1,6 +1,6 @@
 """Linear programming benchmarks and iterative CMDP solvers."""
 
-from . import exp, lp
+from . import exp, lp, trace
 from .base import SolverResult
 from .exp import ExpResult
 
@@ -9,4 +9,5 @@ __all__ = [
     "SolverResult",
     "exp",
     "lp",
+    "trace",
 ]

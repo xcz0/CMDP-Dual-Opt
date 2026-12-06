@@ -92,9 +92,7 @@ class PolicyRun:
         self.policy = state_softmax(self.model, self.logits)
         self.evaluation = evaluate(self.model, self.policy, with_kl=self.with_kl)
 
-    def record(
-        self, iteration: int, updates: int, prices: FloatArray
-    ) -> None:
+    def record(self, iteration: int, updates: int, prices: FloatArray) -> None:
         """Accumulate occupancy sums and record logged checkpoint diagnostics."""
         evaluation = self.evaluation
         if self.mu_sum is not None:

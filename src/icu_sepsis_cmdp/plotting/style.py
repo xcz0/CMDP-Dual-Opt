@@ -12,10 +12,10 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from .._types import BoolArray, FloatArray, PathLike
+from ..solvers.trace import FEASIBILITY_TOL as FEASIBILITY_TOL, archive_label
 
 SAVE_DPI = 160
 GRID_ALPHA = 0.2
-FEASIBILITY_TOL = 1e-8
 LOG_FLOOR = 1e-15
 
 
@@ -92,9 +92,8 @@ def group_trace_series(
     )
     palette: dict[str, int] = {}
     series: list[TraceSeries] = []
-    variant_suffix = {"last": "", "avg": " mean", "tail": " tail"}
     for (method, variant), rows in groups.items():
-        name = method + variant_suffix[variant]
+        name = archive_label(method, variant)
         rows.sort(key=lambda row: int(row["iteration"]))
         family = name.replace(" normalized", "")
         index = palette.setdefault(family, len(palette))

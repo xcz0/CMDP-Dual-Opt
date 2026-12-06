@@ -9,9 +9,7 @@ _MAX_NEWTON_ITERS = 80
 _NEWTON_RTOL = 2e-14
 
 
-def _ray_slope_bracket(
-    a: FloatArray, b: FloatArray
-) -> tuple[FloatArray, FloatArray]:
+def _ray_slope_bracket(a: FloatArray, b: FloatArray) -> tuple[FloatArray, FloatArray]:
     """Bracket k = x/y so primal ray y >= 0 and normal coefficient d >= 0."""
     # The nearest ray is y*(k, 1, exp(k)). Its normal is d*(1, 1-k, -exp(-k)).
     # Beyond |k| = _LOG_RATIO_CAP the omitted normalized coordinates are below roundoff.

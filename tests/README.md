@@ -4,8 +4,8 @@
 
 | 类型 | 验证内容 | 主要用例 |
 |---|---|---|
-| 集成 | 从 ICU 表加载模型，分别求解双预算 LP 与三预算 EXP，再独立重评返回策略。已知最优收益、流守恒和活跃预算同时可检验加载与求解的衔接。 | [加载到策略重评](test_integration.py) |
-| 功能 | 校验安全动作、剂量权重、医生策略回退、非法输入、局部动作限幅、零 KL 半径和不可行预算。 | [数据加载](test_env_loader.py)、[LP 求解器](test_lp_solvers.py)、[EXP 求解器](test_exp_solvers.py) |
+| 集成 | 从合成 ICU 表加载模型，分别求解双预算 LP 与三预算 EXP，并覆盖统一 `python -m experiments` 全部 7 个子命令与 `--plot-only` 管线验收。 | [加载到策略重评](test_integration.py)、[实验 CLI 冒烟](test_experiments_cli.py) |
+| 功能 | 校验表缓存复用、安全动作、剂量权重、医生策略回退、非法输入、轨迹对偶认证、临床基线、弦距肘点、局部动作限幅、零 KL 半径和不可行预算。 | [数据加载](test_env_loader.py)、[LP 求解器](test_lp_solvers.py)、[EXP 求解器](test_exp_solvers.py)、[轨迹认证与分析](test_analysis_and_trace.py) |
 | 回归 | 固定小模型覆盖不可达状态的访问量舍入、二元 KL 边界和极端锥射线。另验证锥证书失败时返回的状态，以及 ADMM 达到迭代上限时返回策略与末次诊断的一致性。 | [MDP 算子](test_mdp_ops.py)、[指数锥投影](test_exp_projection.py)、[求解器回归](test_exp_solvers.py) |
 | 性质 | 对随机吸收型模型验证 Bellman 方程、占有测度与策略恢复、对偶界和梯度、预算单调性。指数锥投影覆盖 Moreau 分解、幂等性、正齐次性与非扩张性。 | [合成实例生成器](strategies.py)、[MDP 算子](test_mdp_ops.py)、[指数锥投影](test_exp_projection.py) |
 

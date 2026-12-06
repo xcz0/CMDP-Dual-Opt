@@ -101,8 +101,8 @@ flowchart LR
 
 - **统一轨迹表 `trace.csv`**（`results/trace.csv` 与 `results/trajectory_benchmark/trace.csv` 共用同一 32 列表头）：
   - 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
-  - 指标列：`reward`、`reward_error`（策略收益减参考最优收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（全部适用预算偏差 $\le 10^{-8}$）。
-  - 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求对偶上界所用的非负投影价格）、`dual_value`、`duality_gap`、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。
+  - 指标列：`reward`、`reward_error`（策略收益减参考最优收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（全部适用预算偏差 $\le10^{-8}$，表示数值验收）。
+  - 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求固定价格对偶值所用非负投影价格）、`dual_value`、`duality_gap`（有符号数值间隙，不保证严格上界）、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。残差停机与恢复策略预算验收应分别报告。
   - 计时列：`elapsed_s`、`init_s`、`core_s`、`diagnostic_s`（不适用字段留空）。
 - **基准摘要 `benchmark.json`**：
   - `clinical`：保存运行配置、单次模型加载与矩阵构造耗时、LP 原/对偶验证证书、各方法三次重复的逐次与中位数耗时，以及 `best_feasible_npg` 最佳可行检查点元数据。

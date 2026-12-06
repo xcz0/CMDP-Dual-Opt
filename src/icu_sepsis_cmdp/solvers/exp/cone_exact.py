@@ -294,7 +294,7 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         -diagnostics["budget_deviations"],
     )
     bellman_report, bellman_value, bellman_policy = verify_bellman_dual(
-        model, limits, policy, evaluation, prices
+        model, limits, policy, evaluation, prices, support=support
     )
     diagnostics.update(kkt=kkt, bellman=bellman_report)
     if (

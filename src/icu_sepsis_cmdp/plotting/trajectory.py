@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 from matplotlib.figure import Figure
 
-from .._types import PathLike
-from .style import GRID_ALPHA, bool_column, float_column, save_figure
+from .. import PathLike
+from . import GRID_ALPHA, bool_column, float_column, save_figure
 
 _COLOR_FRONTIER = "#136e75"
 _COLOR_DOCTOR = "#934d27"

@@ -258,6 +258,7 @@ def run_config(
         "python": platform.python_version(),
         "numpy": np.__version__,
         "scipy": scipy.__version__,
+        "cvxpy": package_version("cvxpy"),
     }
     if with_clarabel:
         metadata["clarabel"] = package_version("clarabel")

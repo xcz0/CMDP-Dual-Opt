@@ -2,10 +2,15 @@
 
 import numpy as np
 
-from ..._types import ArrayLike
+from ... import ArrayLike
 from ...core import Model
-from ..base import SolverResult, budget_vector, project_multipliers, validate_iterations
-from ..policy_runner import PolicyRun
+from .. import (
+    PolicyRun,
+    SolverResult,
+    budget_vector,
+    project_multipliers,
+    validate_iterations,
+)
 
 
 def solve(
@@ -34,4 +39,4 @@ def solve(
             1.0,
         )
         run.record(iteration, iteration, budget_multipliers)
-    return run.result(budget_multipliers)
+    return run.result()

@@ -6,9 +6,9 @@ from typing import Any
 
 import numpy as np
 
-from ..._types import ArrayLike, FloatArray
+from ... import ArrayLike, FloatArray
 from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
-from ..base import SolverResult, budget_vector
+from .. import PolicySolution, SolverResult, budget_vector
 
 REFERENCE_TOL = 1e-8
 
@@ -101,7 +101,11 @@ def zero_radius(model: Model, limits: FloatArray) -> SolverResult:
     evaluation = evaluate(model, model.expert)
     metrics = policy_metrics(model, evaluation, limits[:2], float(limits[2]))
     if metrics["budget_violation"] > REFERENCE_TOL:
-        return SolverResult(None, None, None, [], "infeasible", metrics)
+        return SolverResult(status="infeasible", diagnostics=metrics)
     return SolverResult(
-        model.expert.copy(), evaluation.edge_occupancy, None, [], "optimal", metrics
+        status="optimal",
+        solutions={
+            "last": PolicySolution(model.expert.copy(), evaluation.edge_occupancy)
+        },
+        diagnostics=metrics,
     )

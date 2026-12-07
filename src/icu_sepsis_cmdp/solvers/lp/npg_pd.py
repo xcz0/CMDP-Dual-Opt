@@ -4,16 +4,16 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from ..._types import ArrayLike
+from ... import ArrayLike
 from ...core import Model
-from ..base import (
+from .. import (
+    PolicyRun,
     SolverResult,
     budget_scale,
     budget_vector,
     project_multipliers,
     validate_iterations,
 )
-from ..policy_runner import PolicyRun
 
 
 def solve(
@@ -43,4 +43,4 @@ def solve(
             scale,
         )
         run.record(iteration, iteration, scaled_multipliers / scale)
-    return run.result(scaled_multipliers / scale)
+    return run.result()

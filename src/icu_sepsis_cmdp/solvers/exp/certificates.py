@@ -6,7 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import rel_entr
 
-from ..._types import ArrayLike, FloatArray
+from ... import ArrayLike, FloatArray
 from ...core import (
     Evaluation,
     FiniteKLSupport,
@@ -15,10 +15,11 @@ from ...core import (
     finite_kl_subgraph,
     trajectory_kl_dual,
 )
-from .common import (
-    REFERENCE_TOL,
+from .. import PolicySolution
+from . import (
     ConeLayout,
     ExpResult,
+    REFERENCE_TOL,
     policy_metrics,
     trajectory_budgets,
     within_reference_tol,
@@ -202,7 +203,10 @@ def refine_prices(
         diagnostics["policy_flow_residual"],
     ]
     if not within_reference_tol(errors):
-        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+        return ExpResult(status="inaccurate", diagnostics=diagnostics)
     return ExpResult(
-        dual.policy, evaluation.edge_occupancy, fit.x, [], "optimal", diagnostics
+        status="optimal",
+        solutions={"last": PolicySolution(dual.policy, evaluation.edge_occupancy)},
+        budget_multipliers=fit.x,
+        diagnostics=diagnostics,
     )

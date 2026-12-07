@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ..._types import ArrayLike, FloatArray
+from ... import ArrayLike, FloatArray
 
 _LOG_RATIO_CAP = 45.0
 _MAX_NEWTON_ITERS = 80

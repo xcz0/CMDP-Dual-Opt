@@ -4,11 +4,10 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from ..._types import ArrayLike
+from ... import ArrayLike
 from ...core import Model, finite_kl_support, trajectory_kl
-from ..base import SolverResult, project_multipliers, validate_iterations
-from ..policy_runner import PolicyRun
-from .common import trajectory_budgets, zero_radius
+from .. import PolicyRun, SolverResult, project_multipliers, validate_iterations
+from . import trajectory_budgets, zero_radius
 
 
 def solve(
@@ -54,10 +53,8 @@ def solve(
             * (q[active] + prices[2] * (log_prior - run.logits[active]))
         )
         run.advance(delta)
-        costs = np.r_[
-            run.evaluation.cost_returns,
-            trajectory_kl(model, run.evaluation.edge_occupancy),
-        ]
+        path_kl = trajectory_kl(model, run.evaluation.edge_occupancy)
+        costs = np.r_[run.evaluation.cost_returns, path_kl]
         prices = project_multipliers(prices, steps, costs, limits, 1.0)
-        run.record(k, k, prices)
-    return run.result(prices)
+        run.record(k, k, prices, path_kl=path_kl)
+    return run.result()

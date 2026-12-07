@@ -1,12 +1,13 @@
 """Unified LP and EXP checkpoint expansion, dual certification, and trace helpers."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from time import perf_counter
 from typing import Any
 
 import numpy as np
 
-from .._types import ArrayLike, FloatArray, IntArray
+from .. import ArrayLike, FloatArray, IntArray
 from ..core import (
     Evaluation,
     Model,
@@ -16,7 +17,7 @@ from ..core import (
     trajectory_kl,
     trajectory_kl_dual,
 )
-from .base import SolverResult
+from . import Checkpoint, SolverResult
 
 FEASIBILITY_TOL = 1e-8
 METRICS = ("reward", "cost1", "cost2")
@@ -58,9 +59,7 @@ TRACE_COLUMNS = (
     "diagnostic_s",
 )
 
-CheckpointHook = Callable[
-    [int, bool, dict[str, FloatArray], list[dict[str, Any]]], None
-]
+CheckpointHook = Callable[[Checkpoint, bool, list[dict[str, Any]]], None]
 
 
 def archive_label(method: str, variant: str) -> str:
@@ -71,7 +70,7 @@ def archive_label(method: str, variant: str) -> str:
 
 
 def checkpoint_rows(
-    record: Mapping[str, Any],
+    record: Checkpoint,
     *,
     problem: str,
     method: str,
@@ -84,42 +83,31 @@ def checkpoint_rows(
     if problem not in ("LP", "EXP"):
         raise ValueError(f"unsupported problem type: {problem!r}")
     limit_arr = np.asarray(limits, dtype=float)
-    common: dict[str, Any] = {
-        key: record[key]
-        for key in (
-            "iteration",
-            "updates",
-            "evaluations",
-            "init_s",
-            "core_s",
-            "diagnostic_s",
-            "lambda1",
-            "lambda2",
-            "rho",
-            "primal_residual",
-            "dual_residual",
-        )
-        if key in record
-    }
-    common.update(
+    lambda1, lambda2 = map(float, record.prices[:2])
+    common: dict[str, Any] = dict(
         problem=problem,
         method=method,
-        elapsed_s=float(record["elapsed"]),
-        dual_lambda1=max(float(record["lambda1"]), 0.0),
-        dual_lambda2=max(float(record["lambda2"]), 0.0),
+        iteration=record.iteration,
+        updates=record.updates,
+        evaluations=record.evaluations,
+        **asdict(record.timing),
+        lambda1=lambda1,
+        lambda2=lambda2,
+        dual_lambda1=max(lambda1, 0.0),
+        dual_lambda2=max(lambda2, 0.0),
         dual_value=dual_value,
         dual_suboptimality=dual_value - optimum,
         bellman_residual=bellman_residual,
     )
+    if record.admm is not None:
+        common.update(asdict(record.admm))
     if problem == "EXP":
-        tau = float(record["tau"])
+        tau = float(record.prices[2])
         common.update(tau=tau, dual_tau=max(tau, 0.0))
 
     expanded: list[dict[str, Any]] = []
-    for variant, prefix in (("last", ""), ("avg", "avg_"), ("tail", "tail_")):
-        if prefix + "reward" not in record:
-            continue
-        reward, cost1, cost2 = (float(record[prefix + field]) for field in METRICS)
+    for variant, metrics in record.variants.items():
+        reward, cost1, cost2 = map(float, metrics.returns)
         costs = [cost1, cost2]
         row: dict[str, Any] = dict(
             common,
@@ -133,7 +121,11 @@ def checkpoint_rows(
             violation2=cost2 - float(limit_arr[1]),
         )
         if problem == "EXP":
-            kl = float(record[prefix + "trajectory_kl"])
+            kl = metrics.trajectory_kl
+            if kl is None:
+                raise ValueError(
+                    "EXP checkpoint requires trajectory KL for each variant"
+                )
             costs.append(kl)
             row.update(trajectory_kl=kl, violation_kl=kl - float(limit_arr[2]))
         row["feasible"] = bool(np.all(np.subtract(costs, limit_arr) <= FEASIBILITY_TOL))
@@ -188,21 +180,17 @@ def certify_trace(
 
     rows: list[dict[str, Any]] = []
     extra_diagnostic_s = 0.0
-    last_iteration = int(result.trace[-1]["iteration"]) if result.trace else -1
 
     for record in result.trace:
         tick = perf_counter()
+        prices = np.maximum(record.prices, 0.0)
         if problem == "EXP":
-            prices = np.maximum(
-                [record["lambda1"], record["lambda2"], record["tau"]], 0.0
-            )
             dual = trajectory_kl_dual(
                 model, limit_arr, prices, support=support, value=warm_value
             )
             upper, residual = dual.objective, dual.bellman_residual
             warm_value = dual.value
         else:
-            prices = np.maximum([record["lambda1"], record["lambda2"]], 0.0)
             upper, warm_edges, residual = fixed_price_dual(
                 model, limit_arr, prices, warm_edges
             )
@@ -210,12 +198,6 @@ def certify_trace(
             raise ValueError(
                 f"{problem} {method}: Bellman bound {upper} below reference {optimum}"
             )
-
-        iteration = int(record["iteration"])
-        is_final = iteration == last_iteration
-        saved = dict(result.checkpoints.get(iteration, {}))
-        if is_final and not saved and result.policy is not None:
-            saved = {"last": result.policy}
 
         expanded = checkpoint_rows(
             record,
@@ -227,7 +209,7 @@ def certify_trace(
             bellman_residual=residual,
         )
         if on_checkpoint is not None:
-            on_checkpoint(iteration, is_final, saved, expanded)
+            on_checkpoint(record, record is result.trace[-1], expanded)
 
         extra_diagnostic_s += perf_counter() - tick
         if include_diagnostic_time:
@@ -263,22 +245,3 @@ def final_window_summary(
         "max_excess": np.maximum(0.0, deviations.max(axis=0)),
         "peak_to_peak": np.ptp(deviations, axis=0),
     }
-
-
-def normalize_clinical_trace(
-    rows: Iterable[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Decode combined method/variant labels recorded by historic clinical traces."""
-    normalized: list[dict[str, Any]] = []
-    for raw in rows:
-        row = dict(raw)
-        if "algorithm" in row:
-            label = str(row.pop("algorithm"))
-            variant = "last"
-            for suffix, key in ((" mean", "avg"), (" tail", "tail")):
-                if label.endswith(suffix):
-                    label, variant = label.removesuffix(suffix), key
-                    break
-            row.update(problem="LP", method=label, variant=variant)
-        normalized.append(row)
-    return normalized

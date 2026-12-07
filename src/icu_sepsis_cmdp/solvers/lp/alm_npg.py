@@ -4,9 +4,10 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from ..._types import ArrayLike
+from ... import ArrayLike
 from ...core import Model
-from ..base import (
+from .. import (
+    PolicyRun,
     SolverResult,
     budget_scale,
     budget_vector,
@@ -14,7 +15,6 @@ from ..base import (
     validate_iterations,
     validate_positive_int,
 )
-from ..policy_runner import PolicyRun
 
 
 def solve(
@@ -55,4 +55,4 @@ def solve(
         run.record(
             outer_iteration, outer_iteration * inner_steps, scaled_multipliers / scale
         )
-    return run.result(scaled_multipliers / scale)
+    return run.result()

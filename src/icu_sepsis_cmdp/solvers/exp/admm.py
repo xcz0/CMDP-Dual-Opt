@@ -1,22 +1,21 @@
 """Occupancy-space ADMM for three budgets on the reachable finite-KL support."""
 
-from typing import Any
-
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from ..._types import ArrayLike, BoolArray, FloatArray
-from ...core import Model, compress_kl_support, finite_kl_support
-from ..base import (
+from ... import ArrayLike, FloatArray
+from ...core import FiniteKLSupport, Model, finite_kl_subgraph
+from .. import (
+    AdmmResiduals,
+    Checkpoint,
     RunTimer,
     SolverResult,
     record_admm_checkpoint,
     validate_iterations,
     validate_relaxation,
 )
-from .common import trajectory_budgets, zero_radius
-from .projection import project_exp_cone
+from . import project_exp_cone, trajectory_budgets, zero_radius
 
 
 class _AffineProjection:
@@ -26,10 +25,8 @@ class _AffineProjection:
         self,
         model: Model,
         limits: FloatArray,
-        reachable: BoolArray,
-        edges: BoolArray,
+        support: FiniteKLSupport,
     ) -> None:
-        support = compress_kl_support(model, reachable, edges)
         self.states = s = support.state_indices
         self.prior = p = support.prior
         n, m = support.n_states, support.n_edges
@@ -41,7 +38,7 @@ class _AffineProjection:
 
         # Projecting (mu, z) onto z = p * (H mu)[s] modifies the mu-mu block
         # of the identity to I - H.T diag(correction) H.
-        self.F = sparse.vstack((support.flow, model.C[:, edges]), format="csr")
+        self.F = sparse.vstack((support.flow, model.C[:, support.edges]), format="csr")
         self.FT = self.F.T.tocsr()
         sums = self.F @ incidence.T
         gram = self.F @ self.FT - sums @ sparse.diags(self.correction) @ sums.T
@@ -96,21 +93,20 @@ def solve(
         return zero_radius(model, limits)
 
     timer = RunTimer()
-    reachable, edges = finite_kl_support(model)
-    projection = _AffineProjection(model, limits, reachable, edges)
-    z = np.zeros((int(edges.sum()), 3))
+    support = finite_kl_subgraph(model)
+    projection = _AffineProjection(model, limits, support)
+    z = np.zeros((support.n_edges, 3))
     u = z.copy()
     slack = np.zeros(3)
     u_slack = np.zeros(3)
-    reward_step = model.r[edges] / rho
-    trace: list[dict[str, Any]] = []
+    reward_step = model.r[support.edges] / rho
+    trace: list[Checkpoint] = []
     status = "iteration_limit"
     timer.finish_init()
 
     primal_residual = float("inf")
     dual_residual = float("inf")
-    dual = np.zeros(int(reachable.sum()) + 3)
-    last_eval: tuple[FloatArray, FloatArray, FloatArray] | None = None
+    dual = np.zeros(support.n_states + 3)
 
     for k in range(1, max_iter + 1):
         w = z - u
@@ -133,32 +129,25 @@ def solve(
             status = "converged"
         finished = k == max_iter or status == "converged"
         if k == 1 or k % log_every == 0 or finished:
-            last_eval = record_admm_checkpoint(
+            record_admm_checkpoint(
                 model,
-                limits,
                 timer,
                 trace,
                 z[:, 1],
-                dual,
+                rho * dual[-3:],
                 iteration=k,
-                rho=rho,
-                primal_residual=primal_residual,
-                dual_residual=dual_residual,
-                kl_edges=edges,
+                residuals=AdmmResiduals(rho, primal_residual, dual_residual),
+                save_solution=finished,
+                support=support,
             )
         if finished:
             break
 
-    assert last_eval is not None
-    policy, edge_occupancy, prices = last_eval
     flow_dual = np.zeros(model.n)
-    flow_dual[reachable] = rho * dual[:-3]
-    return SolverResult(
-        policy,
-        edge_occupancy,
-        prices,
-        trace,
+    flow_dual[support.reachable] = rho * dual[:-3]
+    return SolverResult.from_trace(
         status,
+        trace,
         dict(
             primal_residual=primal_residual,
             dual_residual=dual_residual,

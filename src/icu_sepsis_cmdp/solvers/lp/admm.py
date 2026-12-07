@@ -1,14 +1,14 @@
 """Occupancy-space ADMM with a cached Cholesky factor for affine projection."""
 
-from typing import Any
-
 import numpy as np
 from scipy import sparse
 from scipy.linalg import cho_factor, cho_solve
 
-from ..._types import ArrayLike, FloatArray
+from ... import ArrayLike, FloatArray
 from ...core import Model
-from ..base import (
+from .. import (
+    AdmmResiduals,
+    Checkpoint,
     RunTimer,
     SolverResult,
     budget_vector,
@@ -78,7 +78,7 @@ def solve(
     c = np.r_[-model.r, 0.0, 0.0]
     z = np.zeros_like(c)
     u = np.zeros_like(c)
-    trace: list[dict[str, Any]] = []
+    trace: list[Checkpoint] = []
     status = "iteration_limit"
     timer.finish_init()
     rho_updates = 0
@@ -86,7 +86,6 @@ def solve(
     primal_residual = float("inf")
     dual_residual = float("inf")
     projection_dual = np.zeros(len(projection.b))
-    last_eval: tuple[FloatArray, FloatArray, FloatArray] | None = None
 
     for k in range(1, max_iter + 1):
         w = z - u - c / rho
@@ -101,17 +100,15 @@ def solve(
             status = "converged"
         finished = k == max_iter or status == "converged"
         if k == 1 or k % log_every == 0 or finished:
-            last_eval = record_admm_checkpoint(
+            record_admm_checkpoint(
                 model,
-                budget_arr,
                 timer,
                 trace,
                 z[:-2],
-                projection_dual,
+                rho * projection_dual[-2:],
                 iteration=k,
-                rho=rho,
-                primal_residual=primal_residual,
-                dual_residual=dual_residual,
+                residuals=AdmmResiduals(rho, primal_residual, dual_residual),
+                save_solution=finished,
             )
         if finished:
             break
@@ -120,8 +117,6 @@ def solve(
             if changed:
                 rho_updates += 1
 
-    assert last_eval is not None
-    policy, edge_occupancy, budget_multipliers = last_eval
     diagnostics = dict(
         primal_residual=primal_residual,
         dual_residual=dual_residual,
@@ -130,12 +125,9 @@ def solve(
         rho_updates=rho_updates,
         final_rho=rho,
     )
-    return SolverResult(
-        policy,
-        edge_occupancy,
-        budget_multipliers,
-        trace,
+    return SolverResult.from_trace(
         status,
+        trace,
         diagnostics,
         flow_dual=rho * projection_dual[:-2],
     )

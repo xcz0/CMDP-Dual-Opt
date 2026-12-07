@@ -1,11 +1,21 @@
 """End-to-end CLI smoke tests for unified `python -m experiments` subcommands."""
 
+import os
+
+from joblib import Parallel, delayed, parallel_config
 import numpy as np
 import pandas as pd
 import pytest
 
-from experiments import main, read_csv, read_json
+from experiments import audit, main, read_csv, read_json, run_standalone, trajectory
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
+
+
+def _worker_blas_env(_index: int) -> dict[str, str | None]:
+    return {
+        key: os.getenv(key)
+        for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+    }
 
 
 def _prepare_nontrivial_fixture(make_loader_dir):
@@ -186,8 +196,129 @@ def test_clinical_trajectory_and_frontier_cli_with_plot_only(make_loader_dir, tm
         ["audit", "--budget-factor", "-0.2"],
         ["reference", "--gamma", "0.9"],
         ["frontier", "--target", "0", "3"],
+        ["frontier", "--target", "0"],
+        ["frontier", "--target", "0", "3", "1", "15"],
+        [
+            "frontier",
+            "--target",
+            "0",
+            "--target",
+            "3",
+            "--target",
+            "1",
+            "--target",
+            "15",
+        ],
+        ["frontier", "--radii", "0", "-0.1"],
+        ["pareto", "--jobs", "0"],
+        ["reference", "--kl-budget", "nan"],
+        ["reference", "--kl-budget", "inf"],
     ],
 )
 def test_cli_rejects_invalid_arguments(bad_argv):
     with pytest.raises(SystemExit):
         main(bad_argv)
+
+
+def test_pareto_joblib_parallel_matches_serial_and_limits_blas_threads(
+    make_loader_dir, tmp_path, monkeypatch
+):
+    root = _prepare_nontrivial_fixture(make_loader_dir)
+    serial_out = tmp_path / "pareto_j1"
+    parallel_out = tmp_path / "pareto_j2"
+
+    main(
+        [
+            "pareto",
+            "--data-dir",
+            str(root),
+            "--out-dir",
+            str(serial_out),
+            "--jobs",
+            "1",
+        ]
+    )
+    main(
+        [
+            "pareto",
+            "--data-dir",
+            str(root),
+            "--out-dir",
+            str(parallel_out),
+            "--jobs",
+            "2",
+        ]
+    )
+    pd.testing.assert_frame_equal(
+        read_csv(serial_out / "pareto.csv"),
+        read_csv(parallel_out / "pareto.csv"),
+    )
+
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    monkeypatch.setenv("MKL_NUM_THREADS", "8")
+    with parallel_config(backend="loky", inner_max_num_threads=1):
+        worker_envs = list(
+            Parallel(n_jobs=2)(delayed(_worker_blas_env)(i) for i in range(4))
+        )
+    for env in worker_envs:
+        assert env == {
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+        }
+
+
+def test_standalone_entrypoints_help_and_repeated_radii_flags(
+    make_loader_dir, tmp_path, capsys
+):
+    root = _prepare_nontrivial_fixture(make_loader_dir)
+
+    with pytest.raises(SystemExit) as top_help:
+        main(["--help"])
+    assert top_help.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "frontier" in help_out
+    assert "--install-completion" not in help_out
+
+    with pytest.raises(SystemExit) as traj_help:
+        run_standalone(
+            trajectory.run,
+            ["--help"],
+            default_out_dir=trajectory.DEFAULT_OUT_DIR,
+        )
+    assert traj_help.value.code == 0
+    assert "trajectory_benchmark" in capsys.readouterr().out
+
+    standalone_out = tmp_path / "standalone_audit"
+    run_standalone(
+        audit.run,
+        ["--data-dir", str(root), "--out-dir", str(standalone_out)],
+    )
+    assert read_json(standalone_out / "audit.json")["safe_pairs"] == 6
+
+    front_out = tmp_path / "frontier_repeated"
+    main(
+        [
+            "frontier",
+            "--data-dir",
+            str(root),
+            "--out-dir",
+            str(front_out),
+            "--radii",
+            "0",
+            "--radii",
+            "0.05",
+            "--radii",
+            "1",
+            "--target",
+            "0",
+            "3",
+            "--target",
+            "1",
+            "15",
+        ]
+    )
+    summary = read_json(front_out / "summary.json")
+    assert summary["initial_radii"] == [0.0, 0.05, 1.0]
+    assert summary["config"]["targets"] == [[0, 3], [1, 15]]

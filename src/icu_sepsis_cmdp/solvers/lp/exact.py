@@ -1,12 +1,12 @@
-"""Reference occupancy LP and optional independent Bellman-inequality dual LP."""
+"""Declarative CVXPY occupancy LP and independent Bellman-inequality dual LP."""
 
 from collections.abc import Mapping
 from time import perf_counter
 from typing import Any
 
+import cvxpy as cp
 import numpy as np
 from scipy import sparse
-from scipy.optimize import linprog
 
 from ..._types import ArrayLike, FloatArray
 from ...core import Model, policy_structure, recover_policy
@@ -24,10 +24,13 @@ HIGHS_OPTIONS: dict[str, float] = {
     "dual_feasibility_tolerance": 1e-9,
 }
 
-_HIGHS_STATUS_MAP: dict[int, str] = {
-    1: "iteration_limit",
-    2: "infeasible",
-    3: "unbounded",
+_CVXPY_LP_STATUS_MAP: dict[str, str] = {
+    cp.INFEASIBLE: "infeasible",
+    cp.INFEASIBLE_INACCURATE: "infeasible",
+    cp.UNBOUNDED: "unbounded",
+    cp.UNBOUNDED_INACCURATE: "unbounded",
+    cp.USER_LIMIT: "iteration_limit",
+    cp.OPTIMAL_INACCURATE: "inaccurate",
 }
 
 
@@ -90,31 +93,46 @@ def _kkt_diagnostics(
     )
 
 
+def _solve_cvxpy_lp(problem: cp.Problem, *, method: str) -> tuple[str, float, float]:
+    """Solve an LP via CVXPY's SciPy/HiGHS interface and split compile vs core time."""
+    tick = perf_counter()
+    try:
+        problem.solve(
+            solver=cp.SCIPY,
+            scipy_options={"method": method, **HIGHS_OPTIONS},
+        )
+        raw_status = str(problem.status)
+    except cp.SolverError:
+        raw_status = cp.SOLVER_ERROR
+    wall_s = perf_counter() - tick
+    compile_s = float(problem.compilation_time or 0.0)
+    stats = problem.solver_stats
+    core_s = (
+        float(stats.solve_time)
+        if stats is not None and stats.solve_time is not None
+        else max(0.0, wall_s - compile_s)
+    )
+    return raw_status, max(0.0, wall_s - core_s), core_s
+
+
 def _solve_independent_dual(
     model: Model, C: sparse.csr_matrix | None, budgets: FloatArray | None
 ) -> tuple[float, float, float]:
     tick = perf_counter()
-    constraints = -model.B.T
-    objective = model.d0
-    bounds: list[tuple[float | None, float | None]] = [(None, None)] * model.n
+    flow_dual = cp.Variable(model.n)
+    dual_lhs = cp.matmul(model.B.T, flow_dual)
+    dual_obj = model.d0 @ flow_dual
     if C is not None and budgets is not None:
-        constraints = sparse.hstack((constraints, -C.T), format="csr")
-        objective = np.r_[objective, budgets]
-        bounds += [(0.0, None)] * len(budgets)
-    dual_setup_s = perf_counter() - tick
-    tick = perf_counter()
-    dual = linprog(
-        objective,
-        A_ub=constraints,
-        b_ub=-model.r,
-        bounds=bounds,
-        method="highs",
-        options=HIGHS_OPTIONS,
-    )
-    dual_s = perf_counter() - tick
-    if not dual.success:
-        raise RuntimeError(f"Independent dual failed: {dual.message}")
-    return float(dual.fun), dual_setup_s, dual_s
+        prices = cp.Variable(len(budgets), nonneg=True)
+        dual_lhs = dual_lhs + cp.matmul(C.T, prices)
+        dual_obj = dual_obj + budgets @ prices
+    problem = cp.Problem(cp.Minimize(dual_obj), [dual_lhs >= model.r])
+    build_s = perf_counter() - tick
+    status, compile_s, dual_s = _solve_cvxpy_lp(problem, method="highs")
+    if status != cp.OPTIMAL or problem.value is None:
+        raise RuntimeError(f"Independent dual failed: {status}")
+    value = float(np.asarray(problem.value, dtype=float).item())
+    return value, build_s + compile_s, dual_s
 
 
 def solve(
@@ -133,30 +151,44 @@ def solve(
     budget_arr = budget_vector(budgets) if budgets is not None else None
     caps = {} if action_caps is None else action_caps
     C, limits = _constraint_rows(model, budget_arr, caps)
-    setup_s = perf_counter() - start
-    tick = perf_counter()
-    primal = linprog(
-        -model.r,
-        A_eq=model.B,
-        b_eq=model.d0,
-        A_ub=C,
-        b_ub=limits,
-        method="highs-ds",
-        options=HIGHS_OPTIONS,
+    mu_var = cp.Variable(len(model.r), nonneg=True)
+    flow_eq = cp.matmul(model.B, mu_var) == model.d0
+    constraints: list[cp.Constraint] = [flow_eq]
+    budget_ub = (
+        cp.matmul(C, mu_var) <= limits
+        if (C is not None and limits is not None)
+        else None
     )
-    primal_s = perf_counter() - tick
-    if not primal.success:
-        status = _HIGHS_STATUS_MAP.get(primal.status, "failed")
-        return SolverResult(status=status, diagnostics={"message": primal.message})
+    if budget_ub is not None:
+        constraints.append(budget_ub)
+    problem = cp.Problem(cp.Maximize(model.r @ mu_var), constraints)
+    build_s = perf_counter() - start
+    raw_status, compile_s, primal_s = _solve_cvxpy_lp(problem, method="highs-ds")
+    setup_s = build_s + compile_s
+    if (
+        raw_status != cp.OPTIMAL
+        or mu_var.value is None
+        or flow_eq.dual_value is None
+        or (budget_ub is not None and budget_ub.dual_value is None)
+    ):
+        status = _CVXPY_LP_STATUS_MAP.get(raw_status, "failed")
+        return SolverResult(status=status, diagnostics={"solver_status": raw_status})
 
-    mu = np.maximum(primal.x, 0.0)
-    flow_dual = -np.asarray(primal.eqlin.marginals, dtype=float)
-    prices = -np.asarray(primal.ineqlin.marginals, dtype=float)
+    mu = np.maximum(np.asarray(mu_var.value, dtype=float), 0.0)
+    flow_dual = np.asarray(flow_eq.dual_value, dtype=float)
+    prices = (
+        np.asarray(budget_ub.dual_value, dtype=float)
+        if budget_ub is not None
+        else np.empty(0, dtype=float)
+    )
     budget_multipliers = prices[:2] if budget_arr is not None else np.zeros(2)
     costs = model.C @ mu
     reward = float(model.r @ mu)
     diagnostics = _kkt_diagnostics(model, C, limits, mu, flow_dual, prices, reward)
-    diagnostics["primal_iterations"] = int(primal.nit)
+    stats = problem.solver_stats
+    diagnostics["primal_iterations"] = (
+        0 if stats is None or stats.num_iters is None else int(stats.num_iters)
+    )
     dual_setup_s = dual_s = 0.0
     if verify_dual:
         objective, dual_setup_s, dual_s = _solve_independent_dual(model, C, limits)

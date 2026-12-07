@@ -1,6 +1,6 @@
 # CMDP-Dual-Opt
 
-在 `ICU-Sepsis` 表格型无折扣吸收 MDP 上研究约束马尔可夫决策过程（CMDP）的对偶优化：围绕**双临床风险预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**两条主线，统一实现精确基准求解器（HiGHS、Clarabel）、6 个全手写迭代求解器（策略空间与占有测度分裂两类视角）以及独立的原始–对偶间隙与 KKT 证书验证。
+在 `ICU-Sepsis` 表格型无折扣吸收 MDP 上研究约束马尔可夫决策过程（CMDP）的对偶优化：围绕**双临床风险预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**两条主线，统一实现基于 CVXPY 声明式建模的精确基准求解器（HiGHS、Clarabel 后端）、6 个全手写迭代求解器（策略空间与占有测度分裂两类视角）以及独立的原始–对偶间隙与 KKT 证书验证。
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## 开发环境与测试
 
-需要 Python 3.12+（核心依赖为 `numpy`、`scipy`、`clarabel`、`pandas`、`matplotlib`、`typer`、`joblib`）。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
+需要 Python 3.12+（核心依赖为 `numpy`、`scipy`、`cvxpy`、`clarabel`、`pandas`、`matplotlib`、`typer`、`joblib`）。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
 
 ```bash
 uv sync

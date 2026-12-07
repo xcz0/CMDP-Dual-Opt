@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import cvxpy as cp
 import numpy as np
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -31,6 +32,10 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert_allclose(result.diagnostics["reward"], 0.75, atol=1e-8)
     assert_allclose(result.diagnostics["trajectory_kl"], radius, atol=1e-8)
     assert_allclose(result.budget_multipliers, [0, 0, 1 / np.log(3)], atol=1e-4)
+    assert result.diagnostics["solver_status"] == "optimal"
+    assert result.diagnostics["setup_time_s"] >= 0.0
+    assert result.diagnostics["solve_time_s"] >= 0.0
+    assert result.certificate_arrays["cone_dual"].shape == (2, 3)
 
     kkt = result.diagnostics["kkt"]
     for field in (
@@ -51,6 +56,26 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert abs(refined.diagnostics["duality_gap"]) <= 1e-8
 
 
+def test_missing_cone_dual_allows_only_slater_witness(binary_model, monkeypatch):
+    save_dual_value = cp.ExpCone.save_dual_value
+
+    def save_partial_dual(cone, value):
+        save_dual_value(cone, value)
+        cone.dual_variables[0].save_value(None)
+
+    monkeypatch.setattr(cp.ExpCone, "save_dual_value", save_partial_dual)
+    report, arrays = slater_witness(binary_model, [1, 1], kl_budget=0.1)
+    assert report["status"] == "verified", report
+    assert report["phase_margin"] > REFERENCE_TOL
+    assert_allclose(binary_model.B @ arrays["slater_occupancy"], binary_model.d0)
+
+    result = exp_solvers.solve_exact(binary_model, [1, 1], kl_budget=0.1)
+    assert result.diagnostics["solver_status"] == "optimal"
+    assert result.status == "failed"
+    assert not result.solutions
+    assert not result.certificate_arrays
+
+
 def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
     violation = 2 * REFERENCE_TOL
     monkeypatch.setattr(
@@ -62,7 +87,7 @@ def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
     assert result.status == "inaccurate"
     assert "last" not in result.solutions
     assert result.certificate_arrays == {}
-    assert result.diagnostics["solver_status"] == "Solved"
+    assert result.diagnostics["solver_status"] == "optimal"
     assert result.diagnostics["kkt"]["primal_cone_violation"] == violation
     assert abs(result.diagnostics["bellman"]["duality_gap"]) <= REFERENCE_TOL
 
@@ -223,7 +248,9 @@ def test_exp_zero_radius_infeasible_and_invalid_inputs(one_step_model):
     assert not safe.certificate_arrays
 
     for radius in (0.0, 0.01):
-        infeasible = exp_solvers.solve_exact(one_step_model, [0.1, 0.1], kl_budget=radius)
+        infeasible = exp_solvers.solve_exact(
+            one_step_model, [0.1, 0.1], kl_budget=radius
+        )
         assert infeasible.status == "infeasible", infeasible.diagnostics
         assert "last" not in infeasible.solutions
 
@@ -293,17 +320,28 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
 
 
 @pytest.mark.parametrize(
-    ("solver", "options"), [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})]
+    ("solver", "options"),
+    [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})],
 )
-def test_admm_final_checkpoint_matches_returned_policy(one_step_model, solver, options):
-    max_iter, tol = 7, 1e-6
+@pytest.mark.parametrize(
+    ("max_iter", "tol", "expected_status", "expected_steps"),
+    [(7, 1e-6, "iteration_limit", [1, 3, 6, 7]), (1, 10.0, "converged", [1])],
+)
+def test_admm_final_checkpoint_matches_returned_policy(
+    one_step_model, solver, options, max_iter, tol, expected_status, expected_steps
+):
     run = solver(
         one_step_model, [0.2, 0.3], max_iter=max_iter, tol=tol, log_every=3, **options
     )
-    assert run.status == "iteration_limit"
+    assert run.status == expected_status
+    assert [record.iteration for record in run.trace] == expected_steps
+    assert all(not record.solutions for record in run.trace[:-1])
+    assert run.diagnostics["policy_evaluations"] == len(expected_steps)
     last = run.trace[-1]
-    assert last.iteration == max_iter
-    assert max(last.admm.primal_residual, last.admm.dual_residual) > tol
+    assert set(last.solutions) == {"last"}
+    assert last.evaluations == len(expected_steps)
+    max_residual = max(last.admm.primal_residual, last.admm.dual_residual)
+    assert (max_residual <= tol) == (expected_status == "converged")
     ev = evaluate(one_step_model, run.solutions["last"].policy)
     assert_allclose(last.variants["last"].returns, ev.returns)
     assert_allclose(run.solutions["last"].edge_occupancy, ev.edge_occupancy)
@@ -318,7 +356,9 @@ def test_admm_final_checkpoint_matches_returned_policy(one_step_model, solver, o
 @pytest.mark.parametrize("solver", [exp_solvers.solve_npg_pd, exp_solvers.solve_admm])
 def test_exp_iterative_solvers_active_kl_boundary(binary_model, solver):
     radius = BINARY_KL_RADIUS
-    options = dict(kl_step=0.2) if solver is exp_solvers.solve_npg_pd else dict(tol=1e-11)
+    options = (
+        dict(kl_step=0.2) if solver is exp_solvers.solve_npg_pd else dict(tol=1e-11)
+    )
     run = solver(
         binary_model, [1, 1], kl_budget=radius, max_iter=1500, log_every=100, **options
     )

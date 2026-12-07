@@ -8,8 +8,8 @@
 
 | 类别 | 算法名称 | 问题 | 优化空间 | 核心数学机制 | 源码模块 |
 |---|---|---|---|---|---|
-| **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | 对偶单纯形法 + 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
-| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | 非对称指数锥内点法 + Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
+| **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | CVXPY 声明式建模（HiGHS 对偶单纯形后端）+ 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
+| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
 | **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/pd_pg.py` |
 | **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
 | **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
@@ -52,13 +52,13 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 ### 1. HiGHS 精确 LP（`solvers/lp/exact.py`）
 
-- 调用 `scipy.optimize.linprog(..., method="highs-ds")` 求解原问题 (P-LP)，提取原始占有测度 $\mu^\star$、流量对偶 $V^\star$ 与预算影子价格 $\lambda^\star$，并支持任意多条状态条件概率上限 `action_caps`。
-- 当 `verify_dual=True` 时，独立组装并调用 HiGHS 求解显式对偶线性规划 (D-LP)，交叉校验原始–对偶目标差、流量残差、对偶可行性与互补松弛。
+- 通过 CVXPY 声明式表达占有测度原问题 (P-LP)，调用 `cp.SCIPY`（`method="highs-ds"`）求解并提取原始占有测度 $\mu^\star$、流量对偶 $V^\star$ 与预算影子价格 $\lambda^\star$，支持任意多条状态条件概率上限 `action_caps`。
+- 当 `verify_dual=True` 时，用 CVXPY 独立声明并调用 HiGHS（`method="highs"`）求解显式对偶线性规划 (D-LP)，再在外部用纯 NumPy/SciPy 交叉校验原始–对偶目标差、流量残差、对偶可行性与互补松弛。
 
 ### 2. Clarabel 精确指数锥规划（`solvers/exp/cone_exact.py`、`certificates.py`）
 
-- 在可达正先验支撑上以变量 $(\mu, t, \nu)$ 构造标准锥规划（等式用 `ZeroConeT`、三预算用 `NonnegativeConeT(3)`、每条安全边用 `ExponentialConeT`），采用 `qdldl` 直接线性求解器求解。
-- **验收与双重证书**：正半径解必须返回 `Solved`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，否则标记为 `inaccurate`。
+- 在可达正先验支撑上以 CVXPY 变量 $(\mu, t, \nu)$ 与向量化 `cp.constraints.ExpCone(-t, mu, R @ nu)` 声明式构造指数锥规划，指定 `cp.CLARABEL` 后端（`qdldl` 直接线性求解器，容差 $10^{-9}$）求解并直接从约束对象提取结构化对偶变量 `ConicSolution`。
+- **验收与双重证书**：正半径解必须返回 `optimal`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，否则标记为 `inaccurate`。
 - **Phase-I Slater 见证**：引入自由共同余量 $\delta$，将三项预算右端收紧为 $d_i-\delta\max(1,|d_i|)$ 并最大化 $\delta$。若取得正余量，将占有测度与安全医生按保留至少一半临床余量的比例 $\alpha$ 混合，确保全可达支撑严格正质量。由于医生 KL 为零，凸性保证混合不增加 KL；再为各 $t_e$ 分配总量小于剩余 KL 余量的正上境余量。数值见证应以独立重评核查。
 - **Bellman 价格精修**：在极小 KL 半径（如 0.05、0.1 nat）内点法恢复策略出现微超额时，以锥乘子为初值，在三维非负乘子空间上用 scipy.optimize.least_squares 求解互补方程 $\min(\lambda_i,d_i-J_i(\pi_{\lambda,\tau}^\star))=0$（第三项以 $\tau$ 为乘子），再独立验收预算、Bellman 残差和间隙。正温度下的闭式策略适合该过程；零温度时可能需要在并列最优动作之间恢复满足预算的混合策略，不能保证任一贪心策略均可行。
 

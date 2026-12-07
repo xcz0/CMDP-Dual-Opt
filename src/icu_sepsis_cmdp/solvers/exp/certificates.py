@@ -17,7 +17,7 @@ from ...core import (
 )
 from ..base import PolicySolution
 from .common import (
-    ConeLayout,
+    ConicSolution,
     ExpResult,
     REFERENCE_TOL,
     policy_metrics,
@@ -50,17 +50,18 @@ def exp_violation(x: FloatArray, y: FloatArray, z: FloatArray) -> float:
 def kkt_certificate(
     model: Model,
     support: FiniteKLSupport,
-    layout: ConeLayout,
     limits: FloatArray,
-    primal_x: ArrayLike,
-    dual_z: ArrayLike,
+    conic: ConicSolution,
     evaluation: Evaluation,
     policy_slack: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """Compute full conic primal/dual KKT residuals and export certificate arrays."""
-    mu, t, nu = layout.split_primal(primal_x)
-    flow_dual, marginal_dual, prices, cone = layout.split_dual(dual_z)
-    u, v, w = cone.reshape(support.n_edges, 3).T
+    mu, t, nu = conic.mu, conic.t, conic.nu
+    flow_dual = conic.flow_dual
+    marginal_dual = conic.marginal_dual
+    prices = conic.prices
+    cone_dual = conic.cone_dual.reshape(support.n_edges, 3)
+    u, v, w = cone_dual.T
 
     states = support.state_indices
     prior = support.prior
@@ -100,7 +101,7 @@ def kkt_certificate(
         cone_mu=mu,
         cone_t=t,
         cone_nu=nu,
-        cone_dual=cone.reshape(support.n_edges, 3),
+        cone_dual=cone_dual,
         cone_flow_dual=flow_dual,
         cone_marginal_dual=marginal_dual,
         budget_multipliers=prices,

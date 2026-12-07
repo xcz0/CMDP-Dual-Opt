@@ -11,6 +11,7 @@ from ..base import (
     Checkpoint,
     RunTimer,
     SolverResult,
+    _admm_checkpoint_status,
     record_admm_checkpoint,
     validate_iterations,
     validate_relaxation,
@@ -126,10 +127,11 @@ def solve(
         dual_residual = float(
             rho * max(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
         )
-        if max(primal_residual, dual_residual) <= tol:
-            status = "converged"
-        finished = k == max_iter or status == "converged"
-        if k == 1 or k % log_every == 0 or finished:
+        residuals = AdmmResiduals(rho, primal_residual, dual_residual)
+        stop_status, should_record = _admm_checkpoint_status(
+            k, max_iter, log_every, residuals, tol
+        )
+        if should_record:
             record_admm_checkpoint(
                 model,
                 timer,
@@ -137,11 +139,12 @@ def solve(
                 z[:, 1],
                 rho * dual[-3:],
                 iteration=k,
-                residuals=AdmmResiduals(rho, primal_residual, dual_residual),
-                save_solution=finished,
+                residuals=residuals,
+                save_solution=stop_status is not None,
                 support=support,
             )
-        if finished:
+        if stop_status is not None:
+            status = stop_status
             break
 
     flow_dual = np.zeros(model.n)

@@ -1,148 +1,418 @@
-"""Render clinical-LP benchmark and Pareto-frontier figures."""
+"""Render stratified clinical-LP solver benchmark figures."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
-import seaborn as sns
-from matplotlib import colormaps, colors
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-from mpl_toolkits.mplot3d.axes3d import Axes3D
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 
-from .._types import BoolArray, FloatArray, PathLike
+from .._types import PathLike
 from ..solvers import FEASIBILITY_TOL
-from .style import (
-    GRID_ALPHA,
+from .data import ClinicalTrace, TableInput, prepare_clinical_trace
+from .pareto import plot_pareto
+from .theme import (
     LOG_FLOOR,
-    ClinicalTrace,
-    TableInput,
-    as_dataframe,
-    bottom_legend,
-    prepare_clinical_trace,
+    PALETTE,
+    SeriesStyle,
+    configure_symlog_x,
+    configure_symlog_y,
+    figure_legend,
+    publication_context,
     save_figure,
-    trace_lineplot,
+    set_panel_title,
+    shade_feasibility_region,
+    style_axes,
 )
 
 
+def _legend_proxy(style: SeriesStyle, *, marker: str | None = None) -> Line2D:
+    line = Line2D(
+        [0],
+        [0],
+        color=style.color,
+        lw=max(style.lw, 1.35),
+        alpha=0.95,
+        marker=marker,
+        markersize=4.0 if marker else 0.0,
+    )
+    if style.dashes:
+        line.set_dashes(style.dashes)
+    return line
+
+
+def _draw_series_lines(
+    ax: Axes,
+    data: pd.DataFrame,
+    names: Sequence[str],
+    styles: Mapping[str, SeriesStyle],
+    *,
+    x: str,
+    y: str,
+    marker: str | None = None,
+    markersize: float = 2.6,
+) -> tuple[list[Artist], list[str]]:
+    """Plot ordered deterministic series without x-axis sorting or statistical aggregation."""
+    handles: list[Artist] = []
+    labels: list[str] = []
+    if data.empty or x not in data.columns or y not in data.columns:
+        return handles, labels
+
+    for name in names:
+        sub = data.loc[data["series"] == name]
+        if sub.empty:
+            continue
+        x_vals = sub[x].to_numpy(dtype=float)
+        y_vals = sub[y].to_numpy(dtype=float)
+        if not np.isfinite(y_vals).any():
+            continue
+        style = styles[name]
+        (line,) = ax.plot(
+            x_vals,
+            y_vals,
+            color=style.color,
+            lw=style.lw,
+            alpha=style.alpha,
+            zorder=style.zorder,
+            marker=marker,
+            markersize=markersize if marker else 0.0,
+        )
+        if style.dashes:
+            line.set_dashes(style.dashes)
+        handles.append(_legend_proxy(style, marker=marker))
+        labels.append(style.label)
+    return handles, labels
+
+
 def _convergence_figure(trace: ClinicalTrace, optimum: float) -> Figure:
-    fig = Figure(figsize=(10.8, 6), layout="constrained")
-    by_step, by_time = fig.subplots(1, 2, sharey=True)
+    strata = trace.paradigms
+    nrows = len(strata)
+    fig = Figure(
+        figsize=(10.2, 4.1 if nrows == 1 else 6.8),
+        layout="constrained",
+    )
+    axes = fig.subplots(nrows, 2, squeeze=False, sharey=True)
     data = trace.frame.assign(
         abs_reward_error=np.maximum(
             np.abs(trace.frame["reward"].to_numpy(dtype=float) - optimum),
-            np.finfo(float).eps,
+            LOG_FLOOR,
         )
     )
-    for ax, x_col, keep_legend in (
-        (by_step, "updates", True),
-        (by_time, "core_s", False),
-    ):
-        trace_lineplot(
-            ax,
-            data,
-            x=x_col,
+
+    handles: list[Artist] = []
+    labels: list[str] = []
+    has_time = "core_s" in data.columns and bool(data["core_s"].notna().any())
+
+    for row_idx, (paradigm_key, paradigm_title, names) in enumerate(strata):
+        sub = data.loc[data["paradigm"] == paradigm_key]
+        by_step, by_time = axes[row_idx, 0], axes[row_idx, 1]
+
+        h_step, l_step = _draw_series_lines(
+            by_step,
+            sub,
+            names,
+            trace.styles,
+            x="updates",
             y="abs_reward_error",
-            trace=trace,
-            legend=keep_legend,
-            lw=1.7,
         )
-        ax.set_yscale("log")
-        ax.grid(alpha=GRID_ALPHA)
-    by_step.set(xlabel="Updates", ylabel="Absolute reward gap to LP")
-    by_step.set_xscale("symlog", linthresh=10)
-    by_time.set(xlabel="Core update time (seconds)", ylabel="")
-    fig.suptitle("Convergence to the LP reward")
-    bottom_legend(fig, by_step)
+        handles.extend(h_step)
+        labels.extend(l_step)
+        configure_symlog_x(
+            by_step,
+            float(sub["updates"].to_numpy(dtype=float).max())
+            if not sub.empty
+            else 10.0,
+            linthresh=10.0,
+        )
+        by_step.set_yscale("log")
+        style_axes(by_step)
+
+        if has_time:
+            _draw_series_lines(
+                by_time,
+                sub,
+                names,
+                trace.styles,
+                x="core_s",
+                y="abs_reward_error",
+            )
+            max_t = (
+                float(sub["core_s"].to_numpy(dtype=float).max())
+                if not sub.empty
+                else 1.0
+            )
+            by_time.set_xlim(0.0, max(max_t * 1.05, 1e-3))
+        by_time.set_yscale("log")
+        style_axes(by_time)
+
+        if nrows == 2:
+            set_panel_title(
+                by_step,
+                f"{paradigm_title}: by updates",
+                panel_index=2 * row_idx,
+            )
+            set_panel_title(
+                by_time,
+                f"{paradigm_title}: by core time",
+                panel_index=2 * row_idx + 1,
+            )
+        else:
+            set_panel_title(by_step, "Convergence by updates", panel_index=0)
+            set_panel_title(by_time, "Convergence by core compute time", panel_index=1)
+
+        by_step.set(
+            xlabel="Updates",
+            ylabel=r"Absolute survival gap $|J_R(\pi) - J_R^\star|$",
+        )
+        by_time.set(xlabel="Core compute time (s)", ylabel="")
+
+    figure_legend(fig, handles, labels, ncols=4)
     return fig
 
 
 def _budget_figure(trace: ClinicalTrace) -> Figure:
-    fig = Figure(figsize=(10.8, 6), layout="constrained")
-    axes = fig.subplots(1, 2)
-    for idx, (ax, key, title) in enumerate(
-        zip(
-            axes,
-            ("violation1", "violation2"),
-            ("High-SOFA exposure", "Weighted high-dose exposure"),
-            strict=True,
+    strata = trace.paradigms
+    nrows = len(strata)
+    fig = Figure(
+        figsize=(10.2, 4.1 if nrows == 1 else 6.8),
+        layout="constrained",
+    )
+    axes = fig.subplots(nrows, 2, squeeze=False)
+    specs = (
+        (
+            "violation1",
+            "High-SOFA exposure",
+            r"SOFA deviation $J_{\mathrm{SOFA}} - d_{\mathrm{SOFA}}$",
+        ),
+        (
+            "violation2",
+            "Weighted high-dose exposure",
+            r"Dose deviation $J_{\mathrm{dose}} - d_{\mathrm{dose}}$",
+        ),
+    )
+
+    handles: list[Artist] = []
+    labels: list[str] = []
+
+    for row_idx, (paradigm_key, _paradigm_title, names) in enumerate(strata):
+        sub = trace.frame.loc[trace.frame["paradigm"] == paradigm_key]
+        max_updates = (
+            float(sub["updates"].to_numpy(dtype=float).max()) if not sub.empty else 10.0
         )
-    ):
-        trace_lineplot(
-            ax,
-            trace.frame,
-            x="updates",
-            y=key,
-            trace=trace,
-            legend=(idx == 0),
-            lw=1.7,
-        )
-        ax.axhline(0, color="0.25", ls="--", lw=1)
-        ax.set(xlabel="Updates", ylabel="Expected cost minus budget", title=title)
-        ax.set_xscale("symlog", linthresh=10)
-        ax.grid(alpha=GRID_ALPHA)
-    fig.suptitle("Signed budget deviations")
-    bottom_legend(fig, axes[0])
+        short_group = "Policy-space" if paradigm_key == "policy" else "ADMM splitting"
+
+        for col_idx, (col_name, title_noun, ylabel) in enumerate(specs):
+            ax = axes[row_idx, col_idx]
+            h_col, l_col = _draw_series_lines(
+                ax,
+                sub,
+                names,
+                trace.styles,
+                x="updates",
+                y=col_name,
+            )
+            if col_idx == 0:
+                handles.extend(h_col)
+                labels.extend(l_col)
+
+            configure_symlog_x(ax, max_updates, linthresh=10.0)
+            configure_symlog_y(
+                ax,
+                sub[col_name].to_numpy(dtype=float),
+                linthresh=FEASIBILITY_TOL,
+            )
+            shade_feasibility_region(ax, tol=FEASIBILITY_TOL)
+            style_axes(ax)
+
+            if nrows == 2:
+                lowered = title_noun[0].lower() + title_noun[1:]
+                set_panel_title(
+                    ax,
+                    f"{short_group}: {lowered}",
+                    panel_index=2 * row_idx + col_idx,
+                )
+            else:
+                set_panel_title(ax, title_noun, panel_index=col_idx)
+            ax.set(xlabel="Updates", ylabel=ylabel)
+
+    tol_proxy = Line2D(
+        [0],
+        [0],
+        color=PALETTE["teal"],
+        lw=1.0,
+        ls="--",
+    )
+    handles.append(tol_proxy)
+    labels.append(r"Feasibility bound ($\leq 10^{-8}$)")
+    figure_legend(fig, handles, labels, ncols=4)
     return fig
 
 
+def _phase_zoom_bounds(
+    last_df: pd.DataFrame,
+    p1: float,
+    p2: float,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Focus the detail phase panel tightly on the non-negative neighborhood of lambda*."""
+    span = max(abs(p1), abs(p2), 1e-3)
+    local_df = last_df.loc[last_df["method"] != "PD-PG"]
+    if local_df.empty:
+        local_df = last_df
+
+    x_vals = local_df["lambda1"].to_numpy(dtype=float)
+    y_vals = local_df["lambda2"].to_numpy(dtype=float)
+    pos_x = x_vals[np.isfinite(x_vals) & (x_vals >= 0.0)]
+    pos_y = y_vals[np.isfinite(y_vals) & (y_vals >= 0.0)]
+
+    x_cap = p1 + 3.0 * span
+    y_cap = p2 + 3.0 * span
+    near_x = pos_x[pos_x <= x_cap]
+    near_y = pos_y[pos_y <= y_cap]
+
+    x_high = max(
+        float(near_x.max()) * 1.08 if near_x.size else 0.0,
+        p1 + 0.65 * span,
+    )
+    y_high = max(
+        float(near_y.max()) * 1.12 if near_y.size else 0.0,
+        p2 + 0.55 * span,
+    )
+    x_low = -0.09 * max(x_high, span)
+    y_low = -0.09 * max(y_high, span)
+    return (x_low, x_high), (y_low, y_high)
+
+
 def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
-    fig = Figure(figsize=(10.8, 6), layout="constrained")
+    fig = Figure(figsize=(10.2, 4.7), layout="constrained")
     dual, detail = fig.subplots(1, 2)
     p1, p2 = float(ref["lambda1"]), float(ref["lambda2"])
+
     last_df = trace.frame.loc[~trace.frame["averaged"]]
+    present = set(last_df["series"].tolist())
+    last_order = [name for name in trace.order if name in present]
     endpoints = last_df.groupby("series", sort=False).tail(1)
-    for ax in (dual, detail):
-        trace_lineplot(
+
+    handles: list[Artist] = []
+    labels: list[str] = []
+
+    for idx, ax in enumerate((dual, detail)):
+        h_ax, l_ax = _draw_series_lines(
             ax,
             last_df,
+            last_order,
+            trace.styles,
             x="lambda1",
             y="lambda2",
-            trace=trace,
-            legend=(ax is dual),
-            lw=1.4,
-            alpha=0.9,
         )
-        if not endpoints.empty:
-            sns.scatterplot(
-                data=endpoints,
-                x="lambda1",
-                y="lambda2",
-                hue="series",
-                palette=trace.palette,
-                s=22,
-                edgecolor="none",
-                zorder=3,
-                legend=False,
-                ax=ax,
+        if idx == 0:
+            handles.extend(h_ax)
+            labels.extend(l_ax)
+
+        for _, row in endpoints.iterrows():
+            style = trace.styles[str(row["series"])]
+            ax.scatter(
+                float(row["lambda1"]),
+                float(row["lambda2"]),
+                s=28,
+                color=style.color,
+                edgecolors="white",
+                linewidths=0.6,
+                zorder=6,
             )
+
         ax.scatter(
-            p1, p2, marker="*", s=120, color="black", zorder=4, label="LP reference"
+            0.0,
+            0.0,
+            marker="o",
+            s=34,
+            facecolors="white",
+            edgecolors="#334155",
+            linewidths=1.0,
+            zorder=5,
         )
+        ax.scatter(
+            p1,
+            p2,
+            marker="*",
+            s=155,
+            facecolors="#F59E0B",
+            edgecolors="#111827",
+            linewidths=0.85,
+            zorder=8,
+        )
+        style_axes(ax)
         ax.set(
-            xlabel=r"High-SOFA multiplier $\lambda_{\mathrm{SOFA}}$",
-            ylabel=r"High-dose multiplier $\lambda_{\mathrm{dose}}$",
+            xlabel=r"High-SOFA shadow price $\lambda_{\mathrm{SOFA}}$",
+            ylabel=r"High-dose shadow price $\lambda_{\mathrm{dose}}$",
         )
-        ax.grid(alpha=GRID_ALPHA)
-    radius = max(abs(p1), abs(p2), 1e-3) * 1.5
-    dual.set_title("Full trajectory")
-    detail.set(
-        title="Around the LP solution",
-        xlim=(p1 - radius, p1 + radius),
-        ylim=(p2 - radius, p2 + radius),
+
+    xlim_zoom, ylim_zoom = _phase_zoom_bounds(last_df, p1, p2)
+    detail.axvline(p1, color="#64748B", ls=":", lw=0.75, zorder=1)
+    detail.axhline(p2, color="#64748B", ls=":", lw=0.75, zorder=1)
+    detail.set_xlim(*xlim_zoom)
+    detail.set_ylim(*ylim_zoom)
+
+    full_x = last_df["lambda1"].to_numpy(dtype=float)
+    full_y = last_df["lambda2"].to_numpy(dtype=float)
+    if full_x.size and (
+        float(np.nanmax(full_x)) > xlim_zoom[1] * 1.6
+        or float(np.nanmax(full_y)) > ylim_zoom[1] * 1.6
+    ):
+        zoom_box = Rectangle(
+            (xlim_zoom[0], ylim_zoom[0]),
+            xlim_zoom[1] - xlim_zoom[0],
+            ylim_zoom[1] - ylim_zoom[0],
+            fill=False,
+            edgecolor="#475569",
+            linestyle="--",
+            linewidth=0.85,
+            zorder=2,
+        )
+        dual.add_patch(zoom_box)
+
+    set_panel_title(dual, "Global multiplier trajectory", panel_index=0)
+    set_panel_title(
+        detail,
+        r"Neighborhood of exact LP prices $\lambda^\star$",
+        panel_index=1,
     )
-    fig.suptitle("Dual trajectories (dots mark last iterates)")
-    bottom_legend(fig, dual)
+
+    init_proxy = Line2D(
+        [0],
+        [0],
+        marker="o",
+        linestyle="none",
+        markerfacecolor="white",
+        markeredgecolor="#334155",
+        markeredgewidth=1.0,
+        markersize=5.5,
+    )
+    ref_proxy = Line2D(
+        [0],
+        [0],
+        marker="*",
+        linestyle="none",
+        markerfacecolor="#F59E0B",
+        markeredgecolor="#111827",
+        markeredgewidth=0.85,
+        markersize=10.0,
+    )
+    handles.extend([init_proxy, ref_proxy])
+    labels.extend([r"Initial $\lambda^{(0)}=(0,0)$", "LP reference"])
+    figure_legend(fig, handles, labels, ncols=4)
     return fig
 
 
 def _gap_figure(trace: ClinicalTrace) -> Figure:
-    fig = Figure(figsize=(11, 6), layout="constrained")
+    fig = Figure(figsize=(10.2, 4.6), layout="constrained")
     policy_gap, dual_error = fig.subplots(1, 2)
     frame = trace.frame
+
     feasible = (
         np.maximum(
             frame["violation1"].to_numpy(dtype=float),
@@ -153,51 +423,82 @@ def _gap_figure(trace: ClinicalTrace) -> Figure:
     signed = frame["duality_gap"].to_numpy(dtype=float)
     data = frame.assign(
         certified_gap=np.where(
-            feasible & (signed >= 0), np.maximum(signed, LOG_FLOOR), np.nan
+            feasible & (signed >= 0.0),
+            np.maximum(signed, LOG_FLOOR),
+            np.nan,
         ),
-        dual_error=np.maximum(
-            frame["dual_suboptimality"].to_numpy(dtype=float), LOG_FLOOR
+        dual_err=np.maximum(
+            frame["dual_suboptimality"].to_numpy(dtype=float),
+            LOG_FLOOR,
         ),
     )
+
+    max_updates = (
+        float(data["updates"].to_numpy(dtype=float).max()) if not data.empty else 10.0
+    )
+    handles: list[Artist] = []
+    labels: list[str] = []
+
     has_feasible = bool(data["certified_gap"].notna().any())
     if has_feasible:
-        trace_lineplot(
+        h_left, l_left = _draw_series_lines(
             policy_gap,
             data,
+            trace.order,
+            trace.styles,
             x="updates",
             y="certified_gap",
-            trace=trace,
-            legend=True,
-            marker=".",
-            ms=3,
-            lw=1.3,
+            marker="o",
+            markersize=2.4,
         )
+        handles.extend(h_left)
+        labels.extend(l_left)
+        policy_gap.set_yscale("log")
     else:
         policy_gap.text(
             0.5,
             0.5,
             "No feasible checkpoint",
             ha="center",
+            va="center",
+            color="#475569",
             transform=policy_gap.transAxes,
         )
 
     last_df = data.loc[~data["averaged"]]
-    trace_lineplot(
+    last_order = [
+        name for name in trace.order if name in set(last_df["series"].tolist())
+    ]
+    h_right, l_right = _draw_series_lines(
         dual_error,
         last_df,
+        last_order,
+        trace.styles,
         x="updates",
-        y="dual_error",
-        trace=trace,
-        legend=not has_feasible,
+        y="dual_err",
     )
-    policy_gap.set_ylabel("Dual bound minus feasible policy reward")
-    dual_error.set_ylabel("Dual bound minus LP optimum")
+    handles.extend(h_right)
+    labels.extend(l_right)
+    dual_error.set_yscale("log")
+
     for ax in (policy_gap, dual_error):
-        ax.set(xlabel="Updates", yscale="log")
-        ax.set_xscale("symlog", linthresh=10)
-        ax.grid(alpha=GRID_ALPHA)
-    fig.suptitle("Fixed-price dual bounds at policy checkpoints")
-    bottom_legend(fig, policy_gap if has_feasible else dual_error)
+        configure_symlog_x(ax, max_updates, linthresh=10.0)
+        style_axes(ax)
+        ax.set_xlabel("Updates")
+
+    policy_gap.set_ylabel(r"Certified primal–dual gap $g(\lambda_+) - J_R(\pi)$")
+    dual_error.set_ylabel(r"Dual suboptimality $g(\lambda_+) - J_R^\star$")
+    set_panel_title(
+        policy_gap,
+        "Certified gap at feasible checkpoints",
+        panel_index=0,
+    )
+    set_panel_title(
+        dual_error,
+        "Fixed-price dual suboptimality",
+        panel_index=1,
+    )
+    figure_legend(fig, handles, labels, ncols=4)
     return fig
 
 
@@ -205,180 +506,29 @@ def plot_benchmark(
     trace_rows: TableInput,
     ref: Mapping[str, Any],
     out_dir: PathLike,
+    *,
+    formats: Sequence[str] = ("png",),
 ) -> tuple[Path, ...]:
-    """Draw the clinical-LP benchmark figures supported by the trace schema."""
+    """Render the four clinical-LP solver benchmark figures at publication quality."""
     trace = prepare_clinical_trace(trace_rows)
-    figures = [
-        ("convergence.png", _convergence_figure(trace, float(ref["reward"]))),
-        ("budget_deviations.png", _budget_figure(trace)),
-        ("dual_phase.png", _phase_figure(trace, ref)),
-        ("duality_gap.png", _gap_figure(trace)),
-    ]
-    return tuple(save_figure(fig, out_dir, name) for name, fig in figures)
-
-
-def _build_pareto_grid(
-    frame: pd.DataFrame,
-) -> tuple[FloatArray, FloatArray, FloatArray, BoolArray]:
-    d1 = np.unique(np.asarray(pd.to_numeric(frame["d1"], errors="raise"), dtype=float))
-    d2 = np.unique(np.asarray(pd.to_numeric(frame["d2"], errors="raise"), dtype=float))
-    optimal = frame.loc[frame["status"] == "optimal"].copy()
-    if optimal.empty:
-        z = np.full((len(d2), len(d1)), np.nan, dtype=float)
-    else:
-        optimal["d1"] = pd.to_numeric(optimal["d1"], errors="raise")
-        optimal["d2"] = pd.to_numeric(optimal["d2"], errors="raise")
-        optimal["reward"] = pd.to_numeric(optimal["reward"], errors="raise")
-        z = (
-            optimal.pivot(index="d2", columns="d1", values="reward")
-            .reindex(index=d2, columns=d1)
-            .to_numpy(dtype=float)
+    optimum = float(ref["reward"])
+    with publication_context():
+        specs = (
+            ("convergence.png", _convergence_figure(trace, optimum)),
+            ("budget_deviations.png", _budget_figure(trace)),
+            ("dual_phase.png", _phase_figure(trace, ref)),
+            ("duality_gap.png", _gap_figure(trace)),
         )
-    x, y = np.meshgrid(d1, d2)
-    return x, y, z, np.isfinite(z)
-
-
-def _render_pareto_surface(
-    fig: Figure,
-    surface: Axes3D,
-    contour: Axes,
-    x: FloatArray,
-    y: FloatArray,
-    z: FloatArray,
-    feasible: BoolArray,
-) -> None:
-    cmap = colormaps["viridis"]
-    if feasible.any():
-        low, high = float(z[feasible].min()), float(z[feasible].max())
-        if high == low:
-            low, high = low - 1e-6, high + 1e-6
-        norm = colors.Normalize(low, high)
-        # Drawing only complete cells prevents a surface from spanning holes.
-        good_cells = (
-            feasible[:-1, :-1]
-            & feasible[1:, :-1]
-            & feasible[:-1, 1:]
-            & feasible[1:, 1:]
-        )
-        if good_cells.any():
-            vertices = np.stack((x, y, z), axis=-1)
-            cells = np.stack(
-                (
-                    vertices[:-1, :-1],
-                    vertices[1:, :-1],
-                    vertices[1:, 1:],
-                    vertices[:-1, 1:],
-                ),
-                axis=2,
-            )[good_cells]
-            cell_colors = cmap(norm(cells[:, :, 2].mean(axis=1)))
-            surface.add_collection3d(
-                Poly3DCollection(
-                    cells, facecolors=cell_colors, alpha=0.86, linewidths=0
-                )
-            )
-            contour.contourf(
-                x,
-                y,
-                np.ma.masked_invalid(z),
-                levels=np.linspace(low, high, 17),
-                cmap=cmap,
-                norm=norm,
-                corner_mask=False,
-            )
-        surface.scatter(
-            x[feasible],
-            y[feasible],
-            z[feasible],  # pyright: ignore[reportArgumentType]
-            c=z[feasible],
-            cmap=cmap,
-            norm=norm,
-            s=8,
-            depthshade=False,
-        )
-        points = contour.scatter(
-            x[feasible], y[feasible], c=z[feasible], cmap=cmap, norm=norm, s=12
-        )
-        fig.colorbar(points, ax=contour, shrink=0.76, label="Optimal model reward")
-
-    if (~feasible).any():
-        contour.scatter(
-            x[~feasible],
-            y[~feasible],
-            marker="x",
-            color=".5",
-            s=20,
-            label="Unsolved grid point",
+        return tuple(
+            save_figure(fig, out_dir, name, formats=formats) for name, fig in specs
         )
 
 
-def _overlay_pareto_baselines(
-    surface: Axes3D, contour: Axes, baselines: pd.DataFrame
-) -> None:
-    if baselines.empty:
-        return
-    markers = ("o", "s", "^", "D")
-    palette = sns.color_palette("Set1", 9)
-    cost1 = np.asarray(pd.to_numeric(baselines["cost1"], errors="raise"), dtype=float)
-    cost2 = np.asarray(pd.to_numeric(baselines["cost2"], errors="raise"), dtype=float)
-    reward = np.asarray(pd.to_numeric(baselines["reward"], errors="raise"), dtype=float)
-    names = baselines["name"].astype(str).tolist()
-    for i, (name, x0, y0, z0) in enumerate(
-        zip(names, cost1, cost2, reward, strict=True)
-    ):
-        marker = markers[i % len(markers)]
-        color = palette[i % 9]
-        contour.scatter(
-            x0,
-            y0,
-            label=name,
-            marker=marker,
-            s=54,
-            edgecolors="black",
-            color=color,
-            linewidths=0.7,
-        )
-        surface.scatter(
-            x0,
-            y0,
-            z0,  # pyright: ignore[reportArgumentType]
-            depthshade=False,
-            marker=marker,
-            s=54,
-            edgecolors="black",
-            color=color,
-            linewidths=0.7,
-        )
-
-
-def plot_pareto(
-    rows: TableInput,
-    baselines: TableInput,
-    out_dir: PathLike,
-) -> tuple[Path, ...]:
-    """Plot the LP value as a function of both budgets, masking unsolved points."""
-    frame = as_dataframe(rows)
-    if frame.empty:
-        raise ValueError("Pareto plots require at least one budget point.")
-    baselines_df = as_dataframe(baselines)
-
-    x, y, z, feasible = _build_pareto_grid(frame)
-    fig = Figure(figsize=(12, 6.2), layout="constrained")
-    surface: Axes3D = fig.add_subplot(121, projection="3d")
-    contour = fig.add_subplot(122)
-
-    _render_pareto_surface(fig, surface, contour, x, y, z, feasible)
-    _overlay_pareto_baselines(surface, contour, baselines_df)
-
-    contour.margins(x=0.04, y=0.04)
-    contour.use_sticky_edges = False
-    contour.autoscale_view()
-    for ax in (contour, surface):
-        ax.set_xlabel("High-SOFA budget")
-        ax.set_ylabel("High-dose budget")
-    surface.set_zlabel("Model reward")
-    surface.view_init(elev=25, azim=-125)
-    surface.set_title("Budget surface and policy outcomes")
-    contour.set_title("LP value on the budget grid")
-    bottom_legend(fig, contour)
-    return (save_figure(fig, out_dir, "pareto.png"),)
+__all__ = [
+    "_budget_figure",
+    "_convergence_figure",
+    "_gap_figure",
+    "_phase_figure",
+    "plot_benchmark",
+    "plot_pareto",
+]

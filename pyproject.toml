@@ -10,7 +10,6 @@ dependencies = [
     "numpy",
     "pandas>=2.0",
     "scipy",
-    "seaborn>=0.13",
 ]
 
 [dependency-groups]

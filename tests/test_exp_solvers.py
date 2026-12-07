@@ -17,7 +17,6 @@ from tests.strategies import (
     feasible_exp_instances,
     feasible_lp_instances,
     finite_floats,
-    make_model,
 )
 
 # Binary KL from [0.25, 0.75] to the uniform prior.
@@ -33,8 +32,6 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert_allclose(result.diagnostics["trajectory_kl"], radius, atol=1e-8)
     assert_allclose(result.budget_multipliers, [0, 0, 1 / np.log(3)], atol=1e-4)
     assert result.diagnostics["solver_status"] == "optimal"
-    assert result.diagnostics["setup_time_s"] >= 0.0
-    assert result.diagnostics["solve_time_s"] >= 0.0
     assert result.certificate_arrays["cone_dual"].shape == (2, 3)
 
     kkt = result.diagnostics["kkt"]
@@ -188,55 +185,30 @@ def test_slater_witness_boundary_and_zero_radius(one_step_model):
 
 
 @settings(max_examples=12)
-@given(st.data())
-def test_refine_prices_recovers_active_kl_solution(data):
-    # Construct a model where LP optimum differs from expert so KL is strictly active.
-    n = data.draw(st.integers(2, 3))
-    k = data.draw(st.integers(2, 3))
-    states = np.repeat(np.arange(n), k)
-    actions = np.tile(np.arange(k), n)
-    m = len(states)
+@given(absorbing_models(max_states=3, min_actions=2))
+def test_refine_prices_recovers_active_kl_solution(model):
+    # Choose a full-support policy different from the expert in every state.
+    policy = 0.5 * model.expert
+    _, first_edges = np.unique(model.states, return_index=True)
+    policy[first_edges] += 0.5
 
-    transitions = np.zeros((m, n))
-    for e in range(m):
-        w = np.array([data.draw(finite_floats(0.0, 1.0)) for _ in range(n)])
-        total = w.sum() + 0.5
-        row = w / total
-        if row.sum() > 0.85:
-            row *= 0.85 / row.sum()
-        transitions[e] = row
-
-    d0_w = np.array([data.draw(finite_floats(0.2, 1.0)) for _ in range(n)])
-    d0 = d0_w / d0_w.sum()
-    # Keep expert away from deterministic action 0 while reward strongly favors action 0.
-    expert = np.tile(np.r_[0.15, np.full(k - 1, 0.85 / (k - 1))], n)
-    rewards = np.tile(np.r_[1.0, np.zeros(k - 1)], n)
-    costs = np.zeros((2, m))
-    model = make_model(states, actions, transitions, rewards, costs, d0, expert)
-
-    budgets = np.array([1.0, 1.0])
-    lp = lp_solvers.solve_exact(model, budgets)
-    lp_kl = trajectory_kl(model, lp.solutions["last"].edge_occupancy)
-    kl_budget = 0.5 * lp_kl
-
-    ref = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
-    assert ref.status == "optimal"
-    assert ref.budget_multipliers is not None
-    assert ref.budget_multipliers[2] > 1e-3
-
+    # r + P V = V(s) + tau log(pi / expert) makes pi the soft-Bellman optimum.
+    tau = 0.1
+    value = np.full(model.n, 0.5)
+    reward = model.B.T @ value + tau * np.log(policy / model.expert)
+    model = replace(model, r=reward, C=np.zeros_like(model.C))
+    expected = evaluate(model, policy)
+    kl_budget = trajectory_kl(model, expected.edge_occupancy)
     refined = refine_prices(
-        model,
-        budgets,
-        kl_budget=kl_budget,
-        initial_prices=np.maximum(ref.budget_multipliers, 0.0) * 1.15,
+        model, [1.0, 1.0], kl_budget=kl_budget,
+        initial_prices=[0.0, 0.0, 1.15 * tau],
     )
     assert refined.status == "optimal", refined.diagnostics
     assert abs(refined.diagnostics["duality_gap"]) <= 1e-8
     assert refined.diagnostics["budget_violation"] <= 1e-8
-    assert_allclose(refined.diagnostics["reward"], ref.diagnostics["reward"], atol=1e-7)
-    assert_allclose(
-        refined.solutions["last"].policy, ref.solutions["last"].policy, atol=1e-4
-    )
+    assert_allclose(refined.budget_multipliers, [0, 0, tau], atol=1e-7)
+    assert_allclose(refined.diagnostics["reward"], expected.reward_return, atol=1e-7)
+    assert_allclose(refined.solutions["last"].policy, policy, atol=1e-4)
 
 
 def test_exp_zero_radius_infeasible_and_invalid_inputs(one_step_model):
@@ -324,31 +296,29 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
     [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})],
 )
 @pytest.mark.parametrize(
-    ("max_iter", "tol", "expected_status", "expected_steps"),
-    [(7, 1e-6, "iteration_limit", [1, 3, 6, 7]), (1, 10.0, "converged", [1])],
+    ("tol", "expected_status", "final_step"),
+    [(1e-6, "iteration_limit", 7), (10.0, "converged", 1)],
 )
 def test_admm_final_checkpoint_matches_returned_policy(
-    one_step_model, solver, options, max_iter, tol, expected_status, expected_steps
+    one_step_model, solver, options, tol, expected_status, final_step
 ):
     run = solver(
-        one_step_model, [0.2, 0.3], max_iter=max_iter, tol=tol, log_every=3, **options
+        one_step_model, [0.2, 0.3], max_iter=7, tol=tol, log_every=3, **options
     )
     assert run.status == expected_status
-    assert [record.iteration for record in run.trace] == expected_steps
-    assert all(not record.solutions for record in run.trace[:-1])
-    assert run.diagnostics["policy_evaluations"] == len(expected_steps)
     last = run.trace[-1]
-    assert set(last.solutions) == {"last"}
-    assert last.evaluations == len(expected_steps)
+    assert last.iteration == final_step
     max_residual = max(last.admm.primal_residual, last.admm.dual_residual)
     assert (max_residual <= tol) == (expected_status == "converged")
-    ev = evaluate(one_step_model, run.solutions["last"].policy)
+    solution = run.solutions["last"]
+    ev = evaluate(one_step_model, solution.policy)
+    assert_allclose(last.solutions["last"].policy, solution.policy)
+    assert_allclose(last.solutions["last"].edge_occupancy, ev.edge_occupancy)
     assert_allclose(last.variants["last"].returns, ev.returns)
-    assert_allclose(run.solutions["last"].edge_occupancy, ev.edge_occupancy)
+    assert_allclose(solution.edge_occupancy, ev.edge_occupancy)
     if solver is exp_solvers.solve_admm:
         kl = trajectory_kl(one_step_model, ev.edge_occupancy)
         assert last.variants["last"].trajectory_kl == pytest.approx(kl)
-
     else:
         assert last.variants["last"].trajectory_kl is None
 

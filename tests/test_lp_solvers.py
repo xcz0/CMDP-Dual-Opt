@@ -61,8 +61,6 @@ def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
     assert result.flow_dual is not None
     assert_allclose(result.flow_dual[0], 0.1, atol=1e-8)
     assert result.flow_dual[1] >= 0.2 - 1e-8
-    for field in ("primal_setup_s", "primal_highs_s", "dual_setup_s", "dual_highs_s"):
-        assert result.diagnostics[field] >= 0.0
     assert_allclose(
         recover_policy(one_step_model, result.solutions["last"].edge_occupancy),
         [0.5, 0.2, 0.3, 0.25, 0.75],

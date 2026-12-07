@@ -21,7 +21,7 @@
 
 ## 开发环境与测试
 
-需要 Python 3.12+。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
+需要 Python 3.12+（核心依赖为 `numpy`、`scipy`、`clarabel`、`pandas`、`matplotlib`）。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
 
 ```bash
 uv sync

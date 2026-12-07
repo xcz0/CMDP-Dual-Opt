@@ -1,275 +1,307 @@
-"""Render LP-vs-EXP benchmark comparisons and trajectory-KL frontier figures."""
+"""Render side-by-side LP vs. EXP last-iterate stability benchmark figures."""
 
-from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
+import pandas as pd
+from matplotlib.artist import Artist
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 
 from .._types import PathLike
-from .style import GRID_ALPHA, bool_column, float_column, save_figure
-
-_COLOR_FRONTIER = "#136e75"
-_COLOR_DOCTOR = "#934d27"
-_COLOR_DOCTOR_BAR = "#a7582e"
-_COLOR_LP = "#333333"
-_COLOR_LP_BAR = "#55566f"
-_COLOR_KNEE = "#77717b"
-
-_BUDGET_UNITS = (
-    "High-SOFA steps",
-    "Weighted dose steps",
-    "Trajectory KL (nat)",
+from ..solvers import FEASIBILITY_TOL
+from .data import EXP_METHODS, TableInput, prepare_exp_trace
+from .frontier import plot_kl_frontier
+from .theme import (
+    PALETTE,
+    configure_symlog_x,
+    configure_symlog_y,
+    figure_legend,
+    publication_context,
+    save_figure,
+    set_panel_title,
+    shade_feasibility_region,
+    style_axes,
 )
+
+_METHOD_COLORS: dict[str, str] = {
+    "NPG-PD": PALETTE["blue"],
+    "ADMM": PALETTE["vermilion"],
+}
+
+_PROBLEM_TITLES: dict[str, str] = {
+    "LP": "Clinical LP",
+    "EXP": "Trajectory-KL EXP",
+}
 
 
 @dataclass(frozen=True)
 class _ExpPanelSpec:
     filename: str
-    title: str
     fields: tuple[str, ...]
-    labels: tuple[str, ...]
-    is_multipliers: bool = False
+    short_names: tuple[str, ...]
+    ylabels: tuple[str, ...]
+    kind: Literal["gap", "deviation", "multipliers"]
 
 
-_EXP_PANEL_SPECS = (
+_EXP_PANEL_SPECS: tuple[_ExpPanelSpec, ...] = (
     _ExpPanelSpec(
-        "duality_gap.png",
-        "Fixed-price Bellman bound minus last policy reward "
-        "(dots indicate feasibility)",
-        ("duality_gap",),
-        ("Signed gap",),
+        filename="duality_gap.png",
+        fields=("duality_gap",),
+        short_names=("signed Bellman gap",),
+        ylabels=(r"Signed gap $g(\lambda_+) - J_R(\pi)$",),
+        kind="gap",
     ),
     _ExpPanelSpec(
-        "budget_deviations.png",
-        "Last policy cost minus budget",
-        ("violation1", "violation2", "violation_kl"),
-        _BUDGET_UNITS,
+        filename="budget_deviations.png",
+        fields=("violation1", "violation2", "violation_kl"),
+        short_names=("high-SOFA", "high-dose", "path KL"),
+        ylabels=(
+            r"SOFA $J_{\mathrm{SOFA}} - d_{\mathrm{SOFA}}$",
+            r"Dose $J_{\mathrm{dose}} - d_{\mathrm{dose}}$",
+            r"Path KL $J_{\mathrm{KL}} - d_{\mathrm{KL}}$ (nat)",
+        ),
+        kind="deviation",
     ),
     _ExpPanelSpec(
-        "multipliers.png",
-        "Budget prices at the last iterate",
-        ("lambda1", "lambda2", "tau"),
-        tuple("Price / " + unit for unit in _BUDGET_UNITS),
-        is_multipliers=True,
+        filename="multipliers.png",
+        fields=("lambda1", "lambda2", "tau"),
+        short_names=("SOFA price", "dose price", "KL temperature"),
+        ylabels=(
+            r"SOFA price $\lambda_{\mathrm{SOFA}}$ (/step)",
+            r"Dose price $\lambda_{\mathrm{dose}}$ (/step)",
+            r"KL temperature $\tau$ (/nat)",
+        ),
+        kind="multipliers",
     ),
 )
 
 
 def _render_exp_benchmark_figure(
     spec: _ExpPanelSpec,
-    groups: Mapping[tuple[str, str], list[Mapping[str, Any]]],
+    last_df: pd.DataFrame,
     references: Mapping[str, Mapping[str, Any]],
 ) -> Figure:
-    fig = Figure(figsize=(10, 3 * len(spec.fields) + 1), layout="constrained")
-    axes = fig.subplots(len(spec.fields), 2, squeeze=False, sharex=True, sharey="row")
-    for column, problem in enumerate(("LP", "EXP")):
-        axes[0, column].set_title(problem)
-        for i, (field, label) in enumerate(zip(spec.fields, spec.labels, strict=True)):
-            ax = axes[i, column]
-            if problem == "LP" and i == 2:
-                ax.set_axis_off()
-                continue
-            for method, color in (("NPG-PD", "C0"), ("ADMM", "C1")):
-                points = groups.get((problem, method), [])
-                if not points:
-                    continue
-                steps = float_column(points, "updates")
-                values = float_column(points, field)
-                ax.plot(steps, values, color=color, label=method, lw=1.4)
-                if field == "duality_gap":
-                    feasible = bool_column(points, "feasible")
-                    ax.scatter(steps[feasible], values[feasible], color=color, s=6)
-            if not any(groups.get((problem, m)) for m in ("NPG-PD", "ADMM")):
+    nrows = len(spec.fields)
+    fig = Figure(
+        figsize=(9.8, 4.1 if nrows == 1 else 8.2),
+        layout="constrained",
+    )
+    gs = fig.add_gridspec(nrows, 2)
+
+    by_problem = {
+        problem: (
+            last_df.loc[last_df["problem"] == problem]
+            if not last_df.empty and "problem" in last_df.columns
+            else pd.DataFrame()
+        )
+        for problem in ("LP", "EXP")
+    }
+    max_updates = (
+        float(last_df["updates"].to_numpy(dtype=float).max())
+        if not last_df.empty and "updates" in last_df.columns
+        else 50.0
+    )
+
+    handles: list[Artist] = []
+    labels: list[str] = []
+    has_feasible_dots = False
+    has_reference_line = False
+    panel_idx = 0
+
+    for row_idx, (field, short_name, ylabel) in enumerate(
+        zip(spec.fields, spec.short_names, spec.ylabels, strict=True)
+    ):
+        row_axes: dict[str, Axes] = {}
+        if row_idx < 2:
+            ax_lp = fig.add_subplot(gs[row_idx, 0])
+            ax_exp = fig.add_subplot(gs[row_idx, 1], sharey=ax_lp)
+            ax_exp.tick_params(labelleft=False)
+            row_axes["LP"] = ax_lp
+            row_axes["EXP"] = ax_exp
+        else:
+            # Row 3 (trajectory KL) exists only for EXP: keep an independent y-axis
+            # with full left tick labels instead of suppressing ticks via sharey.
+            row_axes["EXP"] = fig.add_subplot(gs[row_idx, 1])
+
+        # Compute combined row values so shared LP/EXP panels cover both series cleanly.
+        row_values_list: list[np.ndarray] = []
+        for problem in row_axes:
+            prob_df = by_problem[problem]
+            if not prob_df.empty and field in prob_df.columns:
+                vals = np.asarray(
+                    pd.to_numeric(prob_df[field], errors="coerce"),
+                    dtype=float,
+                )
+                row_values_list.append(vals[np.isfinite(vals)])
+        combined_vals = (
+            np.concatenate(row_values_list)
+            if row_values_list
+            else np.empty(0, dtype=float)
+        )
+
+        for problem, ax in row_axes.items():
+            prob_df = by_problem[problem]
+            present_methods = (
+                [m for m in EXP_METHODS if m in set(prob_df["method"].tolist())]
+                if not prob_df.empty
+                else []
+            )
+
+            if present_methods and field in prob_df.columns:
+                for method in present_methods:
+                    sub = prob_df.loc[prob_df["method"] == method]
+                    if sub.empty:
+                        continue
+                    x_vals = sub["updates"].to_numpy(dtype=float)
+                    y_vals = sub[field].to_numpy(dtype=float)
+                    if not np.isfinite(y_vals).any():
+                        continue
+                    color = _METHOD_COLORS[method]
+                    lw = 1.45 if method == "NPG-PD" else 1.25
+                    ax.plot(
+                        x_vals,
+                        y_vals,
+                        color=color,
+                        lw=lw,
+                        alpha=0.90,
+                        zorder=3,
+                    )
+                    handles.append(Line2D([0], [0], color=color, lw=1.5))
+                    labels.append(method)
+
+                    if spec.kind == "gap" and "feasible" in sub.columns:
+                        feas = sub.loc[sub["feasible"]]
+                        if not feas.empty:
+                            has_feasible_dots = True
+                            ax.scatter(
+                                feas["updates"].to_numpy(dtype=float),
+                                feas[field].to_numpy(dtype=float),
+                                s=18,
+                                color=color,
+                                edgecolors="white",
+                                linewidths=0.35,
+                                zorder=5,
+                            )
+            else:
+                status = str(references.get(problem, {}).get("status", "unavailable"))
                 ax.text(
                     0.5,
                     0.5,
-                    references[problem]["status"] + " (no iterates)",
+                    f"{status} (no iterates)",
                     transform=ax.transAxes,
                     ha="center",
+                    va="center",
+                    color="#475569",
                 )
-            if spec.is_multipliers:
-                prices = references[problem]["prices"]
-                if prices is not None:
-                    ax.axhline(prices[i], color=".4", ls=":", label="Reference price")
-            else:
-                ax.axhline(0, color=".6", lw=0.6)
-                ax.set_yscale("symlog", linthresh=1e-8)
-            ax.grid(alpha=GRID_ALPHA)
-            ax.set(xlabel="Updates", ylabel=label)
-            ax.set_xscale("symlog", linthresh=50)
 
-    fig.suptitle(spec.title)
-    handles, names = axes[0, 1].get_legend_handles_labels()
-    if not names:
-        handles, names = axes[0, 0].get_legend_handles_labels()
-    if names:
-        fig.legend(handles, names, loc="outside lower center", ncols=len(names))
+            if spec.kind == "multipliers":
+                prices = references.get(problem, {}).get("prices")
+                if prices is not None and row_idx < len(prices):
+                    has_reference_line = True
+                    ax.axhline(
+                        float(prices[row_idx]),
+                        color=PALETTE["charcoal"],
+                        ls="--",
+                        lw=1.0,
+                        alpha=0.85,
+                        zorder=2,
+                    )
+            else:
+                configure_symlog_y(
+                    ax,
+                    combined_vals,
+                    linthresh=FEASIBILITY_TOL,
+                )
+                if spec.kind == "deviation":
+                    shade_feasibility_region(ax, tol=FEASIBILITY_TOL)
+                else:
+                    ax.axhspan(
+                        -FEASIBILITY_TOL,
+                        FEASIBILITY_TOL,
+                        color="#CBD5E1",
+                        alpha=0.22,
+                        lw=0,
+                        zorder=0,
+                    )
+                    ax.axhline(0.0, color="#475569", lw=0.75, alpha=0.75, zorder=1)
+
+            configure_symlog_x(ax, max_updates, linthresh=10.0)
+            style_axes(ax)
+
+            title = (
+                f"{_PROBLEM_TITLES[problem]} ({'two budgets' if problem == 'LP' else 'three budgets'})"
+                if nrows == 1
+                else f"{_PROBLEM_TITLES[problem]}: {short_name}"
+            )
+            set_panel_title(ax, title, panel_index=panel_idx)
+            panel_idx += 1
+
+            show_ylabel = (problem == "LP") or (row_idx == 2)
+            ax.set_ylabel(ylabel if show_ylabel else "")
+
+            is_column_bottom = (problem == "LP" and row_idx == min(nrows - 1, 1)) or (
+                problem == "EXP" and row_idx == nrows - 1
+            )
+            if is_column_bottom:
+                ax.set_xlabel("Updates")
+            else:
+                ax.set_xlabel("")
+                ax.tick_params(labelbottom=False)
+
+    if spec.kind == "gap" and has_feasible_dots:
+        handles.append(
+            Line2D(
+                [0],
+                [0],
+                marker="o",
+                linestyle="none",
+                markerfacecolor=PALETTE["slate"],
+                markeredgecolor="white",
+                markeredgewidth=0.4,
+                markersize=5.2,
+            )
+        )
+        labels.append(r"Feasible checkpoint ($\leq 10^{-8}$)")
+    elif spec.kind == "deviation":
+        handles.append(Line2D([0], [0], color=PALETTE["teal"], lw=1.0, ls="--"))
+        labels.append(r"Feasibility bound ($\leq 10^{-8}$)")
+    elif spec.kind == "multipliers" and has_reference_line:
+        handles.append(Line2D([0], [0], color=PALETTE["charcoal"], lw=1.05, ls="--"))
+        labels.append("Reference price")
+
+    figure_legend(fig, handles, labels, ncols=4, frameon=False)
     return fig
 
 
 def plot_exp_benchmark(
-    rows: Iterable[Mapping[str, Any]],
+    rows: TableInput,
     references: Mapping[str, Mapping[str, Any]],
     out_dir: PathLike,
+    *,
+    formats: Sequence[str] = ("png",),
 ) -> tuple[Path, ...]:
-    """Side-by-side LP/EXP last iterates, with signed gaps and native budget units."""
-    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
-    for row in rows:
-        if row["variant"] == "last":
-            groups[(row["problem"], row["method"])].append(row)
-    return tuple(
-        save_figure(
-            _render_exp_benchmark_figure(spec, groups, references),
-            out_dir,
-            spec.filename,
-        )
-        for spec in _EXP_PANEL_SPECS
-    )
-
-
-def _frontier_figure(
-    frontier: Sequence[Mapping[str, Any]], summary: Mapping[str, Any]
-) -> Figure:
-    fig = Figure(figsize=(8, 4.6), layout="constrained")
-    ax = fig.subplots()
-    ax.plot(
-        float_column(frontier, "trajectory_kl"),
-        100 * float_column(frontier, "reward"),
-        "o-",
-        ms=4,
-        color=_COLOR_FRONTIER,
-        label="Feasible frontier",
-    )
-    for key, label, marker, color in (
-        ("safe_doctor", "Safe clinician (reference)", "X", _COLOR_DOCTOR),
-        ("clinical_lp", "Clinical LP", "s", _COLOR_LP),
-    ):
-        ref = summary[key]
-        if ref["trajectory_kl"] is not None:
-            ax.scatter(
-                ref["trajectory_kl"],
-                100 * ref["reward"],
-                marker=marker,
-                s=65,
-                color=color,
-                label=label,
-                zorder=4,
+    """Render side-by-side LP/EXP last-iterate stability figures."""
+    last_df = prepare_exp_trace(rows)
+    with publication_context():
+        return tuple(
+            save_figure(
+                _render_exp_benchmark_figure(spec, last_df, references),
+                out_dir,
+                spec.filename,
+                formats=formats,
             )
-    candidate = summary["knee_refined"]
-    if candidate is not None:
-        ax.axvline(
-            candidate["trajectory_kl"],
-            ls="--",
-            lw=1.2,
-            color=_COLOR_KNEE,
-            label=f"Chord-distance candidate ({candidate['kl_budget']:g} nat)",
+            for spec in _EXP_PANEL_SPECS
         )
-    ax.set(
-        xlabel="Achieved trajectory KL (nat per episode)",
-        ylabel="Model survival (%)",
-    )
-    ax.grid(axis="y", alpha=GRID_ALPHA)
-    ax.legend(frameon=False)
-    return fig
 
 
-def _optional_float(value: Any) -> float | None:
-    if value is None or value == "":
-        return None
-    return float(value)
-
-
-def _state_actions_figure(
-    frontier: Sequence[Mapping[str, Any]],
-    profiles: Sequence[Mapping[str, Any]],
-    summary: Mapping[str, Any],
-) -> Figure:
-    fig = Figure(figsize=(9, 6.1), layout="constrained")
-    axes = fig.subplots(2, 2, squeeze=False)
-    sources = (
-        ("safe_doctor", "Safe clinician", _COLOR_DOCTOR_BAR),
-        ("frontier", "KL-constrained policy", _COLOR_FRONTIER),
-        ("clinical_lp", "Clinical LP", _COLOR_LP_BAR),
-    )
-    for col, (raw_state, raw_action) in enumerate(summary["targets"]):
-        state, focus_action = int(raw_state), int(raw_action)
-        state_rows = [r for r in profiles if int(r["state"]) == state]
-        actions = sorted({int(r["action"]) for r in state_rows})
-        positions = np.arange(len(actions))
-        ax, trend = axes[:, col]
-        for i, (key, label, color) in enumerate(sources):
-            reference = {
-                int(r["action"]): float(r["probability"])
-                for r in state_rows
-                if r["source"] == key
-                and (key != "frontier" or _optional_float(r["kl_budget"]) == 1.0)
-            }
-            if reference:
-                ax.bar(
-                    positions + (i - 1) * 0.25,
-                    [100 * reference[a] for a in actions],
-                    0.25,
-                    label=label,
-                    color=color,
-                )
-                if key != "frontier":
-                    trend.axhline(
-                        100 * reference.get(focus_action, 0.0),
-                        ls="--",
-                        lw=1.3,
-                        color=color,
-                    )
-        ax.set(
-            title=f"State {state} at 1 nat",
-            xlabel="Safe action",
-            xticks=positions,
-            xticklabels=[str(a) for a in actions],
-            ylim=(0, 105),
-        )
-        by_radius = {
-            _optional_float(r["kl_budget"]): float(r["probability"])
-            for r in state_rows
-            if r["source"] == "frontier" and int(r["action"]) == focus_action
-        }
-        trend.plot(
-            float_column(frontier, "trajectory_kl"),
-            [100 * by_radius.get(float(r["kl_budget"]), 0.0) for r in frontier],
-            "o-",
-            ms=3.5,
-            color=_COLOR_FRONTIER,
-        )
-        trend.set(
-            title=f"Action {focus_action}",
-            xlabel="Achieved trajectory KL (nat per episode)",
-        )
-        for panel in (ax, trend):
-            panel.grid(axis="y", alpha=GRID_ALPHA)
-            panel.set_axisbelow(True)
-            if col == 0:
-                panel.set_ylabel("Action probability (%)")
-
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside lower center", ncols=3, frameon=False)
-    return fig
-
-
-def plot_kl_frontier(
-    rows: Iterable[Mapping[str, Any]],
-    profiles: Sequence[Mapping[str, Any]],
-    summary: Mapping[str, Any],
-    out_dir: PathLike,
-) -> tuple[Path, Path]:
-    """Plot survival against achieved path KL and full focus-state distributions."""
-    frontier = [r for r in rows if r["status"] == "optimal"]
-    return (
-        save_figure(_frontier_figure(frontier, summary), out_dir, "frontier.png"),
-        save_figure(
-            _state_actions_figure(frontier, profiles, summary),
-            out_dir,
-            "state_actions.png",
-        ),
-    )
+__all__ = [
+    "_EXP_PANEL_SPECS",
+    "_render_exp_benchmark_figure",
+    "plot_exp_benchmark",
+    "plot_kl_frontier",
+]

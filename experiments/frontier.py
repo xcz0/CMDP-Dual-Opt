@@ -7,7 +7,12 @@ from typing import Any
 
 import numpy as np
 
-from icu_sepsis_cmdp.analysis import chord_knee, frontier_policy_metrics, solve_kl_frontier_point, solve_local_action_caps
+from icu_sepsis_cmdp.analysis import (
+    chord_knee,
+    frontier_policy_metrics,
+    solve_kl_frontier_point,
+    solve_local_action_caps,
+)
 from icu_sepsis_cmdp.analysis import state_action_profiles
 from icu_sepsis_cmdp.core import Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
@@ -23,6 +28,7 @@ from . import (
     require_undiscounted,
     run_config,
     run_standalone,
+    to_dataframe,
     write_csv,
     write_json,
 )
@@ -231,13 +237,14 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         targets=targets,
         budget_factor=args.budget_factor,
     )
-    write_csv(out / "frontier.csv", rows)
-    write_csv(out / "state_profiles.csv", profiles)
-    write_csv(
-        out / "local_caps.csv",
-        local,
-        columns=None if local else ["limited_states", "status"],
+    frontier_df = to_dataframe(rows)
+    profiles_df = to_dataframe(profiles)
+    local_df = to_dataframe(
+        local, columns=None if local else ["limited_states", "status"]
     )
+    write_csv(out / "frontier.csv", frontier_df)
+    write_csv(out / "state_profiles.csv", profiles_df)
+    write_csv(out / "local_caps.csv", local_df)
     write_json(
         out / "summary.json",
         dict(
@@ -247,7 +254,7 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
             **summary,
         ),
     )
-    plot_kl_frontier(rows, profiles, summary, out)
+    plot_kl_frontier(frontier_df, profiles_df, summary, out)
     print(f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out})")
     if any(row["status"] not in ("optimal", "infeasible") for row in rows):
         raise SystemExit("Unverified scan points are recorded in frontier.csv")

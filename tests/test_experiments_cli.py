@@ -1,6 +1,7 @@
 """End-to-end CLI smoke tests for unified `python -m experiments` subcommands."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from experiments import main, read_csv, read_json
@@ -96,8 +97,9 @@ def test_clinical_trajectory_and_frontier_cli_with_plot_only(make_loader_dir, tm
             "1",
         ]
     )
-    trace_rows = read_csv(clin_out / "trace.csv")
-    assert tuple(trace_rows[0].keys()) == TRACE_COLUMNS
+    trace_df = read_csv(clin_out / "trace.csv")
+    assert isinstance(trace_df, pd.DataFrame)
+    assert tuple(trace_df.columns) == TRACE_COLUMNS
     for fig in (
         "convergence.png",
         "budget_deviations.png",

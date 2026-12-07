@@ -1,7 +1,6 @@
 """Shared CLI options, argument validators, metadata builders, and artifact I/O."""
 
 import argparse
-import csv
 import json
 import platform
 from collections.abc import Callable, Mapping, Sequence
@@ -11,10 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import scipy
 
 from icu_sepsis_cmdp.data import LoadedSepsisModel, load_model
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
+
+type TableInput = pd.DataFrame | Sequence[Mapping[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -124,34 +126,46 @@ def run_standalone(spec: CommandSpec, argv: Sequence[str] | None = None) -> None
     spec.run(args, cli)
 
 
+def to_dataframe(
+    rows: TableInput,
+    *,
+    columns: Sequence[str] | None = None,
+) -> pd.DataFrame:
+    """Convert a DataFrame or sequence of row mappings into a DataFrame."""
+    if columns is None:
+        return rows.copy() if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
+    col_list = list(columns)
+    allowed = set(col_list)
+    if isinstance(rows, pd.DataFrame):
+        extra = set(rows.columns) - allowed
+        if extra:
+            raise ValueError(f"Unexpected columns: {sorted(extra)}")
+        return rows.reindex(columns=col_list)
+    extra = {k for row in rows for k in row if k not in allowed}
+    if extra:
+        raise ValueError(f"Unexpected columns: {sorted(extra)}")
+    return pd.DataFrame(rows, columns=col_list)
+
+
 def write_csv(
     path: Path,
-    rows: Sequence[Mapping[str, Any]],
+    rows: TableInput,
     *,
     columns: Sequence[str] | None = None,
 ) -> None:
-    """Write dictionary rows to a UTF-8 CSV file, creating parent directories."""
+    """Write a DataFrame or row mappings to a UTF-8 CSV file, creating parent directories."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = (
-        list(dict.fromkeys(k for row in rows for k in row))
-        if columns is None
-        else list(columns)
-    )
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
+    to_dataframe(rows, columns=columns).to_csv(path, index=False, encoding="utf-8")
 
 
-def write_trace(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+def write_trace(path: Path, rows: TableInput) -> None:
     """Write unified 32-column LP/EXP checkpoint trace rows to CSV."""
     write_csv(path, rows, columns=TRACE_COLUMNS)
 
 
-def read_csv(path: Path) -> list[dict[str, str]]:
-    """Read a UTF-8 CSV table into a list of string-keyed row dictionaries."""
-    with path.open(newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle))
+def read_csv(path: Path) -> pd.DataFrame:
+    """Read a UTF-8 CSV table into a pandas DataFrame."""
+    return pd.read_csv(path, encoding="utf-8")
 
 
 def write_json(path: Path, data: Any) -> None:

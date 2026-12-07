@@ -1,5 +1,6 @@
 """Declarative CVXPY exponential-cone solver (Clarabel backend) and Slater witness."""
 
+from dataclasses import dataclass
 from typing import Any
 
 import cvxpy as cp
@@ -49,13 +50,24 @@ _CVXPY_STATUS_MAP: dict[str, str] = {
 }
 
 
+@dataclass(kw_only=True)
+class _ConeSolveResult:
+    """Phase I needs occupancy and margin. Certification needs all conic variables."""
+
+    raw_status: str
+    problem: cp.Problem
+    occupancy: FloatArray | None = None
+    margin: float | None = None
+    conic: ConicSolution | None = None
+
+
 def _solve_cone(
     model: Model,
     support: FiniteKLSupport,
     limits: FloatArray,
     *,
     margin_scales: FloatArray | None = None,
-) -> tuple[str, cp.Problem, ConicSolution | None, FloatArray | None, float | None]:
+) -> _ConeSolveResult:
     """Formulate and solve the trajectory-KL exponential-cone program via CVXPY."""
     n, m = support.n_states, support.n_edges
     states, edge_ids = support.state_indices, np.arange(m)
@@ -78,40 +90,44 @@ def _solve_cone(
     problem = cp.Problem(objective, [flow_eq, marginal_eq, budget_ub, exp_cone])
     try:
         problem.solve(solver=cp.CLARABEL, verbose=False, **CLARABEL_OPTIONS)
-        raw_status = str(problem.status)
     except cp.SolverError:
-        return cp.SOLVER_ERROR, problem, None, None, None
+        return _ConeSolveResult(raw_status=cp.SOLVER_ERROR, problem=problem)
 
-    mu_val = None if mu.value is None else np.asarray(mu.value, dtype=float)
-    margin_val = (
-        None
-        if margin is None or margin.value is None
-        else float(np.asarray(margin.value, dtype=float).item())
+    result = _ConeSolveResult(
+        raw_status=str(problem.status),
+        problem=problem,
+        occupancy=None if mu.value is None else np.asarray(mu.value, dtype=float),
     )
+    if margin is not None:
+        if margin.value is not None:
+            result.margin = float(np.asarray(margin.value, dtype=float).item())
+        return result
+
+    cone_duals = exp_cone.dual_value
     if (
-        mu_val is None
+        result.occupancy is None
         or t.value is None
         or nu.value is None
         or flow_eq.dual_value is None
         or marginal_eq.dual_value is None
         or budget_ub.dual_value is None
-        or exp_cone.dual_value is None
+        or cone_duals is None
+        or any(component is None for component in cone_duals)
     ):
-        return raw_status, problem, None, mu_val, margin_val
+        return result
 
-    cone_dual = np.column_stack(
-        [np.asarray(comp, dtype=float) for comp in exp_cone.dual_value]
-    )
-    conic = ConicSolution(
-        mu=mu_val,
+    result.conic = ConicSolution(
+        mu=result.occupancy,
         t=np.asarray(t.value, dtype=float),
         nu=np.asarray(nu.value, dtype=float),
         flow_dual=np.asarray(flow_eq.dual_value, dtype=float),
         marginal_dual=np.asarray(marginal_eq.dual_value, dtype=float),
         prices=np.asarray(budget_ub.dual_value, dtype=float).copy(),
-        cone_dual=cone_dual,
+        cone_dual=np.column_stack(
+            [np.asarray(component, dtype=float) for component in cone_duals]
+        ),
     )
-    return raw_status, problem, conic, mu_val, margin_val
+    return result
 
 
 def _evaluate_slater_mixture(
@@ -182,22 +198,20 @@ def slater_witness(
     budget_arr = limits[:2]
     support = finite_kl_subgraph(model)
     scales = np.maximum(1.0, np.abs(limits))
-    raw_status, _, _, phase_mu, margin = _solve_cone(
-        model, support, limits, margin_scales=scales
-    )
-    report: dict[str, Any] = {"status": "unverified", "solver_status": raw_status}
+    phase = _solve_cone(model, support, limits, margin_scales=scales)
+    report: dict[str, Any] = {"status": "unverified", "solver_status": phase.raw_status}
     if (
-        raw_status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
-        or phase_mu is None
-        or margin is None
+        phase.raw_status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
+        or phase.occupancy is None
+        or phase.margin is None
     ):
         return report, {}
-    report["phase_margin"] = margin
-    if margin <= REFERENCE_TOL:
+    report["phase_margin"] = phase.margin
+    if phase.margin <= REFERENCE_TOL:
         return report, {}
 
     details, arrays = _evaluate_slater_mixture(
-        model, support, phase_mu, budget_arr, kl_budget, scales
+        model, support, phase.occupancy, budget_arr, kl_budget, scales
     )
     report.update(details)
     return report, arrays
@@ -215,15 +229,14 @@ def _zero_radius_exp_result(model: Model, limits: FloatArray) -> ExpResult:
 
 
 def _exp_diagnostics(
-    problem: cp.Problem,
-    raw_status: str,
+    result: _ConeSolveResult,
     support: FiniteKLSupport,
     limits: FloatArray,
-    conic: ConicSolution | None,
 ) -> dict[str, Any]:
+    problem, conic = result.problem, result.conic
     stats = problem.solver_stats
     diagnostics: dict[str, Any] = dict(
-        solver_status=raw_status,
+        solver_status=result.raw_status,
         iterations=None if stats is None else stats.num_iters,
         setup_time_s=problem.compilation_time,
         solve_time_s=None if stats is None else stats.solve_time,
@@ -231,7 +244,7 @@ def _exp_diagnostics(
     if conic is not None and np.isfinite(conic.prices).all():
         diagnostics["cone_prices"] = conic.prices.copy()
     if (
-        raw_status in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
+        result.raw_status in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
         and problem.value is not None
         and conic is not None
     ):
@@ -285,10 +298,11 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         return _zero_radius_exp_result(model, limits)
 
     support = finite_kl_subgraph(model)
-    raw_status, problem, conic, _, _ = _solve_cone(model, support, limits)
-    diagnostics = _exp_diagnostics(problem, raw_status, support, limits, conic)
-    if raw_status != cp.OPTIMAL or conic is None:
-        status = _CVXPY_STATUS_MAP.get(raw_status, "failed")
+    result = _solve_cone(model, support, limits)
+    diagnostics = _exp_diagnostics(result, support, limits)
+    conic = result.conic
+    if result.raw_status != cp.OPTIMAL or conic is None:
+        status = _CVXPY_STATUS_MAP.get(result.raw_status, "failed")
         return ExpResult(status=status, diagnostics=diagnostics)
 
     policy, evaluation, primal_ok = _recover_and_check_primal(

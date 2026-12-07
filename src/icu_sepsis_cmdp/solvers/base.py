@@ -138,6 +138,21 @@ def validate_relaxation(alpha: float) -> None:
         raise ValueError("alpha must lie in (0, 2)")
 
 
+def _admm_checkpoint_status(
+    iteration: int,
+    max_iter: int,
+    log_every: int,
+    residuals: AdmmResiduals,
+    tol: float,
+) -> tuple[str | None, bool]:
+    """Return the terminal status, if any, and whether to record this iterate."""
+    if residuals.primal_residual <= tol and residuals.dual_residual <= tol:
+        return "converged", True
+    if iteration == max_iter:
+        return "iteration_limit", True
+    return None, iteration == 1 or iteration % log_every == 0
+
+
 def record_admm_checkpoint(
     model: Model,
     timer: RunTimer,

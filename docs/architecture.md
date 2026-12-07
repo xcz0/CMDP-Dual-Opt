@@ -68,12 +68,12 @@ flowchart LR
 | `solvers/base.py` | 公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
 | `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、检查点行展开 `checkpoint_rows`、带对偶热启动的全轨迹认证 `certify_trace`、恢复策略复核与末窗振荡统计 |
-| `solvers/lp/exact.py` | HiGHS 对偶单纯形 LP、独立显式对偶验证与 `action_caps` 条件概率上限 |
+| `solvers/lp/exact.py` | 基于 CVXPY（SciPy HiGHS 对偶单纯形后端）的占有测度 LP、独立显式对偶 LP 验证与 `action_caps` 条件概率上限 |
 | `solvers/lp/{pd_pg,npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 4 个手写迭代求解器 |
-| `solvers/exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ExpResult`、`ConeLayout`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
+| `solvers/exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ExpResult`、`ConicSolution`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
 | `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
 | `solvers/exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
-| `solvers/exp/cone_exact.py` | Clarabel 指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
+| `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个手写迭代求解器（均记录双轨计时） |
 | `analysis/clinical.py` | 临床基线、单点预算求解和 LP 参考证书核验 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |

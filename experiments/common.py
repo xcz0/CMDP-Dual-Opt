@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import scipy
 import typer
+from typer.main import get_command
 
 from icu_sepsis_cmdp.data import LoadedSepsisModel, load_model
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
@@ -106,8 +107,13 @@ class ModelOptions:
 
 
 def create_app(*, help: str | None = None) -> typer.Typer:
-    """Construct a Typer CLI app without completion flags or sys.excepthook overrides."""
-    return typer.Typer(help=help, add_completion=False, pretty_exceptions_enable=False)
+    """Construct a CLI with the shared help flags and experiment options."""
+    return typer.Typer(
+        help=help,
+        context_settings={"help_option_names": ["-h", "--help"]},
+        add_completion=False,
+        pretty_exceptions_enable=False,
+    )
 
 
 def register_command(
@@ -161,12 +167,20 @@ def _is_value_token(token: str) -> bool:
 
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
-    """Normalize `--radii a b ...` and `--target s a` into single-value Typer flags."""
+    """Preserve path argument boundaries and frontier's multi-value option syntax."""
     tokens, out, i = list(argv), [], 0
     while i < len(tokens):
         tok = tokens[i]
         if tok == "--":
             out.extend(tokens[i:])
+            break
+        if (
+            tok in ("--data-dir", "--out-dir")
+            and i + 1 < len(tokens)
+            and not _is_value_token(tokens[i + 1])
+        ):
+            # Leave the option bare so Typer emits its usual missing-argument error.
+            out.append(tok)
             break
         if tok == "--radii":
             j = i + 1
@@ -201,7 +215,8 @@ def invoke_app(
     args = _normalize_argv(sys.argv[1:] if argv is None else argv)
     setattr(app, "_cmd_completed", False)
     try:
-        app(args=args, prog_name=prog_name)
+        # Typer.__call__ installs a process-wide exception hook, even for help.
+        get_command(app).main(args=args, prog_name=prog_name)
     except SystemExit as exc:
         if exc.code in (None, 0) and getattr(app, "_cmd_completed", False):
             return

@@ -1,4 +1,4 @@
-"""Shared domain helpers, cone layout, and analytic zero-radius case for EXP."""
+"""Shared domain helpers, conic solution container, and analytic zero-radius case for EXP."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
+from ...core import Evaluation, Model, evaluate, trajectory_kl
 from ..base import PolicySolution, SolverResult, budget_vector
 
 REFERENCE_TOL = 1e-8
@@ -21,43 +21,16 @@ class ExpResult(SolverResult):
 
 
 @dataclass(frozen=True)
-class ConeLayout:
-    """Primal and dual block boundaries on the reduced finite-KL support."""
+class ConicSolution:
+    """Primal and dual variables of the reduced trajectory-KL exponential-cone program."""
 
-    n_states: int
-    n_edges: int
-
-    @classmethod
-    def from_support(cls, support: FiniteKLSupport) -> "ConeLayout":
-        return cls(n_states=support.n_states, n_edges=support.n_edges)
-
-    @property
-    def n_primal(self) -> int:
-        return 2 * self.n_edges + self.n_states
-
-    @property
-    def n_eq(self) -> int:
-        return 2 * self.n_states
-
-    def split_primal(self, x: ArrayLike) -> tuple[FloatArray, FloatArray, FloatArray]:
-        """Split Clarabel primal vector into (mu, t, nu)."""
-        arr = np.asarray(x, dtype=float)
-        m = self.n_edges
-        mu, t, nu = np.split(arr, [m, 2 * m])
-        return mu, t, nu
-
-    def split_dual(
-        self, z: ArrayLike
-    ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-        """Split Clarabel dual vector into (flow_dual, marginal_dual, prices, cone)."""
-        arr = np.asarray(z, dtype=float)
-        n = self.n_states
-        flow_dual, marginal_dual, prices, cone = np.split(arr, [n, 2 * n, 2 * n + 3])
-        return flow_dual, marginal_dual, prices, cone
-
-    def prices(self, z: ArrayLike) -> FloatArray:
-        """Extract the three budget shadow prices from Clarabel's dual vector."""
-        return np.asarray(z, dtype=float)[self.n_eq : self.n_eq + 3]
+    mu: FloatArray
+    t: FloatArray
+    nu: FloatArray
+    flow_dual: FloatArray
+    marginal_dual: FloatArray
+    prices: FloatArray
+    cone_dual: FloatArray
 
 
 def within_reference_tol(errors: Sequence[float]) -> bool:

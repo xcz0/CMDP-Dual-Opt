@@ -2,7 +2,7 @@
 
 from .common import (
     REFERENCE_TOL,
-    ConeLayout,
+    ConicSolution,
     ExpResult,
     policy_metrics,
     trajectory_budgets,
@@ -22,7 +22,7 @@ from .admm import solve as solve_admm
 from .npg_pd import solve as solve_npg_pd
 
 __all__ = [
-    "ConeLayout",
+    "ConicSolution",
     "ExpResult",
     "REFERENCE_TOL",
     "certificates_within_tolerance",

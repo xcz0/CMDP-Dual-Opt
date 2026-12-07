@@ -1,15 +1,9 @@
-"""Reference Clarabel exponential-cone solver and Slater strict-feasibility witness."""
+"""Declarative CVXPY exponential-cone solver (Clarabel backend) and Slater witness."""
 
 from typing import Any
 
+import cvxpy as cp
 import numpy as np
-from clarabel.clarabel import (
-    DefaultSettings,
-    DefaultSolver,
-    ExponentialConeT,
-    NonnegativeConeT,
-    ZeroConeT,
-)
 from scipy import sparse
 from scipy.special import rel_entr
 
@@ -29,7 +23,7 @@ from .certificates import (
     verify_bellman_dual,
 )
 from .common import (
-    ConeLayout,
+    ConicSolution,
     ExpResult,
     REFERENCE_TOL,
     policy_metrics,
@@ -38,80 +32,97 @@ from .common import (
     zero_radius,
 )
 
-_CLARABEL_STATUS_MAP: dict[str, str] = {
-    "PrimalInfeasible": "infeasible",
-    "DualInfeasible": "unbounded",
-    "AlmostSolved": "inaccurate",
-    "AlmostPrimalInfeasible": "inaccurate",
-    "AlmostDualInfeasible": "inaccurate",
-    "InsufficientProgress": "inaccurate",
-    "MaxIterations": "iteration_limit",
-    "MaxTime": "time_limit",
+CLARABEL_OPTIONS: dict[str, Any] = {
+    "direct_solve_method": "qdldl",
+    "tol_gap_abs": 1e-9,
+    "tol_gap_rel": 1e-9,
+    "tol_feas": 1e-9,
+}
+
+_CVXPY_STATUS_MAP: dict[str, str] = {
+    cp.INFEASIBLE: "infeasible",
+    cp.UNBOUNDED: "unbounded",
+    cp.OPTIMAL_INACCURATE: "inaccurate",
+    cp.INFEASIBLE_INACCURATE: "inaccurate",
+    cp.UNBOUNDED_INACCURATE: "inaccurate",
+    cp.USER_LIMIT: "iteration_limit",
 }
 
 
-def _clarabel_settings() -> DefaultSettings:
-    settings = DefaultSettings()
-    settings.verbose = False
-    settings.direct_solve_method = "qdldl"
-    settings.tol_gap_abs = settings.tol_gap_rel = settings.tol_feas = 1e-9
-    return settings
-
-
-def _cone_problem(
+def _solve_cone(
     model: Model,
     support: FiniteKLSupport,
-    budgets: FloatArray,
-    kl_budget: float,
+    limits: FloatArray,
     *,
     margin_scales: FloatArray | None = None,
-) -> DefaultSolver:
-    """Build the Clarabel conic LP/EXP program on the finite-KL support."""
-    # Variables are (mu, t, nu) on reachable support, in per-episode units.
+) -> tuple[str, cp.Problem, ConicSolution | None, FloatArray | None, float | None]:
+    """Formulate and solve the trajectory-KL exponential-cone program via CVXPY."""
     n, m = support.n_states, support.n_edges
-    states = support.state_indices
-    edge_ids = np.arange(m)
+    states, edge_ids = support.state_indices, np.arange(m)
     incidence = sparse.csc_matrix((np.ones(m), (states, edge_ids)), shape=(n, m))
-    flow = sparse.hstack((support.flow, sparse.csc_matrix((n, m + n))))
-    marginal = sparse.hstack((incidence, sparse.csc_matrix((n, m)), -sparse.eye(n)))
-    clinical = sparse.hstack(
-        (sparse.csc_matrix(model.C[:, support.edges]), sparse.csc_matrix((2, m + n)))
-    )
-    kl_row = sparse.hstack(
-        (sparse.csc_matrix((1, m)), np.ones((1, m)), sparse.csc_matrix((1, n)))
-    )
-    # Clarabel uses b - A x in K. Each consecutive triple is (-t, mu, pi0 * nu).
-    columns = np.column_stack((m + edge_ids, edge_ids, 2 * m + states))
-    values = np.column_stack((np.ones(m), -np.ones(m), -support.prior))
-    exp_rows = sparse.csc_matrix(
-        (values.ravel(), (np.arange(3 * m), columns.ravel())), shape=(3 * m, 2 * m + n)
-    )
-    A = sparse.vstack((flow, marginal, clinical, kl_row, exp_rows), format="csc")
-    b = np.r_[support.d0, np.zeros(n), budgets, kl_budget, np.zeros(3 * m)]
-    q = np.r_[-model.r[support.edges], np.zeros(m + n)]
-    if margin_scales is not None:
-        # Phase I maximizes a free common margin; equalities and cone rows stay fixed.
-        margin_column = np.r_[np.zeros(2 * n), margin_scales, np.zeros(3 * m)]
-        A = sparse.hstack((A, margin_column[:, None]), format="csc")
-        q = np.r_[np.zeros_like(q), -1.0]
+    ref_matrix = sparse.csc_matrix((support.prior, (edge_ids, states)), shape=(m, n))
+    clinical = sparse.csc_matrix(model.C[:, support.edges])
 
-    cones = [ZeroConeT(2 * n), NonnegativeConeT(3)]
-    cones.extend(ExponentialConeT() for _ in range(m))
-    return DefaultSolver(
-        sparse.csc_matrix((len(q), len(q))), q, A, b, cones, _clarabel_settings()
+    mu, t, nu = cp.Variable(m), cp.Variable(m), cp.Variable(n)
+    flow_eq = cp.matmul(support.flow, mu) == support.d0
+    marginal_eq = cp.matmul(incidence, mu) - nu == 0
+    budget_lhs = cp.hstack([cp.matmul(clinical, mu), cp.sum(t)])
+    margin = None if margin_scales is None else cp.Variable()
+    budget_ub = (
+        budget_lhs <= limits
+        if margin is None
+        else budget_lhs <= limits - margin * margin_scales
     )
+    objective = cp.Maximize(model.r[support.edges] @ mu if margin is None else margin)
+    exp_cone = cp.ExpCone(-t, mu, cp.matmul(ref_matrix, nu))
+    problem = cp.Problem(objective, [flow_eq, marginal_eq, budget_ub, exp_cone])
+    try:
+        problem.solve(solver=cp.CLARABEL, verbose=False, **CLARABEL_OPTIONS)
+        raw_status = str(problem.status)
+    except cp.SolverError:
+        return cp.SOLVER_ERROR, problem, None, None, None
+
+    mu_val = None if mu.value is None else np.asarray(mu.value, dtype=float)
+    margin_val = (
+        None
+        if margin is None or margin.value is None
+        else float(np.asarray(margin.value, dtype=float).item())
+    )
+    if (
+        mu_val is None
+        or t.value is None
+        or nu.value is None
+        or flow_eq.dual_value is None
+        or marginal_eq.dual_value is None
+        or budget_ub.dual_value is None
+        or exp_cone.dual_value is None
+    ):
+        return raw_status, problem, None, mu_val, margin_val
+
+    cone_dual = np.column_stack(
+        [np.asarray(comp, dtype=float) for comp in exp_cone.dual_value]
+    )
+    conic = ConicSolution(
+        mu=mu_val,
+        t=np.asarray(t.value, dtype=float),
+        nu=np.asarray(nu.value, dtype=float),
+        flow_dual=np.asarray(flow_eq.dual_value, dtype=float),
+        marginal_dual=np.asarray(marginal_eq.dual_value, dtype=float),
+        prices=np.asarray(budget_ub.dual_value, dtype=float).copy(),
+        cone_dual=cone_dual,
+    )
+    return raw_status, problem, conic, mu_val, margin_val
 
 
 def _evaluate_slater_mixture(
     model: Model,
     support: FiniteKLSupport,
-    phase_x: ArrayLike,
+    phase_mass: ArrayLike,
     budgets: FloatArray,
     kl_budget: float,
     scales: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    phase_mass = np.asarray(phase_x, dtype=float)[: support.n_edges]
-    mu = support.expand_occupancy(np.maximum(phase_mass, 0.0))
+    mu = support.expand_occupancy(np.maximum(np.asarray(phase_mass, dtype=float), 0.0))
     candidate = evaluate(model, recover_policy(model, mu))
     clinician = evaluate(model, model.expert)
     clinical_slack = budgets - candidate.cost_returns
@@ -171,22 +182,22 @@ def slater_witness(
     budget_arr = limits[:2]
     support = finite_kl_subgraph(model)
     scales = np.maximum(1.0, np.abs(limits))
-    phase = _cone_problem(
-        model, support, budget_arr, kl_budget, margin_scales=scales
-    ).solve()
-    report: dict[str, Any] = {
-        "status": "unverified",
-        "solver_status": str(phase.status),
-    }
-    if str(phase.status) not in ("Solved", "AlmostSolved"):
+    raw_status, _, _, phase_mu, margin = _solve_cone(
+        model, support, limits, margin_scales=scales
+    )
+    report: dict[str, Any] = {"status": "unverified", "solver_status": raw_status}
+    if (
+        raw_status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
+        or phase_mu is None
+        or margin is None
+    ):
         return report, {}
-    margin = float(phase.x[-1])
     report["phase_margin"] = margin
     if margin <= REFERENCE_TOL:
         return report, {}
 
     details, arrays = _evaluate_slater_mixture(
-        model, support, phase.x, budget_arr, kl_budget, scales
+        model, support, phase_mu, budget_arr, kl_budget, scales
     )
     report.update(details)
     return report, arrays
@@ -203,25 +214,35 @@ def _zero_radius_exp_result(model: Model, limits: FloatArray) -> ExpResult:
     )
 
 
-def _clarabel_diagnostics(solution: Any) -> tuple[str, dict[str, Any]]:
-    raw_status = str(solution.status)
+def _exp_diagnostics(
+    problem: cp.Problem,
+    raw_status: str,
+    support: FiniteKLSupport,
+    limits: FloatArray,
+    conic: ConicSolution | None,
+) -> dict[str, Any]:
+    stats = problem.solver_stats
     diagnostics: dict[str, Any] = dict(
         solver_status=raw_status,
-        iterations=solution.iterations,
-        solve_time_s=solution.solve_time,
+        iterations=None if stats is None else stats.num_iters,
+        setup_time_s=problem.compilation_time,
+        solve_time_s=None if stats is None else stats.solve_time,
     )
-    if np.isfinite([solution.r_prim, solution.r_dual]).all():
+    if conic is not None and np.isfinite(conic.prices).all():
+        diagnostics["cone_prices"] = conic.prices.copy()
+    if (
+        raw_status in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE)
+        and problem.value is not None
+        and conic is not None
+    ):
+        primal_obj = float(np.asarray(problem.value, dtype=float).item())
+        dual_obj = float(support.d0 @ conic.flow_dual + limits @ conic.prices)
         diagnostics.update(
-            solver_primal_residual=solution.r_prim,
-            solver_dual_residual=solution.r_dual,
+            primal_objective=primal_obj,
+            dual_objective=dual_obj,
+            solver_gap=abs(primal_obj - dual_obj),
         )
-    if raw_status in ("Solved", "AlmostSolved"):
-        diagnostics.update(
-            primal_objective=-solution.obj_val,
-            dual_objective=-solution.obj_val_dual,
-            solver_gap=abs(solution.obj_val - solution.obj_val_dual),
-        )
-    return raw_status, diagnostics
+    return diagnostics
 
 
 def _recover_and_check_primal(
@@ -229,10 +250,10 @@ def _recover_and_check_primal(
     support: FiniteKLSupport,
     budgets: FloatArray,
     kl_budget: float,
-    solution_x: FloatArray,
+    compact_mu: FloatArray,
     diagnostics: dict[str, Any],
 ) -> tuple[FloatArray, Evaluation, bool]:
-    mu = support.expand_occupancy(solution_x[: support.n_edges])
+    mu = support.expand_occupancy(compact_mu)
     negative_mass = max(0.0, -float(mu.min()))
     flow_residual = float(np.max(np.abs(model.B @ mu - model.d0)))
     policy = recover_policy(model, np.maximum(mu, 0.0))
@@ -264,19 +285,14 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         return _zero_radius_exp_result(model, limits)
 
     support = finite_kl_subgraph(model)
-    layout = ConeLayout.from_support(support)
-    solution = _cone_problem(model, support, budget_arr, kl_budget).solve()
-    raw_status, diagnostics = _clarabel_diagnostics(solution)
-    if raw_status != "Solved":
-        status = _CLARABEL_STATUS_MAP.get(raw_status, "failed")
+    raw_status, problem, conic, _, _ = _solve_cone(model, support, limits)
+    diagnostics = _exp_diagnostics(problem, raw_status, support, limits, conic)
+    if raw_status != cp.OPTIMAL or conic is None:
+        status = _CVXPY_STATUS_MAP.get(raw_status, "failed")
         return ExpResult(status=status, diagnostics=diagnostics)
 
-    primal_x = np.asarray(solution.x, dtype=float)
-    dual_z = np.asarray(solution.z, dtype=float)
-    prices = layout.prices(dual_z).copy()
-    diagnostics["cone_prices"] = prices
     policy, evaluation, primal_ok = _recover_and_check_primal(
-        model, support, budget_arr, kl_budget, primal_x, diagnostics
+        model, support, budget_arr, kl_budget, conic.mu, diagnostics
     )
     if not primal_ok:
         return ExpResult(status="inaccurate", diagnostics=diagnostics)
@@ -284,15 +300,13 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
     kkt, arrays = kkt_certificate(
         model,
         support,
-        layout,
         limits,
-        primal_x,
-        dual_z,
+        conic,
         evaluation,
         -diagnostics["budget_deviations"],
     )
     bellman_report, bellman_value, bellman_policy = verify_bellman_dual(
-        model, limits, policy, evaluation, prices, support=support
+        model, limits, policy, evaluation, conic.prices, support=support
     )
     diagnostics.update(kkt=kkt, bellman=bellman_report)
     if (
@@ -306,7 +320,7 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
     return ExpResult(
         status="optimal",
         solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
-        budget_multipliers=prices,
+        budget_multipliers=conic.prices,
         diagnostics=diagnostics,
         certificate_arrays=arrays,
     )

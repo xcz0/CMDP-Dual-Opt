@@ -1,10 +1,12 @@
 """Render clinical-LP benchmark and Pareto-frontier figures."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
+import seaborn as sns
 from matplotlib import colormaps, colors
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
@@ -16,43 +18,68 @@ from ..solvers import FEASIBILITY_TOL
 from .style import (
     GRID_ALPHA,
     LOG_FLOOR,
-    TraceSeries,
+    ClinicalTrace,
+    TableInput,
+    as_dataframe,
     bottom_legend,
-    float_column,
-    group_trace_series,
+    prepare_clinical_trace,
     save_figure,
+    trace_lineplot,
 )
 
 
-def _convergence_figure(series: list[TraceSeries], optimum: float) -> Figure:
+def _convergence_figure(trace: ClinicalTrace, optimum: float) -> Figure:
     fig = Figure(figsize=(10.8, 6), layout="constrained")
     by_step, by_time = fig.subplots(1, 2, sharey=True)
-    for line in series:
-        error = np.abs(float_column(line.rows, "reward") - optimum)
-        error = np.maximum(error, np.finfo(float).eps)
-        for ax, x in ((by_step, line.steps), (by_time, line.seconds)):
-            ax.semilogy(x, error, lw=1.7, **line.style)
+    data = trace.frame.assign(
+        abs_reward_error=np.maximum(
+            np.abs(trace.frame["reward"].to_numpy(dtype=float) - optimum),
+            np.finfo(float).eps,
+        )
+    )
+    for ax, x_col, keep_legend in (
+        (by_step, "updates", True),
+        (by_time, "core_s", False),
+    ):
+        trace_lineplot(
+            ax,
+            data,
+            x=x_col,
+            y="abs_reward_error",
+            trace=trace,
+            legend=keep_legend,
+            lw=1.7,
+        )
+        ax.set_yscale("log")
+        ax.grid(alpha=GRID_ALPHA)
     by_step.set(xlabel="Updates", ylabel="Absolute reward gap to LP")
     by_step.set_xscale("symlog", linthresh=10)
-    by_time.set_xlabel("Core update time (seconds)")
-    for ax in (by_step, by_time):
-        ax.grid(alpha=GRID_ALPHA)
+    by_time.set(xlabel="Core update time (seconds)", ylabel="")
     fig.suptitle("Convergence to the LP reward")
     bottom_legend(fig, by_step)
     return fig
 
 
-def _budget_figure(series: list[TraceSeries]) -> Figure:
+def _budget_figure(trace: ClinicalTrace) -> Figure:
     fig = Figure(figsize=(10.8, 6), layout="constrained")
     axes = fig.subplots(1, 2)
-    for ax, key, title in zip(
-        axes,
-        ("violation1", "violation2"),
-        ("High-SOFA exposure", "Weighted high-dose exposure"),
-        strict=True,
+    for idx, (ax, key, title) in enumerate(
+        zip(
+            axes,
+            ("violation1", "violation2"),
+            ("High-SOFA exposure", "Weighted high-dose exposure"),
+            strict=True,
+        )
     ):
-        for line in series:
-            ax.plot(line.steps, float_column(line.rows, key), lw=1.7, **line.style)
+        trace_lineplot(
+            ax,
+            trace.frame,
+            x="updates",
+            y=key,
+            trace=trace,
+            legend=(idx == 0),
+            lw=1.7,
+        )
         ax.axhline(0, color="0.25", ls="--", lw=1)
         ax.set(xlabel="Updates", ylabel="Expected cost minus budget", title=title)
         ax.set_xscale("symlog", linthresh=10)
@@ -62,18 +89,36 @@ def _budget_figure(series: list[TraceSeries]) -> Figure:
     return fig
 
 
-def _phase_figure(series: list[TraceSeries], ref: Mapping[str, Any]) -> Figure:
+def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
     fig = Figure(figsize=(10.8, 6), layout="constrained")
     dual, detail = fig.subplots(1, 2)
     p1, p2 = float(ref["lambda1"]), float(ref["lambda2"])
+    last_df = trace.frame.loc[~trace.frame["averaged"]]
+    endpoints = last_df.groupby("series", sort=False).tail(1)
     for ax in (dual, detail):
-        for line in series:
-            if line.averaged:
-                continue
-            first = float_column(line.rows, "lambda1")
-            second = float_column(line.rows, "lambda2")
-            ax.plot(first, second, lw=1.4, alpha=0.9, **line.style)
-            ax.scatter(first[-1], second[-1], color=line.color, s=22, zorder=3)
+        trace_lineplot(
+            ax,
+            last_df,
+            x="lambda1",
+            y="lambda2",
+            trace=trace,
+            legend=(ax is dual),
+            lw=1.4,
+            alpha=0.9,
+        )
+        if not endpoints.empty:
+            sns.scatterplot(
+                data=endpoints,
+                x="lambda1",
+                y="lambda2",
+                hue="series",
+                palette=trace.palette,
+                s=22,
+                edgecolor="none",
+                zorder=3,
+                legend=False,
+                ax=ax,
+            )
         ax.scatter(
             p1, p2, marker="*", s=120, color="black", zorder=4, label="LP reference"
         )
@@ -94,29 +139,40 @@ def _phase_figure(series: list[TraceSeries], ref: Mapping[str, Any]) -> Figure:
     return fig
 
 
-def _gap_figure(series: list[TraceSeries]) -> Figure:
+def _gap_figure(trace: ClinicalTrace) -> Figure:
     fig = Figure(figsize=(11, 6), layout="constrained")
     policy_gap, dual_error = fig.subplots(1, 2)
-    for line in series:
-        feasible = (
-            np.maximum(
-                float_column(line.rows, "violation1"),
-                float_column(line.rows, "violation2"),
-            )
-            <= FEASIBILITY_TOL
+    frame = trace.frame
+    feasible = (
+        np.maximum(
+            frame["violation1"].to_numpy(dtype=float),
+            frame["violation2"].to_numpy(dtype=float),
         )
-        signed = float_column(line.rows, "duality_gap")
-        certified = np.where(
+        <= FEASIBILITY_TOL
+    )
+    signed = frame["duality_gap"].to_numpy(dtype=float)
+    data = frame.assign(
+        certified_gap=np.where(
             feasible & (signed >= 0), np.maximum(signed, LOG_FLOOR), np.nan
+        ),
+        dual_error=np.maximum(
+            frame["dual_suboptimality"].to_numpy(dtype=float), LOG_FLOOR
+        ),
+    )
+    has_feasible = bool(data["certified_gap"].notna().any())
+    if has_feasible:
+        trace_lineplot(
+            policy_gap,
+            data,
+            x="updates",
+            y="certified_gap",
+            trace=trace,
+            legend=True,
+            marker=".",
+            ms=3,
+            lw=1.3,
         )
-        policy_gap.plot(line.steps, certified, marker=".", ms=3, lw=1.3, **line.style)
-        if not line.averaged:
-            dual_error.plot(
-                line.steps,
-                np.maximum(float_column(line.rows, "dual_suboptimality"), LOG_FLOOR),
-                **line.style,
-            )
-    if not any(np.isfinite(line.get_ydata()).any() for line in policy_gap.lines):
+    else:
         policy_gap.text(
             0.5,
             0.5,
@@ -124,6 +180,16 @@ def _gap_figure(series: list[TraceSeries]) -> Figure:
             ha="center",
             transform=policy_gap.transAxes,
         )
+
+    last_df = data.loc[~data["averaged"]]
+    trace_lineplot(
+        dual_error,
+        last_df,
+        x="updates",
+        y="dual_error",
+        trace=trace,
+        legend=not has_feasible,
+    )
     policy_gap.set_ylabel("Dual bound minus feasible policy reward")
     dual_error.set_ylabel("Dual bound minus LP optimum")
     for ax in (policy_gap, dual_error):
@@ -131,40 +197,43 @@ def _gap_figure(series: list[TraceSeries]) -> Figure:
         ax.set_xscale("symlog", linthresh=10)
         ax.grid(alpha=GRID_ALPHA)
     fig.suptitle("Fixed-price dual bounds at policy checkpoints")
-    bottom_legend(fig, policy_gap)
+    bottom_legend(fig, policy_gap if has_feasible else dual_error)
     return fig
 
 
 def plot_benchmark(
-    trace_rows: Iterable[dict[str, Any]],
+    trace_rows: TableInput,
     ref: Mapping[str, Any],
     out_dir: PathLike,
 ) -> tuple[Path, ...]:
     """Draw the clinical-LP benchmark figures supported by the trace schema."""
-    series = group_trace_series(trace_rows)
+    trace = prepare_clinical_trace(trace_rows)
     figures = [
-        (
-            "convergence.png",
-            _convergence_figure(series, float(ref["reward"])),
-        ),
-        ("budget_deviations.png", _budget_figure(series)),
-        ("dual_phase.png", _phase_figure(series, ref)),
-        ("duality_gap.png", _gap_figure(series)),
+        ("convergence.png", _convergence_figure(trace, float(ref["reward"]))),
+        ("budget_deviations.png", _budget_figure(trace)),
+        ("dual_phase.png", _phase_figure(trace, ref)),
+        ("duality_gap.png", _gap_figure(trace)),
     ]
     return tuple(save_figure(fig, out_dir, name) for name, fig in figures)
 
 
 def _build_pareto_grid(
-    rows: Sequence[Mapping[str, Any]],
+    frame: pd.DataFrame,
 ) -> tuple[FloatArray, FloatArray, FloatArray, BoolArray]:
-    d1 = np.unique(float_column(rows, "d1"))
-    d2 = np.unique(float_column(rows, "d2"))
-    z = np.full((len(d2), len(d1)), np.nan)
-    for row in rows:
-        if row["status"] == "optimal":
-            ix = np.searchsorted(d1, float(row["d1"]))
-            iy = np.searchsorted(d2, float(row["d2"]))
-            z[iy, ix] = float(row["reward"])
+    d1 = np.unique(np.asarray(pd.to_numeric(frame["d1"], errors="raise"), dtype=float))
+    d2 = np.unique(np.asarray(pd.to_numeric(frame["d2"], errors="raise"), dtype=float))
+    optimal = frame.loc[frame["status"] == "optimal"].copy()
+    if optimal.empty:
+        z = np.full((len(d2), len(d1)), np.nan, dtype=float)
+    else:
+        optimal["d1"] = pd.to_numeric(optimal["d1"], errors="raise")
+        optimal["d2"] = pd.to_numeric(optimal["d2"], errors="raise")
+        optimal["reward"] = pd.to_numeric(optimal["reward"], errors="raise")
+        z = (
+            optimal.pivot(index="d2", columns="d1", values="reward")
+            .reindex(index=d2, columns=d1)
+            .to_numpy(dtype=float)
+        )
     x, y = np.meshgrid(d1, d2)
     return x, y, z, np.isfinite(z)
 
@@ -244,17 +313,25 @@ def _render_pareto_surface(
 
 
 def _overlay_pareto_baselines(
-    surface: Axes3D, contour: Axes, baselines: Iterable[Mapping[str, Any]]
+    surface: Axes3D, contour: Axes, baselines: pd.DataFrame
 ) -> None:
+    if baselines.empty:
+        return
     markers = ("o", "s", "^", "D")
-    for i, row in enumerate(baselines):
-        x0, y0, z0 = (float(row[key]) for key in ("cost1", "cost2", "reward"))
+    palette = sns.color_palette("Set1", 9)
+    cost1 = np.asarray(pd.to_numeric(baselines["cost1"], errors="raise"), dtype=float)
+    cost2 = np.asarray(pd.to_numeric(baselines["cost2"], errors="raise"), dtype=float)
+    reward = np.asarray(pd.to_numeric(baselines["reward"], errors="raise"), dtype=float)
+    names = baselines["name"].astype(str).tolist()
+    for i, (name, x0, y0, z0) in enumerate(
+        zip(names, cost1, cost2, reward, strict=True)
+    ):
         marker = markers[i % len(markers)]
-        color = colormaps["Set1"](i % 9)
+        color = palette[i % 9]
         contour.scatter(
             x0,
             y0,
-            label=row["name"],
+            label=name,
             marker=marker,
             s=54,
             edgecolors="black",
@@ -275,22 +352,23 @@ def _overlay_pareto_baselines(
 
 
 def plot_pareto(
-    rows: Iterable[Mapping[str, Any]],
-    baselines: Iterable[Mapping[str, Any]],
+    rows: TableInput,
+    baselines: TableInput,
     out_dir: PathLike,
 ) -> tuple[Path, ...]:
     """Plot the LP value as a function of both budgets, masking unsolved points."""
-    row_list = list(rows)
-    if not row_list:
+    frame = as_dataframe(rows)
+    if frame.empty:
         raise ValueError("Pareto plots require at least one budget point.")
+    baselines_df = as_dataframe(baselines)
 
-    x, y, z, feasible = _build_pareto_grid(row_list)
+    x, y, z, feasible = _build_pareto_grid(frame)
     fig = Figure(figsize=(12, 6.2), layout="constrained")
     surface: Axes3D = fig.add_subplot(121, projection="3d")
     contour = fig.add_subplot(122)
 
     _render_pareto_surface(fig, surface, contour, x, y, z, feasible)
-    _overlay_pareto_baselines(surface, contour, baselines)
+    _overlay_pareto_baselines(surface, contour, baselines_df)
 
     contour.margins(x=0.04, y=0.04)
     contour.use_sticky_edges = False

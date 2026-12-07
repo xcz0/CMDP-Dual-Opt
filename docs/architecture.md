@@ -15,7 +15,7 @@ CMDP-Dual-Opt/
 │   ├── analysis/               # 临床基线、LP 证书核验、状态画像与轨迹 KL 前沿分析纯函数
 │   ├── plotting/               # 四套科研图表渲染（theme / data / clinical / pareto / trajectory / frontier）
 │   └── solvers/                # 公共底座（base / policy_runner / trace）与 LP/EXP 双研究线求解器
-├── experiments/                # 统一 CLI（python -m experiments <cmd>）与实验批处理/归档（含静态类型标注）
+├── experiments/                # 基于 Typer 的统一 CLI（python -m experiments <cmd>）与实验批处理/归档（含静态类型标注）
 ├── tests/                      # 面向核心库与 CLI 的 pytest + Hypothesis 测试（无需真实数据）
 ├── data/                       # 本地官方 ICU-Sepsis CSV 表（Git 忽略；含 extras/）
 ├── results/                    # 实验运行默认输出目录（Git 忽略）
@@ -101,10 +101,10 @@ flowchart LR
 
 | 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
-| `__main__.py` / `common.py` | CLI 与 I/O | 顶层子命令分派、参数类型校验器（`positive_int` / `nonnegative_float`）、运行环境元数据与基于 Pandas 的 CSV（`read_csv -> DataFrame`、`write_csv`、`write_trace`、`to_dataframe`）及 JSON/NPZ 读写 |
+| `__main__.py` / `common.py` | CLI 与 I/O | 基于 Typer 的顶层子命令注册与独立入口封装、共享模型配置 `ModelOptions` 与参数校验、运行环境元数据与基于 Pandas 的 CSV（`read_csv -> DataFrame`、`write_csv`、`write_trace`、`to_dataframe`）及 JSON/NPZ 读写 |
 | `audit.py`（`audit`） | CLI 子命令 | 审计模型并输出 `audit.json`、`baselines.csv`、`budget_probe.csv` |
 | `clinical.py`（`clinical`） | CLI 子命令 | 双临床预算 LP 求解器对照、ADMM 6 点罚参数扫描（`--admm-penalty-scan`）、平台复查、三次重复中位数计时、最佳可行 NPG 归档与 `--plot-only` |
-| `pareto.py`（`pareto`） | CLI 子命令 | 多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
+| `pareto.py`（`pareto`） | CLI 子命令 | 基于 Joblib（`loky` 后端，显式限制子进程 BLAS 单线程）多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
 | `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
 | `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
 | `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |

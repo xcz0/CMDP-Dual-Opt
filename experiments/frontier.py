@@ -1,27 +1,29 @@
 """Scan the trajectory KL frontier and price two state-specific action limits."""
 
-import argparse
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
+import typer
 
 from icu_sepsis_cmdp.analysis import (
     chord_knee,
     frontier_policy_metrics,
     solve_kl_frontier_point,
     solve_local_action_caps,
+    state_action_profiles,
 )
-from icu_sepsis_cmdp.analysis import state_action_profiles
 from icu_sepsis_cmdp.core import Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
-from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
+from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
 
-from . import (
-    CommandSpec,
-    add_budget_factor,
+from .common import (
+    BudgetFactorOption,
+    ModelOptions,
+    PlotOnlyOption,
+    nonnegative_float_list,
     read_csv,
     read_json,
     read_model,
@@ -33,6 +35,7 @@ from . import (
     write_json,
 )
 
+DEFAULT_OUT_DIR = Path("results/kl_frontier")
 RADII: tuple[float, ...] = (
     0.0,
     0.01,
@@ -50,6 +53,28 @@ RADII: tuple[float, ...] = (
     12.0,
 )
 TARGETS: tuple[tuple[int, int], tuple[int, int]] = ((187, 20), (648, 1))
+
+
+def _parse_target_pair(raw: str) -> tuple[int, int]:
+    parts = raw.split()
+    if len(parts) != 2:
+        raise typer.BadParameter("--target requires STATE and ACTION integers")
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError as error:
+        raise typer.BadParameter("STATE and ACTION must be integers") from error
+
+
+def _validate_target_tokens(values: list[str] | None) -> list[str] | None:
+    if not values:
+        return None
+    for item in values:
+        _parse_target_pair(item)
+    if len(values) != 2:
+        raise typer.BadParameter(
+            "--target must be provided twice for two distinct focus states"
+        )
+    return list(values)
 
 
 def scan(
@@ -188,31 +213,31 @@ def scan(
     return rows, profiles, local, summary
 
 
-def add_arguments(cli: argparse.ArgumentParser) -> None:
-    add_budget_factor(cli)
-    cli.add_argument(
-        "--radii",
-        type=float,
-        nargs="+",
-        default=None,
-        help="Custom initial KL radii in nats per episode",
-    )
-    cli.add_argument(
-        "--target",
-        dest="targets",
-        type=int,
-        nargs=2,
-        action="append",
-        metavar=("STATE", "ACTION"),
-        default=None,
-        help="State-action pair to profile and cap (specify twice to override defaults)",
-    )
-    cli.add_argument("--plot-only", action="store_true")
-
-
-def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
-    out = args.out_dir
-    if args.plot_only:
+def run(
+    opts: ModelOptions,
+    budget_factor: BudgetFactorOption = 0.9,
+    radii: Annotated[
+        list[float] | None,
+        typer.Option(
+            "--radii",
+            callback=nonnegative_float_list,
+            help="Custom initial KL radii in nats per episode.",
+        ),
+    ] = None,
+    targets: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--target",
+            callback=_validate_target_tokens,
+            metavar="STATE ACTION",
+            help="State-action pair to profile and cap (specify twice to override defaults).",
+        ),
+    ] = None,
+    plot_only: PlotOnlyOption = False,
+) -> None:
+    """Scan the trajectory KL frontier and price two state-specific action limits."""
+    out = opts.out_dir
+    if plot_only:
         plot_kl_frontier(
             read_csv(out / "frontier.csv"),
             read_csv(out / "state_profiles.csv"),
@@ -221,21 +246,19 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         )
         return
 
-    require_undiscounted(args, cli)
-    radii: Sequence[float] = RADII if args.radii is None else tuple(args.radii)
-    targets: Sequence[tuple[int, int]] = (
+    require_undiscounted(opts.gamma)
+    resolved_radii: Sequence[float] = RADII if radii is None else tuple(radii)
+    resolved_targets: Sequence[tuple[int, int]] = (
         TARGETS
-        if args.targets is None
-        else tuple((int(s), int(a)) for s, a in args.targets)
+        if targets is None
+        else tuple(_parse_target_pair(item) for item in targets)
     )
-    if len(targets) != 2:
-        cli.error("--target must be provided twice for two distinct focus states")
 
     rows, profiles, local, summary = scan(
-        read_model(args).model,
-        radii=radii,
-        targets=targets,
-        budget_factor=args.budget_factor,
+        read_model(opts).model,
+        radii=resolved_radii,
+        targets=resolved_targets,
+        budget_factor=budget_factor,
     )
     frontier_df = to_dataframe(rows)
     profiles_df = to_dataframe(profiles)
@@ -248,9 +271,13 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
     write_json(
         out / "summary.json",
         dict(
-            config=run_config(args, with_clarabel=True),
-            budget_factor=args.budget_factor,
-            initial_radii=list(radii),
+            config=run_config(
+                opts,
+                with_clarabel=True,
+                targets=list(resolved_targets) if targets is not None else None,
+            ),
+            budget_factor=budget_factor,
+            initial_radii=list(resolved_radii),
             **summary,
         ),
     )
@@ -260,13 +287,5 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         raise SystemExit("Unverified scan points are recorded in frontier.csv")
 
 
-SPEC = CommandSpec(
-    name="frontier",
-    help="Scan the trajectory KL frontier and price two state-specific action limits.",
-    add_arguments=add_arguments,
-    run=run,
-    default_out_dir=Path("results/kl_frontier"),
-)
-
 if __name__ == "__main__":
-    run_standalone(SPEC)
+    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)

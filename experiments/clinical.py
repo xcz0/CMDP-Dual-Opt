@@ -1,16 +1,16 @@
 """Compare exact and iterative solvers under two expected cumulative cost budgets."""
 
-import argparse
-import os
-import platform
 from collections import deque
 from collections.abc import Callable, Sequence
+import os
+import platform
 from statistics import median
 from time import perf_counter
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 import pandas as pd
+import typer
 
 from icu_sepsis_cmdp.analysis import lp_policy_metrics, verify_lp_reference
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
@@ -28,10 +28,11 @@ from icu_sepsis_cmdp.solvers import (
 )
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
-from . import (
-    CommandSpec,
-    add_budget_factor,
-    positive_int,
+from .common import (
+    BudgetFactorOption,
+    ModelOptions,
+    PlotOnlyOption,
+    PositiveIntOption,
     read_csv,
     read_json,
     read_model,
@@ -54,7 +55,7 @@ ADMM_PENALTY_GRID = (
 )
 
 
-def admm_penalty_scan(
+def _admm_penalty_scan(
     model: Model, budgets: np.ndarray, limit: int
 ) -> list[dict[str, Any]]:
     """Run the supplemental six-point ADMM over-relaxation and penalty probe."""
@@ -88,19 +89,20 @@ def admm_penalty_scan(
 
 
 def benchmark_methods(
-    args: argparse.Namespace,
+    *,
+    iterations: int,
+    inner_steps: int,
+    admm_iterations: int,
 ) -> list[tuple[str, Callable[..., SolverResult], dict[str, Any]]]:
     """Build the nine iterative LP solver configurations for the clinical benchmark."""
     methods: list[tuple[str, Callable[..., SolverResult], dict[str, Any]]] = [
         (
             "PD-PG",
             lp_solvers.solve_pd_pg,
-            dict(max_iter=min(600, args.iterations), eta=1.0, dual_step=0.02),
+            dict(max_iter=min(600, iterations), eta=1.0, dual_step=0.02),
         )
     ]
-    milestones = sorted(
-        {k for k in (600, 3000, args.iterations) if k <= args.iterations}
-    )
+    milestones = sorted({k for k in (600, 3000, iterations) if k <= iterations})
     for normalize in (False, True):
         label = " normalized" if normalize else ""
         methods.append(
@@ -108,7 +110,7 @@ def benchmark_methods(
                 "NPG-PD" + label,
                 lp_solvers.solve_npg_pd,
                 dict(
-                    max_iter=args.iterations,
+                    max_iter=iterations,
                     eta=0.5,
                     dual_step=0.02,
                     normalize=normalize,
@@ -116,18 +118,19 @@ def benchmark_methods(
                 ),
             )
         )
-        inner = args.inner_steps
         methods.append(
             (
                 "ALM-NPG" + label,
                 lp_solvers.solve_alm_npg,
                 dict(
-                    max_iter=(args.iterations + inner - 1) // inner,
+                    max_iter=(iterations + inner_steps - 1) // inner_steps,
                     eta=0.5,
                     rho=0.2,
-                    inner_steps=inner,
+                    inner_steps=inner_steps,
                     normalize=normalize,
-                    checkpoints=sorted({(k + inner - 1) // inner for k in milestones}),
+                    checkpoints=sorted(
+                        {(k + inner_steps - 1) // inner_steps for k in milestones}
+                    ),
                 ),
             )
         )
@@ -142,7 +145,7 @@ def benchmark_methods(
                 label,
                 lp_solvers.solve_admm,
                 dict(
-                    max_iter=args.admm_iterations,
+                    max_iter=admm_iterations,
                     rho=rho,
                     tol=1e-9,
                     alpha=alpha,
@@ -380,54 +383,50 @@ def _best_feasible_npg(
     )
 
 
-def add_arguments(cli: argparse.ArgumentParser) -> None:
-    cli.add_argument(
-        "--iterations",
-        type=positive_int,
-        default=5000,
-        help="Maximum natural-gradient updates",
-    )
-    cli.add_argument("--inner-steps", type=positive_int, default=5)
-    cli.add_argument("--admm-iterations", type=positive_int, default=20_000)
-    cli.add_argument(
-        "--log-every",
-        type=positive_int,
-        default=50,
-        help="Checkpoint interval in outer steps",
-    )
-    cli.add_argument("--admm-log-every", type=positive_int, default=50)
-    cli.add_argument("--repeats", type=positive_int, default=3)
-    add_budget_factor(cli)
-    cli.add_argument(
-        "--admm-penalty-scan",
-        action="store_true",
-        help="Run the supplemental six-point ADMM penalty comparison only",
-    )
-    cli.add_argument("--plot-only", action="store_true")
-
-
-def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
-    out = args.out_dir
-    if args.plot_only:
+def run(
+    opts: ModelOptions,
+    iterations: Annotated[
+        int, typer.Option(min=1, help="Maximum natural-gradient updates.")
+    ] = 5000,
+    inner_steps: PositiveIntOption = 5,
+    admm_iterations: PositiveIntOption = 20_000,
+    log_every: Annotated[
+        int, typer.Option(min=1, help="Checkpoint interval in outer steps.")
+    ] = 50,
+    admm_log_every: PositiveIntOption = 50,
+    repeats: PositiveIntOption = 3,
+    budget_factor: BudgetFactorOption = 0.9,
+    admm_penalty_scan: Annotated[
+        bool,
+        typer.Option(
+            "--admm-penalty-scan",
+            help="Run the supplemental six-point ADMM penalty comparison only.",
+        ),
+    ] = False,
+    plot_only: PlotOnlyOption = False,
+) -> None:
+    """Compare exact and iterative solvers under two clinical cost budgets."""
+    out = opts.out_dir
+    if plot_only:
         ref_meta = read_json(out / "benchmark.json")["reference"]
         plot_benchmark(read_csv(out / "trace.csv"), ref_meta, out)
         return
 
     start = perf_counter()
-    loaded = read_model(args)
+    loaded = read_model(opts)
     model = loaded.model
     load_s = perf_counter() - start
-    budgets = expert_budgets(model, args.budget_factor)
-    if args.admm_penalty_scan:
+    budgets = expert_budgets(model, budget_factor)
+    if admm_penalty_scan:
         write_csv(
             out / "admm_penalty_probe.csv",
-            admm_penalty_scan(model, budgets, args.admm_iterations),
+            _admm_penalty_scan(model, budgets, admm_iterations),
         )
         return
 
-    ref, reference, lp_summary, lp_runs = _run_reference(model, budgets, args.repeats)
+    ref, reference, lp_summary, lp_runs = _run_reference(model, budgets, repeats)
     audit: dict[str, Any] = dict(
-        config=run_config(args),
+        config=run_config(opts),
         budgets=budgets,
         reference=reference,
         model_load_s=load_s,
@@ -444,14 +443,20 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
     policies: dict[str, Any] = dict(
         states=model.states, actions=model.actions, lp=ref.solutions["last"].policy
     )
-    pending_methods = deque(benchmark_methods(args))
+    pending_methods = deque(
+        benchmark_methods(
+            iterations=iterations,
+            inner_steps=inner_steps,
+            admm_iterations=admm_iterations,
+        )
+    )
     while pending_methods:
         name, solver, params = pending_methods.popleft()
         params["log_every"] = (
-            args.admm_log_every if solver is lp_solvers.solve_admm else args.log_every
+            admm_log_every if solver is lp_solvers.solve_admm else log_every
         )
         trace, points, saved, stats = _run_repeated(
-            model, budgets, ref, name, solver, params, args.repeats
+            model, budgets, ref, name, solver, params, repeats
         )
         rows.extend(trace)
         summary.extend(points)
@@ -459,7 +464,7 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         if solver is lp_solvers.solve_npg_pd:
             npg_params[name] = params
         audit["methods"][name] = stats
-        if args.iterations == 5000:
+        if iterations == 5000:
             pending_methods.extend(plateau_controls(name, solver, params, points))
 
     trace_df = to_dataframe(rows, columns=TRACE_COLUMNS)
@@ -482,12 +487,5 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
     plot_benchmark(trace_df, reference, out)
 
 
-SPEC = CommandSpec(
-    name="clinical",
-    help="Compare exact and iterative solvers under two clinical cost budgets.",
-    add_arguments=add_arguments,
-    run=run,
-)
-
 if __name__ == "__main__":
-    run_standalone(SPEC)
+    run_standalone(run)

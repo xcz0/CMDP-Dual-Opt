@@ -84,7 +84,7 @@ flowchart LR
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 保存各变体的收益、临床代价和可选 KL，`solutions` 在指定里程碑及末步保存解。轨迹认证按变体生成 32 列实验表。
 
 ### 4. 绘图层（`plotting/`：`style.py`、`clinical.py`、`trajectory.py`）
-通过 `plotting/__init__.py` 统一导出四个顶层绘图入口，统一 160 DPI 白底输出并返回生成路径元组：
+通过 `plotting/__init__.py` 统一导出四个顶层绘图入口（均同时接受 `pandas.DataFrame` 与行字典序列），统一 160 DPI 白底输出并返回生成路径元组；二维收敛、预算偏差、对偶轨迹与状态动作分布曲线/柱图基于 Pandas 预处理与 Seaborn 渲染（显式关闭统计聚合、误差条与横轴重排以保留真实迭代序列），三维 Pareto 曲面与等高线布局保留 Matplotlib 实现：
 - `plot_benchmark`：临床基准四图（`convergence.png`、`budget_deviations.png`、`dual_phase.png`、`duality_gap.png`）。
 - `plot_pareto`：双预算 3D 存活率曲面与 2D 等高线叠加基线坐标（`pareto.png`）。
 - `plot_exp_benchmark`：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`）。
@@ -100,7 +100,7 @@ flowchart LR
 
 | 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
-| `__main__.py` / `common.py` | CLI 与 I/O | 顶层子命令分派、参数类型校验器（`positive_int` / `nonnegative_float`）、运行环境元数据与 CSV/JSON/NPZ 读写 |
+| `__main__.py` / `common.py` | CLI 与 I/O | 顶层子命令分派、参数类型校验器（`positive_int` / `nonnegative_float`）、运行环境元数据与基于 Pandas 的 CSV（`read_csv -> DataFrame`、`write_csv`、`write_trace`、`to_dataframe`）及 JSON/NPZ 读写 |
 | `audit.py`（`audit`） | CLI 子命令 | 审计模型并输出 `audit.json`、`baselines.csv`、`budget_probe.csv` |
 | `clinical.py`（`clinical`） | CLI 子命令 | 双临床预算 LP 求解器对照、ADMM 6 点罚参数扫描（`--admm-penalty-scan`）、平台复查、三次重复中位数计时、最佳可行 NPG 归档与 `--plot-only` |
 | `pareto.py`（`pareto`） | CLI 子命令 | 多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |

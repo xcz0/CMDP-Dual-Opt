@@ -9,10 +9,16 @@ import numpy as np
 
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_benchmark
-from icu_sepsis_cmdp.solvers import SolverResult
+from icu_sepsis_cmdp.solvers import (
+    FEASIBILITY_TOL,
+    TRACE_COLUMNS,
+    SolverResult,
+    certify_trace,
+    final_window_summary,
+    verify_checkpoint_policy,
+)
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers import FEASIBILITY_TOL, certify_trace, final_window_summary, verify_checkpoint_policy
 
 from . import (
     CommandSpec,
@@ -25,6 +31,7 @@ from . import (
     require_undiscounted,
     run_config,
     run_standalone,
+    to_dataframe,
     write_json,
     write_npz,
     write_trace,
@@ -69,9 +76,16 @@ def _comparison_methods(
         log_every=args.log_every,
     )
     if problem == "LP":
-        return (("NPG-PD", lp_solvers.solve_npg_pd, npg), ("ADMM", lp_solvers.solve_admm, admm))
+        return (
+            ("NPG-PD", lp_solvers.solve_npg_pd, npg),
+            ("ADMM", lp_solvers.solve_admm, admm),
+        )
     return (
-        ("NPG-PD", exp_solvers.solve_npg_pd, dict(npg, kl_budget=args.kl_budget, kl_step=0.02)),
+        (
+            "NPG-PD",
+            exp_solvers.solve_npg_pd,
+            dict(npg, kl_budget=args.kl_budget, kl_step=0.02),
+        ),
         ("ADMM", exp_solvers.solve_admm, dict(admm, kl_budget=args.kl_budget)),
     )
 
@@ -145,10 +159,11 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         references=references,
         methods=methods,
     )
+    trace_df = to_dataframe(rows, columns=TRACE_COLUMNS)
     write_json(out / "benchmark.json", report)
-    write_trace(out / "trace.csv", rows)
+    write_trace(out / "trace.csv", trace_df)
     write_npz(out / "policies.npz", arrays)
-    plot_exp_benchmark(rows, references, out)
+    plot_exp_benchmark(trace_df, references, out)
     if any(ref.status not in ("optimal", "infeasible") for ref in refs.values()):
         raise SystemExit("Reference solver failed; see benchmark.json")
 

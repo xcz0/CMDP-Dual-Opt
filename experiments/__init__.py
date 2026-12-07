@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from .common import (
     CommandSpec,
+    TableInput,
     add_budget_factor,
     add_model_arguments,
     build_standalone_parser,
@@ -16,6 +17,7 @@ from .common import (
     require_undiscounted,
     run_config,
     run_standalone,
+    to_dataframe,
     write_csv,
     write_json,
     write_npz,
@@ -63,6 +65,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 __all__ = [
     "COMMANDS",
     "CommandSpec",
+    "TableInput",
     "add_budget_factor",
     "add_model_arguments",
     "audit",
@@ -82,6 +85,7 @@ __all__ = [
     "run_config",
     "run_standalone",
     "sensitivity",
+    "to_dataframe",
     "trajectory",
     "write_csv",
     "write_json",

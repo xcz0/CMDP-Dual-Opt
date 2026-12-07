@@ -10,13 +10,23 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from icu_sepsis_cmdp.analysis import lp_policy_metrics, verify_lp_reference
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_benchmark
-from icu_sepsis_cmdp.solvers import Checkpoint, SolverResult
+from icu_sepsis_cmdp.solvers import (
+    FEASIBILITY_TOL,
+    METRICS,
+    TIMING_FIELDS,
+    TRACE_COLUMNS,
+    Checkpoint,
+    SolverResult,
+    archive_label,
+    certify_trace,
+    verify_checkpoint_policy,
+)
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers import FEASIBILITY_TOL, METRICS, TIMING_FIELDS, archive_label, certify_trace, verify_checkpoint_policy
 
 from . import (
     CommandSpec,
@@ -27,6 +37,7 @@ from . import (
     read_model,
     run_config,
     run_standalone,
+    to_dataframe,
     write_csv,
     write_json,
     write_npz,
@@ -324,16 +335,17 @@ def _run_reference(
 def _best_feasible_npg(
     model: Model,
     budgets: np.ndarray,
-    rows: Sequence[dict[str, Any]],
+    trace: pd.DataFrame,
     npg_params: dict[str, dict[str, Any]],
 ) -> tuple[np.ndarray | None, dict[str, Any] | None]:
     """Replay the highest-reward feasible logged NPG checkpoint."""
-    candidates = (
-        row for row in rows if row["method"] in npg_params and row["feasible"]
-    )
-    best = max(candidates, key=lambda row: float(row["reward"]), default=None)
-    if best is None:
+    if trace.empty or not npg_params:
         return None, None
+    feasible = trace["feasible"].fillna(False).astype(bool)
+    candidates = trace.loc[trace["method"].isin(npg_params) & feasible]
+    if candidates.empty:
+        return None, None
+    best = candidates.loc[candidates["reward"].astype(float).idxmax()]
     method = str(best["method"])
     variant = str(best["variant"])
     step = int(best["iteration"])
@@ -364,7 +376,7 @@ def _best_feasible_npg(
         reward=evaluation.reward_return,
         cost1=float(evaluation.cost_returns[0]),
         cost2=float(evaluation.cost_returns[1]),
-        duality_gap=best["duality_gap"],
+        duality_gap=float(best["duality_gap"]),
     )
 
 
@@ -450,21 +462,24 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         if args.iterations == 5000:
             pending_methods.extend(plateau_controls(name, solver, params, points))
 
+    trace_df = to_dataframe(rows, columns=TRACE_COLUMNS)
     best, audit["best_feasible_npg"] = _best_feasible_npg(
-        model, budgets, rows, npg_params
+        model, budgets, trace_df, npg_params
     )
     if best is not None:
         policies["best_feasible_npg"] = best
 
-    write_trace(out / "trace.csv", rows)
-    for row in summary:
-        row["algorithm"] = archive_label(
-            str(row.pop("method")), str(row.pop("variant"))
-        )
-    write_csv(out / "structure.csv", summary)
+    write_trace(out / "trace.csv", trace_df)
+    summary_df = to_dataframe(summary)
+    summary_df["algorithm"] = [
+        archive_label(str(m), str(v))
+        for m, v in zip(summary_df["method"], summary_df["variant"], strict=True)
+    ]
+    summary_df = summary_df.drop(columns=["method", "variant"])
+    write_csv(out / "structure.csv", summary_df)
     write_json(out / "benchmark.json", audit)
     write_npz(out / "policies.npz", policies)
-    plot_benchmark(rows, reference, out)
+    plot_benchmark(trace_df, reference, out)
 
 
 SPEC = CommandSpec(

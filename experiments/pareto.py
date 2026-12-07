@@ -1,13 +1,14 @@
 """Compute the constrained survival surface on a two-budget Pareto grid."""
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 from multiprocessing import get_context
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
 from icu_sepsis_cmdp.core import Model
@@ -20,6 +21,7 @@ from . import (
     read_model,
     run_config,
     run_standalone,
+    to_dataframe,
     write_csv,
     write_json,
 )
@@ -36,19 +38,30 @@ def _solve_batch(model: Model, points: Sequence[GridPoint]) -> list[dict[str, An
     return [_solve_point(model, p) for p in points]
 
 
-def check_monotonicity(rows: Sequence[dict[str, Any]]) -> None:
+def check_monotonicity(rows: pd.DataFrame | Sequence[Mapping[str, Any]]) -> None:
     """Verify that relaxing both clinical budgets never reduces LP survival."""
-    for row in rows:
-        if row["status"] != "optimal":
-            continue
-        for relaxed in rows:
-            if relaxed["d1"] >= row["d1"] and relaxed["d2"] >= row["d2"]:
-                if relaxed["status"] != "optimal" or float(
-                    relaxed["reward"]
-                ) + 1e-7 < float(row["reward"]):
-                    raise ValueError(
-                        f"Budget relaxation failed monotonicity at {relaxed}"
-                    )
+    frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
+    if frame.empty:
+        return
+    d1 = np.asarray(pd.to_numeric(frame["d1"], errors="raise"), dtype=float)
+    d2 = np.asarray(pd.to_numeric(frame["d2"], errors="raise"), dtype=float)
+    optimal = np.asarray(frame["status"] == "optimal", dtype=bool)
+    reward = (
+        np.asarray(pd.to_numeric(frame["reward"], errors="coerce"), dtype=float)
+        if "reward" in frame.columns
+        else np.full(len(frame), np.nan, dtype=float)
+    )
+    relaxed = (d1[None, :] >= d1[:, None]) & (d2[None, :] >= d2[:, None])
+    bad = (
+        optimal[:, None]
+        & relaxed
+        & (~optimal[None, :] | (reward[None, :] + 1e-7 < reward[:, None]))
+    )
+    if bad.any():
+        _, bad_col = np.argwhere(bad)[0]
+        raise ValueError(
+            f"Budget relaxation failed monotonicity at {frame.iloc[int(bad_col)].to_dict()}"
+        )
 
 
 def add_arguments(cli: argparse.ArgumentParser) -> None:
@@ -81,13 +94,14 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                 pool.submit(_solve_batch, model, points[i::jobs]) for i in range(jobs)
             ]
             rows = [row for future in futures for row in future.result()]
-        rows.sort(key=lambda row: (float(row["d1"]), float(row["d2"])))
 
-    check_monotonicity(rows)
-    write_csv(path, rows)
-    write_csv(base_path, baselines)
+    pareto_df = to_dataframe(rows).sort_values(["d1", "d2"], ignore_index=True)
+    baselines_df = to_dataframe(baselines)
+    check_monotonicity(pareto_df)
+    write_csv(path, pareto_df)
+    write_csv(base_path, baselines_df)
     write_json(args.out_dir / "pareto_config.json", run_config(args))
-    plot_pareto(rows, baselines, args.out_dir)
+    plot_pareto(pareto_df, baselines_df, args.out_dir)
 
 
 SPEC = CommandSpec(

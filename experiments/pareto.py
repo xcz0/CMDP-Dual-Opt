@@ -9,11 +9,11 @@ from typing import Any
 
 import numpy as np
 
-from icu_sepsis_cmdp import Model
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
+from icu_sepsis_cmdp.core import Model
 from icu_sepsis_cmdp.plotting import plot_pareto
 
-from .common import (
+from . import (
     CommandSpec,
     positive_int,
     read_csv,
@@ -63,8 +63,9 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         plot_pareto(read_csv(path), read_csv(base_path), args.out_dir)
         return
 
-    model = read_model(args)
-    baselines = clinical_baselines(model)
+    loaded = read_model(args)
+    model = loaded.model
+    baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
     expert = next(x for x in baselines if x["name"] == "Safe expert")
     factors = np.arange(6, 13) / 10.0
     points: list[GridPoint] = [

@@ -7,19 +7,14 @@ from typing import Any
 
 import numpy as np
 
-from icu_sepsis_cmdp import Model, evaluate
-from icu_sepsis_cmdp.analysis import (
-    chord_knee,
-    frontier_policy_metrics,
-    solve_kl_frontier_point,
-    solve_local_action_caps,
-    state_action_profiles,
-)
+from icu_sepsis_cmdp.analysis import chord_knee, frontier_policy_metrics, solve_kl_frontier_point, solve_local_action_caps
+from icu_sepsis_cmdp.analysis import state_action_profiles
+from icu_sepsis_cmdp.core import Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
-from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
-from .common import (
+from . import (
     CommandSpec,
     add_budget_factor,
     read_csv,
@@ -78,11 +73,12 @@ def scan(
 
     doctor = evaluate(model, model.expert)
     budgets = budget_factor * doctor.cost_returns
-    lp = lp_exact.solve(model, budgets)
-    if lp.status != "optimal" or lp.policy is None:
+    lp = lp_solvers.solve_exact(model, budgets)
+    if lp.status != "optimal" or "last" not in lp.solutions:
         raise RuntimeError(f"Clinical LP: {lp.status}, {lp.diagnostics}")
 
-    lp_eval = evaluate(model, lp.policy)
+    lp_policy = lp.solutions["last"].policy
+    lp_eval = evaluate(model, lp_policy)
     doctor_reward, lp_reward = doctor.reward_return, lp_eval.reward_return
     lp_metrics: dict[str, Any] = dict(
         frontier_policy_metrics(model, lp_eval, doctor_reward, lp_reward)
@@ -99,9 +95,8 @@ def scan(
         model, states, model.expert, doctor, source="safe_doctor"
     )
     profiles += state_action_profiles(
-        model, states, lp.policy, lp_eval, source="clinical_lp"
+        model, states, lp_policy, lp_eval, source="clinical_lp"
     )
-    lp_policy = lp.policy
 
     def evaluate_radius(radius: float) -> dict[str, Any]:
         row, policy, ev = solve_kl_frontier_point(
@@ -231,7 +226,7 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         cli.error("--target must be provided twice for two distinct focus states")
 
     rows, profiles, local, summary = scan(
-        read_model(args),
+        read_model(args).model,
         radii=radii,
         targets=targets,
         budget_factor=args.budget_factor,

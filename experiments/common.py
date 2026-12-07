@@ -1,20 +1,20 @@
 """Shared CLI options, argument validators, metadata builders, and artifact I/O."""
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
 import csv
+import json
+import platform
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version as package_version
-import json
 from pathlib import Path
-import platform
 from typing import Any
 
 import numpy as np
 import scipy
 
-from icu_sepsis_cmdp import Model, load_model
-from icu_sepsis_cmdp.solvers.trace import TRACE_COLUMNS
+from icu_sepsis_cmdp.data import LoadedSepsisModel, load_model
+from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def add_budget_factor(cli: argparse.ArgumentParser, default: float = 0.9) -> Non
     cli.add_argument("--budget-factor", type=nonnegative_float, default=default)
 
 
-def read_model(args: argparse.Namespace) -> Model:
+def read_model(args: argparse.Namespace) -> LoadedSepsisModel:
     """Load the validated ICU-Sepsis model configured by parsed CLI arguments."""
     return load_model(
         args.data_dir,

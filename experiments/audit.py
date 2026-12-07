@@ -2,10 +2,10 @@
 
 import argparse
 
-from icu_sepsis_cmdp import evaluate
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
+from icu_sepsis_cmdp.core import evaluate
 
-from .common import (
+from . import (
     CommandSpec,
     add_budget_factor,
     read_model,
@@ -23,8 +23,9 @@ def add_arguments(cli: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
-    model = read_model(args)
-    baselines = clinical_baselines(model)
+    loaded = read_model(args)
+    model = loaded.model
+    baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
     expert_costs = evaluate(model, model.expert).cost_returns
     scan = [
         dict(factor=factor, **solve_lp_budget_point(model, factor * expert_costs))
@@ -36,7 +37,7 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         args.out_dir / "audit.json",
         {
             "config": run_config(args),
-            "model": model.audit,
+            "model": loaded.audit,
             "safe_pairs": int(model.states.size),
             "main_budgets": args.budget_factor * expert_costs,
         },

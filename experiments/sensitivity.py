@@ -1,20 +1,26 @@
 """Profile LP mixing states and compare safety thresholds and exposure weights."""
 
-import argparse
 from typing import Any
 
 import numpy as np
 
 from icu_sepsis_cmdp.analysis import mixing_state_profiles
 from icu_sepsis_cmdp.core import evaluate
-from icu_sepsis_cmdp.data import LoadedSepsisModel, build_model
-from icu_sepsis_cmdp.data import CLUSTER_LACTATE_COLUMN, CLUSTER_MBP_COLUMN, FEATURE_SOURCE, clinical_features, load_tables
+from icu_sepsis_cmdp.data import (
+    CLUSTER_LACTATE_COLUMN,
+    CLUSTER_MBP_COLUMN,
+    FEATURE_SOURCE,
+    LoadedSepsisModel,
+    build_model,
+    clinical_features,
+    load_tables,
+)
 from icu_sepsis_cmdp.solvers import SolverResult
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
-from . import (
-    CommandSpec,
-    add_budget_factor,
+from .common import (
+    BudgetFactorOption,
+    ModelOptions,
     run_config,
     run_standalone,
     write_csv,
@@ -63,44 +69,44 @@ def _sensitivity_row(
     return row
 
 
-def add_arguments(cli: argparse.ArgumentParser) -> None:
-    add_budget_factor(cli)
-
-
-def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
-    tables = load_tables(args.data_dir)
-    base_kwargs = dict(gamma=args.gamma, tau_sofa=args.tau_sofa)
+def run(
+    opts: ModelOptions,
+    budget_factor: BudgetFactorOption = 0.9,
+) -> None:
+    """Profile LP mixing states and compare safety thresholds and exposure weights."""
+    tables = load_tables(opts.data_dir)
+    base_kwargs = dict(gamma=opts.gamma, tau_sofa=opts.tau_sofa)
     loaded = build_model(
         tables,
-        tau_hard=args.tau_hard,
-        w_vp=args.w_vp,
-        w_iv=args.w_iv,
+        tau_hard=opts.tau_hard,
+        w_vp=opts.w_vp,
+        w_iv=opts.w_iv,
         **base_kwargs,
     )
     model = loaded.model
     doctor = evaluate(model, model.expert).returns
-    main_budget = args.budget_factor * doctor[1:]
+    main_budget = budget_factor * doctor[1:]
     ref = lp_solvers.solve_exact(model, main_budget)
     if ref.status != "optimal":
         raise RuntimeError(f"Cannot profile the reference policy: {ref.status}")
 
-    sofa, mean_bp, lactate = clinical_features(args.data_dir, model.n)
+    sofa, mean_bp, lactate = clinical_features(opts.data_dir, model.n)
     write_csv(
-        args.out_dir / "state_profiles.csv",
+        opts.out_dir / "state_profiles.csv",
         mixing_state_profiles(model, ref, sofa, mean_bp, lactate),
     )
 
     rows: list[dict[str, Any]] = []
     last_fixed = float("inf")
-    for tau in sorted({*DEFAULT_THRESHOLDS, args.tau_hard}):
+    for tau in sorted({*DEFAULT_THRESHOLDS, opts.tau_hard}):
         variant = (
             loaded
-            if tau == args.tau_hard
+            if tau == opts.tau_hard
             else build_model(
                 tables,
                 tau_hard=tau,
-                w_vp=args.w_vp,
-                w_iv=args.w_iv,
+                w_vp=opts.w_vp,
+                w_iv=opts.w_iv,
                 **base_kwargs,
             )
         )
@@ -109,7 +115,7 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         solved: dict[tuple[float, float], SolverResult] = {}
         for mode, budgets in (
             ("fixed", main_budget),
-            ("relative", args.budget_factor * expert[1:]),
+            ("relative", budget_factor * expert[1:]),
         ):
             key = (float(budgets[0]), float(budgets[1]))
             if key not in solved:
@@ -130,13 +136,13 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                     )
                 last_fixed = value
 
-    for vp, iv in sorted({*DEFAULT_WEIGHTS, (args.w_vp, args.w_iv)}):
+    for vp, iv in sorted({*DEFAULT_WEIGHTS, (opts.w_vp, opts.w_iv)}):
         variant = (
             loaded
-            if (vp, iv) == (args.w_vp, args.w_iv)
+            if (vp, iv) == (opts.w_vp, opts.w_iv)
             else build_model(
                 tables,
-                tau_hard=args.tau_hard,
+                tau_hard=opts.tau_hard,
                 w_vp=vp,
                 w_iv=iv,
                 **base_kwargs,
@@ -144,17 +150,19 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
         )
         m = variant.model
         expert = evaluate(m, m.expert).returns
-        budgets = args.budget_factor * expert[1:]
-        result = ref if m is model else lp_solvers.solve_exact(m, budgets, verify_dual=False)
+        budgets = budget_factor * expert[1:]
+        result = (
+            ref if m is model else lp_solvers.solve_exact(m, budgets, verify_dual=False)
+        )
         rows.append(
             _sensitivity_row(variant, expert, budgets, result, "weight", "relative")
         )
 
-    write_csv(args.out_dir / "sensitivity.csv", rows)
+    write_csv(opts.out_dir / "sensitivity.csv", rows)
     write_json(
-        args.out_dir / "sensitivity_config.json",
+        opts.out_dir / "sensitivity_config.json",
         dict(
-            config=run_config(args),
+            config=run_config(opts),
             feature_source=FEATURE_SOURCE,
             feature_columns_zero_based=dict(
                 mean_bp=CLUSTER_MBP_COLUMN,
@@ -164,12 +172,5 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
     )
 
 
-SPEC = CommandSpec(
-    name="sensitivity",
-    help="Profile LP mixing states and compare safety thresholds and exposure weights.",
-    add_arguments=add_arguments,
-    run=run,
-)
-
 if __name__ == "__main__":
-    run_standalone(SPEC)
+    run_standalone(run)

@@ -1,6 +1,5 @@
 """Compare last iterates of policy-space NPG-PD and occupancy ADMM under LP and EXP."""
 
-import argparse
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,11 +19,12 @@ from icu_sepsis_cmdp.solvers import (
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
-from . import (
-    CommandSpec,
-    add_budget_factor,
-    nonnegative_float,
-    positive_int,
+from .common import (
+    BudgetFactorOption,
+    KlBudgetOption,
+    ModelOptions,
+    PlotOnlyOption,
+    PositiveIntOption,
     read_csv,
     read_json,
     read_model,
@@ -36,6 +36,8 @@ from . import (
     write_npz,
     write_trace,
 )
+
+DEFAULT_OUT_DIR = Path("results/trajectory_benchmark")
 
 
 def _summarize(
@@ -63,17 +65,20 @@ def _summarize(
 
 
 def _comparison_methods(
-    problem: str, args: argparse.Namespace
+    problem: str,
+    *,
+    iterations: int,
+    admm_iterations: int,
+    log_every: int,
+    kl_budget: float,
 ) -> tuple[tuple[str, Callable[..., SolverResult], dict[str, Any]], ...]:
-    npg = dict(
-        max_iter=args.iterations, eta=0.5, dual_step=0.02, log_every=args.log_every
-    )
+    npg = dict(max_iter=iterations, eta=0.5, dual_step=0.02, log_every=log_every)
     admm = dict(
-        max_iter=args.admm_iterations,
+        max_iter=admm_iterations,
         rho=1.0,
         alpha=1.0,
         tol=1e-9,
-        log_every=args.log_every,
+        log_every=log_every,
     )
     if problem == "LP":
         return (
@@ -84,35 +89,35 @@ def _comparison_methods(
         (
             "NPG-PD",
             exp_solvers.solve_npg_pd,
-            dict(npg, kl_budget=args.kl_budget, kl_step=0.02),
+            dict(npg, kl_budget=kl_budget, kl_step=0.02),
         ),
-        ("ADMM", exp_solvers.solve_admm, dict(admm, kl_budget=args.kl_budget)),
+        ("ADMM", exp_solvers.solve_admm, dict(admm, kl_budget=kl_budget)),
     )
 
 
-def add_arguments(cli: argparse.ArgumentParser) -> None:
-    add_budget_factor(cli)
-    cli.add_argument("--kl-budget", type=nonnegative_float, default=1.0)
-    cli.add_argument("--iterations", type=positive_int, default=5000)
-    cli.add_argument("--admm-iterations", type=positive_int, default=20_000)
-    cli.add_argument("--log-every", type=positive_int, default=50)
-    cli.add_argument("--plot-only", action="store_true")
-
-
-def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
-    out = args.out_dir
-    if args.plot_only:
+def run(
+    opts: ModelOptions,
+    budget_factor: BudgetFactorOption = 0.9,
+    kl_budget: KlBudgetOption = 1.0,
+    iterations: PositiveIntOption = 5000,
+    admm_iterations: PositiveIntOption = 20_000,
+    log_every: PositiveIntOption = 50,
+    plot_only: PlotOnlyOption = False,
+) -> None:
+    """Compare last iterates of NPG-PD and ADMM under LP and trajectory-KL EXP."""
+    out = opts.out_dir
+    if plot_only:
         references = read_json(out / "benchmark.json")["references"]
         plot_exp_benchmark(read_csv(out / "trace.csv"), references, out)
         return
 
-    require_undiscounted(args, cli)
-    model = read_model(args).model
-    budgets = expert_budgets(model, args.budget_factor)
-    limits = np.r_[budgets, args.kl_budget]
+    require_undiscounted(opts.gamma)
+    model = read_model(opts).model
+    budgets = expert_budgets(model, budget_factor)
+    limits = np.r_[budgets, kl_budget]
     refs: dict[str, SolverResult] = {
         "LP": lp_solvers.solve_exact(model, budgets),
-        "EXP": exp_solvers.solve_exact(model, budgets, kl_budget=args.kl_budget),
+        "EXP": exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget),
     }
 
     rows: list[dict[str, Any]] = []
@@ -129,10 +134,16 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         arrays[f"{problem}_reference"] = ref.solutions["last"].policy
         problem_limits = limits if problem == "EXP" else budgets
 
-        for method, solver, params in _comparison_methods(problem, args):
+        for method, solver, params in _comparison_methods(
+            problem,
+            iterations=iterations,
+            admm_iterations=admm_iterations,
+            log_every=log_every,
+            kl_budget=kl_budget,
+        ):
             key = f"{problem}_{method}"
             result: SolverResult = solver(model, budgets, **params)
-            if problem == "EXP" and args.kl_budget == 0:
+            if problem == "EXP" and kl_budget == 0:
                 methods[key] = dict(
                     status=result.status, params=params, analytic=result.diagnostics
                 )
@@ -152,7 +163,7 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
             print(f"{key} {result.status}, {points[-1]['updates']} updates", flush=True)
 
     report = dict(
-        config=run_config(args),
+        config=run_config(opts),
         safe_pairs=len(model.r),
         budgets=limits,
         feasibility_tolerance=FEASIBILITY_TOL,
@@ -168,13 +179,5 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         raise SystemExit("Reference solver failed; see benchmark.json")
 
 
-SPEC = CommandSpec(
-    name="trajectory",
-    help="Compare last iterates of NPG-PD and ADMM under LP and trajectory-KL EXP.",
-    add_arguments=add_arguments,
-    run=run,
-    default_out_dir=Path("results/trajectory_benchmark"),
-)
-
 if __name__ == "__main__":
-    run_standalone(SPEC)
+    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)

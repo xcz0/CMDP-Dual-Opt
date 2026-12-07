@@ -1,20 +1,19 @@
 """Compare the safe clinician, clinical LP, and trajectory-KL EXP at one budget point."""
 
-import argparse
 from typing import Any
 
 import numpy as np
+import typer
 
 from icu_sepsis_cmdp.core import evaluate, policy_structure
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
-from icu_sepsis_cmdp.solvers.exp import policy_metrics
-from icu_sepsis_cmdp.solvers.exp import slater_witness
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
+from icu_sepsis_cmdp.solvers.exp import policy_metrics, slater_witness
 
-from . import (
-    CommandSpec,
-    add_budget_factor,
-    nonnegative_float,
+from .common import (
+    BudgetFactorOption,
+    KlBudgetOption,
+    ModelOptions,
     read_model,
     require_undiscounted,
     run_config,
@@ -24,26 +23,24 @@ from . import (
 )
 
 
-def add_arguments(cli: argparse.ArgumentParser) -> None:
-    add_budget_factor(cli)
-    cli.add_argument(
-        "--kl-budget", type=nonnegative_float, default=1.0, help="nats per episode"
-    )
-
-
-def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
-    require_undiscounted(args, cli)
-    model = read_model(args).model
+def run(
+    opts: ModelOptions,
+    budget_factor: BudgetFactorOption = 0.9,
+    kl_budget: KlBudgetOption = 1.0,
+) -> None:
+    """Compare safe clinician, clinical LP, and trajectory-KL EXP with certificates."""
+    require_undiscounted(opts.gamma)
+    model = read_model(opts).model
     expert = evaluate(model, model.expert)
-    budgets = args.budget_factor * expert.cost_returns
+    budgets = budget_factor * expert.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
-    exp = exp_solvers.solve_exact(model, budgets, kl_budget=args.kl_budget)
+    exp = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
 
     lp_row: dict[str, Any] = {"status": lp.status}
     if lp_solution := lp.solutions.get("last"):
         lp_row.update(
             policy_metrics(
-                model, evaluate(model, lp_solution.policy), budgets, args.kl_budget
+                model, evaluate(model, lp_solution.policy), budgets, kl_budget
             )
         )
         # At tau_hard=0 the clinical LP can visit a zero-prior action.
@@ -55,7 +52,7 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
             )
         lp_row["structure"] = policy_structure(model, lp_solution.edge_occupancy)
 
-    slater, witness_arrays = slater_witness(model, budgets, kl_budget=args.kl_budget)
+    slater, witness_arrays = slater_witness(model, budgets, kl_budget=kl_budget)
     exp_row: dict[str, Any] = dict(
         status=exp.status, budget_multipliers=exp.budget_multipliers, **exp.diagnostics
     )
@@ -65,16 +62,16 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         )
 
     report = {
-        "config": run_config(args, with_clarabel=True),
+        "config": run_config(opts, with_clarabel=True),
         "safe_pairs": len(model.states),
         "clinical_budgets": budgets,
-        "kl_budget": args.kl_budget,
-        "safe_expert": policy_metrics(model, expert, budgets, args.kl_budget),
+        "kl_budget": kl_budget,
+        "safe_expert": policy_metrics(model, expert, budgets, kl_budget),
         "lp": lp_row,
         "exp": exp_row,
         "slater": slater,
     }
-    output = args.out_dir / "exp_reference.json"
+    output = opts.out_dir / "exp_reference.json"
     write_json(output, report)
 
     arrays: dict[str, Any] = dict(
@@ -87,22 +84,15 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         )
     arrays.update(exp.certificate_arrays)
     arrays.update(witness_arrays)
-    write_npz(args.out_dir / "exp_reference.npz", arrays)
+    write_npz(opts.out_dir / "exp_reference.npz", arrays)
 
     print(f"EXP {exp.status} ({output})")
     if exp.status not in ("infeasible", "optimal") or lp.status not in (
         "infeasible",
         "optimal",
     ):
-        raise SystemExit(1)
+        raise typer.Exit(code=1)
 
-
-SPEC = CommandSpec(
-    name="reference",
-    help="Compare safe clinician, clinical LP, and trajectory-KL EXP with certificates.",
-    add_arguments=add_arguments,
-    run=run,
-)
 
 if __name__ == "__main__":
-    run_standalone(SPEC)
+    run_standalone(run)

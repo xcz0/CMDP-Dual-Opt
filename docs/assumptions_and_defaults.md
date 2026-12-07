@@ -27,7 +27,7 @@
 | 瞬态生理状态 | $s \in \{0, 1, \dots, 712\}$（$N = 713$） | `transitionFunction.csv` 前 $N$ 行、`initialStateDistribution.csv` |
 | 死亡 / 存活 / 吸收哨兵 | $s_{\text{dead}} = 713$、$s_{\text{alive}} = 714$、$s_{\text{abs}} = 715$ | 仅到达 714 时获单位奖励 1，713/714 之后必转入 715 |
 | 动作 $5\times 5$ 剂量网格 | $a \in \{0,\dots,24\}$；输液等级 $i_{\mathrm{IV}} = \lfloor a / 5 \rfloor$，升压药等级 $i_{\mathrm{VP}} = a \bmod 5$ | [官方 `create_rl_table.py`](https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L106-L108) |
-| 高剂量暴露判定 | $i_{\mathrm{VP}} \ge 3$ 记权重 $w_{\mathrm{VP}}$，$i_{\mathrm{IV}} \ge 3$ 记权重 $w_{\mathrm{IV}}$，两者可叠加 | `env_loader.py` |
+| 高剂量暴露判定 | $i_{\mathrm{VP}} \ge 3$ 记权重 $w_{\mathrm{VP}}$，$i_{\mathrm{IV}} \ge 3$ 记权重 $w_{\mathrm{IV}}$，两者可叠加 | `data/model.py` |
 | 状态临床画像特征 | SOFA 取状态样本平均原始评分；平均动脉压 z 值取 `stateClusterCenters.csv` 第 9 列，动脉乳酸 z 值取第 30 列（0-based） | `extras/sofaScores.csv`、`extras/stateClusterCenters.csv` |
 
 ### 2. 数学符号、Python 字段与实验列名对照
@@ -43,7 +43,7 @@
 | $V_R^\pi,\ V_i^\pi,\ V_{\mathrm{KL}}^\pi$ | `ev.reward_value`、`ev.cost_values`、`ev.kl_value` | — | 状态价值函数（状态轴在最后一维） |
 | $Q_R^\pi,\ Q_i^\pi$ | `ev.reward_q`、`ev.cost_q` | — | 动作价值函数（安全边轴在最后一维） |
 | $V,\ (\lambda_1, \lambda_2, \tau)$ | `res.flow_dual`、`res.budget_multipliers` | `lambda1`、`lambda2`、`tau` | 流量对偶变量；原预算单位下的 SOFA、剂量、KL 影子价格 |
-| $\bar\mu^{(K)},\ \bar\mu_{\mathrm{tail}}^{(K)}$ | `res.average_edge_occupancy`、`res.tail_edge_occupancy` | `variant=avg / tail` | NPG 全程平均与后半程尾平均占有测度 |
+| $\bar\mu^{(K)},\ \bar\mu_{\mathrm{tail}}^{(K)}$ | `res.solutions["avg"].edge_occupancy`、`res.solutions["tail"].edge_occupancy` | `variant=avg / tail` | NPG 全程平均与后半程尾平均占有测度 |
 | $J_i^\pi - d_i$ | — | `violation1`、`violation2`、`violation_kl` / `budget_deviations` | 预算有符号偏差（正数表示超支） |
 | $g(\lambda)-J_R^\pi$ | — | `duality_gap` | 固定价格 Bellman 对偶值的数值近似减策略收益（保留符号）；非无误差的严格上界 |
 
@@ -93,7 +93,7 @@
 
 | 检查 / 指标项 | 容差 / 常量 | 源码位置 |
 |---|---|---|
-| 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `env_loader.py` |
+| 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `data/tables.py` |
 | 策略动作概率和校验（`evaluate`） | `1e-10` | `core/evaluation.py` |
 | 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/evaluation.py` |
 | HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp/exact.py` |

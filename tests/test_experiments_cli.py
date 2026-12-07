@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from experiments.__main__ import main
-from experiments.common import read_csv, read_json
-from icu_sepsis_cmdp.solvers.trace import TRACE_COLUMNS
+from experiments import main, read_csv, read_json
+from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
 
 def _prepare_nontrivial_fixture(make_loader_dir):

@@ -1,7 +1,6 @@
 """Policy-space iteration, occupancy averaging, and checkpoint recovery."""
 
 from collections.abc import Iterable
-from typing import Any
 
 import numpy as np
 
@@ -14,7 +13,7 @@ from ..core import (
     state_softmax,
     trajectory_kl,
 )
-from .base import RunTimer, SolverResult, trace_row
+from .base import Checkpoint, IterateMetrics, PolicySolution, RunTimer, SolverResult
 
 _LP_ZERO_PRIOR_EPS = 1e-12
 
@@ -55,7 +54,6 @@ class PolicyRun:
     ) -> None:
         self.timer = RunTimer()
         self.model = model
-        self.budgets = budgets
         self.with_kl = with_kl
 
         self.logits: FloatArray = _initial_logits(model, with_kl=with_kl)
@@ -69,10 +67,7 @@ class PolicyRun:
             {k // 2 for k in self.logged} if self.mu_sum is not None else set()
         )
         self.prefixes: dict[int, FloatArray] = {}
-        self.average_edge_occupancy: FloatArray | None = None
-        self.tail_edge_occupancy: FloatArray | None = None
-        self.trace: list[dict[str, Any]] = []
-        self.checkpoints: dict[int, dict[str, FloatArray]] = {}
+        self.trace: list[Checkpoint] = []
         self.timer.finish_init()
 
         self.record(0, 0, np.zeros(len(budgets)))
@@ -92,7 +87,14 @@ class PolicyRun:
         self.policy = state_softmax(self.model, self.logits)
         self.evaluation = evaluate(self.model, self.policy, with_kl=self.with_kl)
 
-    def record(self, iteration: int, updates: int, prices: FloatArray) -> None:
+    def record(
+        self,
+        iteration: int,
+        updates: int,
+        prices: FloatArray,
+        *,
+        path_kl: float | None = None,
+    ) -> None:
         """Accumulate occupancy sums and record logged checkpoint diagnostics."""
         evaluation = self.evaluation
         if self.mu_sum is not None:
@@ -104,71 +106,49 @@ class PolicyRun:
             return
 
         tick, core_s = self.timer.begin_diagnostic()
-        row = trace_row(
-            iteration, self.timer.start, evaluation.returns, prices, self.budgets
+        if self.with_kl and path_kl is None:
+            path_kl = trajectory_kl(self.model, evaluation.edge_occupancy)
+        variants = {"last": IterateMetrics(evaluation.returns, path_kl)}
+        save = iteration in self.milestones
+        solutions = (
+            {"last": PolicySolution(self.policy, evaluation.edge_occupancy)}
+            if save
+            else {}
         )
-        if self.with_kl:
-            row["trajectory_kl"] = trajectory_kl(self.model, evaluation.edge_occupancy)
-            row["violation_kl"] = row["trajectory_kl"] - self.budgets[2]
-        row.update(evaluations=1 + updates, updates=updates)
-        variants: dict[str, FloatArray] = {"last": self.policy}
-        save_policy = iteration in self.milestones
         if self.mu_sum is not None:
-            self._record_averages(
-                iteration, evaluation.edge_occupancy, row, variants, save_policy
-            )
-        if save_policy:
-            self.checkpoints[iteration] = variants
-
-        row.update(self.timer.end_diagnostic(tick, core_s))
-        self.trace.append(row)
-
-    def _record_averages(
-        self,
-        iteration: int,
-        current_mu: FloatArray,
-        row: dict[str, Any],
-        variants: dict[str, FloatArray],
-        save_policy: bool,
-    ) -> None:
-        # Step 0 averages represent the initial policy; later sums start at step 1.
-        if iteration == 0:
-            self.average_edge_occupancy = self.tail_edge_occupancy = current_mu
-        else:
             halfway = iteration // 2
-            assert self.mu_sum is not None
-            self.average_edge_occupancy = self.mu_sum / iteration
-            self.tail_edge_occupancy = (self.mu_sum - self.prefixes[halfway]) / (
-                iteration - halfway
+            average = (
+                self.mu_sum / iteration if iteration else evaluation.edge_occupancy
             )
+            tail = (
+                (self.mu_sum - self.prefixes[halfway]) / (iteration - halfway)
+                if iteration
+                else evaluation.edge_occupancy
+            )
+            for variant, occupancy in (("avg", average), ("tail", tail)):
+                returns = np.r_[self.model.r @ occupancy, self.model.C @ occupancy]
+                kl = trajectory_kl(self.model, occupancy) if self.with_kl else None
+                variants[variant] = IterateMetrics(returns, kl)
+                if save:
+                    solutions[variant] = PolicySolution(
+                        recover_policy(self.model, occupancy), occupancy
+                    )
 
-        for key, mu in (
-            ("avg", self.average_edge_occupancy),
-            ("tail", self.tail_edge_occupancy),
-        ):
-            row[f"{key}_reward"] = float(self.model.r @ mu)
-            c1, c2 = self.model.C @ mu
-            row[f"{key}_cost1"] = float(c1)
-            row[f"{key}_cost2"] = float(c2)
-            if self.with_kl:
-                row[f"{key}_trajectory_kl"] = trajectory_kl(self.model, mu)
-            if save_policy:
-                variants[key] = recover_policy(self.model, mu)
+        self.trace.append(
+            Checkpoint(
+                iteration=iteration,
+                updates=updates,
+                evaluations=1 + updates,
+                prices=prices.copy(),
+                variants=variants,
+                solutions=solutions,
+                timing=self.timer.end_diagnostic(tick, core_s),
+            )
+        )
 
-    def result(self, budget_multipliers: FloatArray) -> SolverResult:
-        """Assemble the final SolverResult from the terminal trace and checkpoints."""
-        final = self.trace[-1]
-        policies = self.checkpoints[final["iteration"]]
-        return SolverResult(
-            policy=self.policy,
-            edge_occupancy=self.evaluation.edge_occupancy,
-            budget_multipliers=budget_multipliers,
-            trace=self.trace,
-            status="iteration_limit",
-            diagnostics={"policy_evaluations": final["evaluations"]},
-            checkpoints=self.checkpoints,
-            average_edge_occupancy=self.average_edge_occupancy,
-            average_policy=policies.get("avg"),
-            tail_edge_occupancy=self.tail_edge_occupancy,
-            tail_policy=policies.get("tail"),
+    def result(self) -> SolverResult:
+        return SolverResult.from_trace(
+            "iteration_limit",
+            self.trace,
+            {"policy_evaluations": self.trace[-1].evaluations},
         )

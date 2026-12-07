@@ -22,15 +22,16 @@ from ...core import (
     finite_kl_subgraph,
     recover_policy,
 )
+from ..base import PolicySolution
 from .certificates import (
     certificates_within_tolerance,
     kkt_certificate,
     verify_bellman_dual,
 )
 from .common import (
-    REFERENCE_TOL,
     ConeLayout,
     ExpResult,
+    REFERENCE_TOL,
     policy_metrics,
     trajectory_budgets,
     within_reference_tol,
@@ -109,9 +110,8 @@ def _evaluate_slater_mixture(
     kl_budget: float,
     scales: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    mu = np.zeros(len(support.edges))
     phase_mass = np.asarray(phase_x, dtype=float)[: support.n_edges]
-    mu[support.edges] = np.maximum(phase_mass, 0.0)
+    mu = support.expand_occupancy(np.maximum(phase_mass, 0.0))
     candidate = evaluate(model, recover_policy(model, mu))
     clinician = evaluate(model, model.expert)
     clinical_slack = budgets - candidate.cost_returns
@@ -195,12 +195,11 @@ def slater_witness(
 def _zero_radius_exp_result(model: Model, limits: FloatArray) -> ExpResult:
     analytic = zero_radius(model, limits)
     return ExpResult(
-        analytic.policy,
-        analytic.edge_occupancy,
-        None,
-        [],
-        analytic.status,
-        dict(analytic.diagnostics, method="zero_kl", kkt=None, bellman=None),
+        status=analytic.status,
+        solutions=analytic.solutions,
+        diagnostics=dict(
+            analytic.diagnostics, method="zero_kl", kkt=None, bellman=None
+        ),
     )
 
 
@@ -233,8 +232,7 @@ def _recover_and_check_primal(
     solution_x: FloatArray,
     diagnostics: dict[str, Any],
 ) -> tuple[FloatArray, Evaluation, bool]:
-    mu = np.zeros(len(support.edges))
-    mu[support.edges] = solution_x[: support.n_edges]
+    mu = support.expand_occupancy(solution_x[: support.n_edges])
     negative_mass = max(0.0, -float(mu.min()))
     flow_residual = float(np.max(np.abs(model.B @ mu - model.d0)))
     policy = recover_policy(model, np.maximum(mu, 0.0))
@@ -271,7 +269,7 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
     raw_status, diagnostics = _clarabel_diagnostics(solution)
     if raw_status != "Solved":
         status = _CLARABEL_STATUS_MAP.get(raw_status, "failed")
-        return ExpResult(None, None, None, [], status, diagnostics)
+        return ExpResult(status=status, diagnostics=diagnostics)
 
     primal_x = np.asarray(solution.x, dtype=float)
     dual_z = np.asarray(solution.z, dtype=float)
@@ -281,7 +279,7 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         model, support, budget_arr, kl_budget, primal_x, diagnostics
     )
     if not primal_ok:
-        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+        return ExpResult(status="inaccurate", diagnostics=diagnostics)
 
     kkt, arrays = kkt_certificate(
         model,
@@ -302,15 +300,13 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         or bellman_policy is None
         or not certificates_within_tolerance(kkt, bellman_report["duality_gap"])
     ):
-        return ExpResult(None, None, None, [], "inaccurate", diagnostics)
+        return ExpResult(status="inaccurate", diagnostics=diagnostics)
 
     arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
     return ExpResult(
-        policy,
-        evaluation.edge_occupancy,
-        prices,
-        [],
-        "optimal",
-        diagnostics,
+        status="optimal",
+        solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
+        budget_multipliers=prices,
+        diagnostics=diagnostics,
         certificate_arrays=arrays,
     )

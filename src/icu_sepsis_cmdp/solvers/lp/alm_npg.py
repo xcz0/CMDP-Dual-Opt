@@ -55,4 +55,4 @@ def solve(
         run.record(
             outer_iteration, outer_iteration * inner_steps, scaled_multipliers / scale
         )
-    return run.result(scaled_multipliers / scale)
+    return run.result()

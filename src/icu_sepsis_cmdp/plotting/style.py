@@ -12,7 +12,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from .._types import BoolArray, FloatArray, PathLike
-from ..solvers.trace import FEASIBILITY_TOL as FEASIBILITY_TOL, archive_label
+from ..solvers import archive_label
 
 SAVE_DPI = 160
 GRID_ALPHA = 0.2
@@ -77,19 +77,14 @@ class TraceSeries:
 
 def group_trace_series(
     trace_rows: Iterable[dict[str, Any]],
-) -> tuple[list[TraceSeries], bool]:
-    """Group trace rows by (method, variant) and detect modern dual-timing schema."""
+) -> list[TraceSeries]:
+    """Group certified trace rows by method and variant for clinical figures."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in trace_rows:
         groups[(row["method"], row["variant"])].append(row)
     if not groups:
         raise ValueError("Benchmark plots require at least one trace row.")
 
-    # Historic CSVs record elapsed time and outer iterations only.
-    modern = "core_s" in next(iter(groups.values()))[0]
-    step_column, time_column = (
-        ("updates", "core_s") if modern else ("iteration", "elapsed_s")
-    )
     palette: dict[str, int] = {}
     series: list[TraceSeries] = []
     for (method, variant), rows in groups.items():
@@ -102,10 +97,10 @@ def group_trace_series(
                 name,
                 variant,
                 rows,
-                float_column(rows, step_column),
-                float_column(rows, time_column),
+                float_column(rows, "updates"),
+                float_column(rows, "core_s"),
                 colormaps["tab10"](index % 10),
                 "--" if "normalized" in name else "-",
             )
         )
-    return series, modern
+    return series

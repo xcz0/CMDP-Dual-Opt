@@ -5,23 +5,14 @@ from typing import Any
 
 import numpy as np
 
-from icu_sepsis_cmdp import (
-    Model,
-    SolverResult,
-    build_model,
-    clinical_features,
-    evaluate,
-    load_tables,
-)
 from icu_sepsis_cmdp.analysis import mixing_state_profiles
-from icu_sepsis_cmdp.env_loader import (
-    CLUSTER_LACTATE_COLUMN,
-    CLUSTER_MBP_COLUMN,
-    FEATURE_SOURCE,
-)
-from icu_sepsis_cmdp.solvers.lp import exact as lp_exact
+from icu_sepsis_cmdp.core import evaluate
+from icu_sepsis_cmdp.data import LoadedSepsisModel, build_model
+from icu_sepsis_cmdp.data import CLUSTER_LACTATE_COLUMN, CLUSTER_MBP_COLUMN, FEATURE_SOURCE, clinical_features, load_tables
+from icu_sepsis_cmdp.solvers import SolverResult
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
-from .common import (
+from . import (
     CommandSpec,
     add_budget_factor,
     run_config,
@@ -35,7 +26,7 @@ DEFAULT_WEIGHTS = ((1.0, 0.0), (1.0, 0.5), (1.0, 1.0))
 
 
 def _sensitivity_row(
-    model: Model,
+    loaded: LoadedSepsisModel,
     doctor: np.ndarray,
     budgets: np.ndarray,
     result: SolverResult,
@@ -45,10 +36,10 @@ def _sensitivity_row(
     row: dict[str, Any] = dict(
         scan=scan,
         budget_mode=mode,
-        tau_hard=model.audit["tau_hard"],
-        w_vp=model.audit["w_vp"],
-        w_iv=model.audit["w_iv"],
-        safe_pairs=len(model.r),
+        tau_hard=loaded.audit["tau_hard"],
+        w_vp=loaded.audit["w_vp"],
+        w_iv=loaded.audit["w_iv"],
+        safe_pairs=len(loaded.model.r),
         doctor_reward=float(doctor[0]),
         doctor_cost1=float(doctor[1]),
         doctor_cost2=float(doctor[2]),
@@ -57,8 +48,8 @@ def _sensitivity_row(
         status=result.status,
     )
     if result.status == "optimal":
-        assert result.policy is not None
-        j, c1, c2 = evaluate(model, result.policy).returns
+        assert "last" in result.solutions
+        j, c1, c2 = evaluate(loaded.model, result.solutions["last"].policy).returns
         if max(c1 - budgets[0], c2 - budgets[1]) > 1e-8:
             raise ValueError("LP policy violates a sensitivity budget")
         row.update(
@@ -79,16 +70,17 @@ def add_arguments(cli: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
     tables = load_tables(args.data_dir)
     base_kwargs = dict(gamma=args.gamma, tau_sofa=args.tau_sofa)
-    model = build_model(
+    loaded = build_model(
         tables,
         tau_hard=args.tau_hard,
         w_vp=args.w_vp,
         w_iv=args.w_iv,
         **base_kwargs,
     )
+    model = loaded.model
     doctor = evaluate(model, model.expert).returns
     main_budget = args.budget_factor * doctor[1:]
-    ref = lp_exact.solve(model, main_budget)
+    ref = lp_solvers.solve_exact(model, main_budget)
     if ref.status != "optimal":
         raise RuntimeError(f"Cannot profile the reference policy: {ref.status}")
 
@@ -101,8 +93,8 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
     rows: list[dict[str, Any]] = []
     last_fixed = float("inf")
     for tau in sorted({*DEFAULT_THRESHOLDS, args.tau_hard}):
-        m = (
-            model
+        variant = (
+            loaded
             if tau == args.tau_hard
             else build_model(
                 tables,
@@ -112,6 +104,7 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                 **base_kwargs,
             )
         )
+        m = variant.model
         expert = evaluate(m, m.expert).returns
         solved: dict[tuple[float, float], SolverResult] = {}
         for mode, budgets in (
@@ -123,9 +116,11 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                 solved[key] = (
                     ref
                     if (m is model and np.array_equal(budgets, main_budget))
-                    else lp_exact.solve(m, budgets, verify_dual=False)
+                    else lp_solvers.solve_exact(m, budgets, verify_dual=False)
                 )
-            row = _sensitivity_row(m, expert, budgets, solved[key], "threshold", mode)
+            row = _sensitivity_row(
+                variant, expert, budgets, solved[key], "threshold", mode
+            )
             rows.append(row)
             if mode == "fixed":
                 value = float(row.get("reward", -np.inf))
@@ -136,8 +131,8 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                 last_fixed = value
 
     for vp, iv in sorted({*DEFAULT_WEIGHTS, (args.w_vp, args.w_iv)}):
-        m = (
-            model
+        variant = (
+            loaded
             if (vp, iv) == (args.w_vp, args.w_iv)
             else build_model(
                 tables,
@@ -147,10 +142,13 @@ def run(args: argparse.Namespace, _cli: argparse.ArgumentParser) -> None:
                 **base_kwargs,
             )
         )
+        m = variant.model
         expert = evaluate(m, m.expert).returns
         budgets = args.budget_factor * expert[1:]
-        result = ref if m is model else lp_exact.solve(m, budgets, verify_dual=False)
-        rows.append(_sensitivity_row(m, expert, budgets, result, "weight", "relative"))
+        result = ref if m is model else lp_solvers.solve_exact(m, budgets, verify_dual=False)
+        rows.append(
+            _sensitivity_row(variant, expert, budgets, result, "weight", "relative")
+        )
 
     write_csv(args.out_dir / "sensitivity.csv", rows)
     write_json(

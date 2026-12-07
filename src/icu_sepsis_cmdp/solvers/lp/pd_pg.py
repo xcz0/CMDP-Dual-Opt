@@ -34,4 +34,4 @@ def solve(
             1.0,
         )
         run.record(iteration, iteration, budget_multipliers)
-    return run.result(budget_multipliers)
+    return run.result()

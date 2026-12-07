@@ -12,8 +12,8 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from .._types import BoolArray, FloatArray, PathLike
+from ..solvers import FEASIBILITY_TOL
 from .style import (
-    FEASIBILITY_TOL,
     GRID_ALPHA,
     LOG_FLOOR,
     TraceSeries,
@@ -24,9 +24,7 @@ from .style import (
 )
 
 
-def _convergence_figure(
-    series: list[TraceSeries], optimum: float, step_label: str, time_label: str
-) -> Figure:
+def _convergence_figure(series: list[TraceSeries], optimum: float) -> Figure:
     fig = Figure(figsize=(10.8, 6), layout="constrained")
     by_step, by_time = fig.subplots(1, 2, sharey=True)
     for line in series:
@@ -34,9 +32,9 @@ def _convergence_figure(
         error = np.maximum(error, np.finfo(float).eps)
         for ax, x in ((by_step, line.steps), (by_time, line.seconds)):
             ax.semilogy(x, error, lw=1.7, **line.style)
-    by_step.set(xlabel=step_label, ylabel="Absolute reward gap to LP")
+    by_step.set(xlabel="Updates", ylabel="Absolute reward gap to LP")
     by_step.set_xscale("symlog", linthresh=10)
-    by_time.set_xlabel(time_label)
+    by_time.set_xlabel("Core update time (seconds)")
     for ax in (by_step, by_time):
         ax.grid(alpha=GRID_ALPHA)
     fig.suptitle("Convergence to the LP reward")
@@ -44,7 +42,7 @@ def _convergence_figure(
     return fig
 
 
-def _budget_figure(series: list[TraceSeries], step_label: str) -> Figure:
+def _budget_figure(series: list[TraceSeries]) -> Figure:
     fig = Figure(figsize=(10.8, 6), layout="constrained")
     axes = fig.subplots(1, 2)
     for ax, key, title in zip(
@@ -56,7 +54,7 @@ def _budget_figure(series: list[TraceSeries], step_label: str) -> Figure:
         for line in series:
             ax.plot(line.steps, float_column(line.rows, key), lw=1.7, **line.style)
         ax.axhline(0, color="0.25", ls="--", lw=1)
-        ax.set(xlabel=step_label, ylabel="Expected cost minus budget", title=title)
+        ax.set(xlabel="Updates", ylabel="Expected cost minus budget", title=title)
         ax.set_xscale("symlog", linthresh=10)
         ax.grid(alpha=GRID_ALPHA)
     fig.suptitle("Signed budget deviations")
@@ -143,19 +141,16 @@ def plot_benchmark(
     out_dir: PathLike,
 ) -> tuple[Path, ...]:
     """Draw the clinical-LP benchmark figures supported by the trace schema."""
-    series, modern = group_trace_series(trace_rows)
-    step_label = "Updates" if modern else "Iteration"
-    time_label = "Core update time (seconds)" if modern else "Elapsed time (seconds)"
+    series = group_trace_series(trace_rows)
     figures = [
         (
             "convergence.png",
-            _convergence_figure(series, float(ref["reward"]), step_label, time_label),
+            _convergence_figure(series, float(ref["reward"])),
         ),
-        ("budget_deviations.png", _budget_figure(series, step_label)),
+        ("budget_deviations.png", _budget_figure(series)),
         ("dual_phase.png", _phase_figure(series, ref)),
+        ("duality_gap.png", _gap_figure(series)),
     ]
-    if modern:
-        figures.append(("duality_gap.png", _gap_figure(series)))
     return tuple(save_figure(fig, out_dir, name) for name, fig in figures)
 
 

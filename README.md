@@ -82,20 +82,22 @@ uv run python -m experiments frontier --plot-only
 ## Python 快速调用示例
 
 ```python
-from icu_sepsis_cmdp import evaluate, load_model
+from icu_sepsis_cmdp import evaluate, expert_budgets, load_model
 from icu_sepsis_cmdp.solvers import exp as exp_solvers, lp as lp_solvers
 
-model = load_model("data")
-budgets = 0.9 * evaluate(model, model.expert).cost_returns
+model = load_model("data").model
+budgets = expert_budgets(model, factor=0.9)
 
 # 双临床预算精确 LP
-lp = lp_solvers.exact.solve(model, budgets, verify_dual=True)
-lp_eval = evaluate(model, lp.policy)
+lp = lp_solvers.solve_exact(model, budgets, verify_dual=True)
+assert lp.status == "optimal", lp.diagnostics
+lp_eval = evaluate(model, lp.solutions["last"].policy)
 print("LP survival:", lp_eval.reward_return, "prices:", lp.budget_multipliers)
 
 # 三预算轨迹 KL（1 nat）精确 EXP
-exp = exp_solvers.cone_exact.solve(model, budgets, kl_budget=1.0)
-exp_eval = evaluate(model, exp.policy)
+exp = exp_solvers.solve_exact(model, budgets, kl_budget=1.0)
+assert exp.status == "optimal", exp.diagnostics
+exp_eval = evaluate(model, exp.solutions["last"].policy)
 print("EXP survival:", exp_eval.reward_return, "prices:", exp.budget_multipliers)
 ```
 

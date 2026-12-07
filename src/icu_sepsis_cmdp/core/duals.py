@@ -5,11 +5,11 @@ from typing import cast
 
 import numpy as np
 from scipy import sparse
-from scipy.linalg import lu_factor, lu_solve
+from scipy.linalg import lu_solve
 from scipy.sparse.linalg import spsolve
 
 from .._types import ArrayLike, FloatArray, IntArray
-from .evaluation import DENSE_SOLVE_MAX_STATES, evaluate
+from .evaluation import DENSE_SOLVE_MAX_STATES, _factor_dense_bellman, evaluate
 from .kl import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
 from .model import Model
 
@@ -141,13 +141,9 @@ def _newton_bellman_step(
     weights: sparse.csr_matrix,
     rhs: FloatArray,
 ) -> FloatArray:
-    n_sub = support.n_states
-    if n_sub <= DENSE_SOLVE_MAX_STATES:
+    if support.n_states <= DENSE_SOLVE_MAX_STATES:
         policy_transition = cast(sparse.csr_matrix, weights @ support.transition)
-        system = policy_transition.toarray(order="F")
-        system *= -1.0
-        system.flat[:: n_sub + 1] += 1.0
-        lu = lu_factor(system, overwrite_a=True, check_finite=False)
+        lu = _factor_dense_bellman(policy_transition, gamma=1.0)
         return np.asarray(lu_solve(lu, rhs, check_finite=False), dtype=float)
     return np.asarray(spsolve((weights @ support.flow.T).tocsc(), rhs), dtype=float)
 

@@ -1,29 +1,20 @@
 """Compare last iterates of policy-space NPG-PD and occupancy ADMM under LP and EXP."""
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import numpy as np
 
-from icu_sepsis_cmdp import Model, SolverResult, evaluate, expert_budgets
+from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_benchmark
-from icu_sepsis_cmdp.solvers.exp import (
-    admm as admm_exp,
-    cone_exact as exp_cone_solver,
-    npg_pd as npg_pd_exp,
-)
-from icu_sepsis_cmdp.solvers.lp import admm as admm_lp, exact as lp_exact, npg_pd
-from icu_sepsis_cmdp.solvers.trace import (
-    FEASIBILITY_TOL,
-    certify_trace,
-    final_window_summary,
-    verify_checkpoint_policy,
-)
+from icu_sepsis_cmdp.solvers import SolverResult
+from icu_sepsis_cmdp.solvers import exp as exp_solvers
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
+from icu_sepsis_cmdp.solvers import FEASIBILITY_TOL, certify_trace, final_window_summary, verify_checkpoint_policy
 
-from .common import (
+from . import (
     CommandSpec,
     add_budget_factor,
     nonnegative_float,
@@ -48,15 +39,9 @@ def _summarize(
     arrays: dict[str, Any],
     key: str,
 ) -> dict[str, Any]:
-    variants = {
-        "last": result.policy,
-        "avg": result.average_policy,
-        "tail": result.tail_policy,
-    }
     endpoints: dict[str, dict[str, Any]] = {}
-    for variant, policy in variants.items():
-        if policy is None:
-            continue
+    for variant, solution in result.solutions.items():
+        policy = solution.policy
         arrays[f"{key}_{variant}"] = policy
         row = next(r for r in reversed(rows) if r["variant"] == variant)
         verify_checkpoint_policy(model, policy, row, problem=problem)
@@ -72,7 +57,7 @@ def _summarize(
 
 def _comparison_methods(
     problem: str, args: argparse.Namespace
-) -> tuple[tuple[str, ModuleType, dict[str, Any]], ...]:
+) -> tuple[tuple[str, Callable[..., SolverResult], dict[str, Any]], ...]:
     npg = dict(
         max_iter=args.iterations, eta=0.5, dual_step=0.02, log_every=args.log_every
     )
@@ -84,10 +69,10 @@ def _comparison_methods(
         log_every=args.log_every,
     )
     if problem == "LP":
-        return (("NPG-PD", npg_pd, npg), ("ADMM", admm_lp, admm))
+        return (("NPG-PD", lp_solvers.solve_npg_pd, npg), ("ADMM", lp_solvers.solve_admm, admm))
     return (
-        ("NPG-PD", npg_pd_exp, dict(npg, kl_budget=args.kl_budget, kl_step=0.02)),
-        ("ADMM", admm_exp, dict(admm, kl_budget=args.kl_budget)),
+        ("NPG-PD", exp_solvers.solve_npg_pd, dict(npg, kl_budget=args.kl_budget, kl_step=0.02)),
+        ("ADMM", exp_solvers.solve_admm, dict(admm, kl_budget=args.kl_budget)),
     )
 
 
@@ -108,12 +93,12 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
         return
 
     require_undiscounted(args, cli)
-    model = read_model(args)
+    model = read_model(args).model
     budgets = expert_budgets(model, args.budget_factor)
     limits = np.r_[budgets, args.kl_budget]
     refs: dict[str, SolverResult] = {
-        "LP": lp_exact.solve(model, budgets),
-        "EXP": exp_cone_solver.solve(model, budgets, kl_budget=args.kl_budget),
+        "LP": lp_solvers.solve_exact(model, budgets),
+        "EXP": exp_solvers.solve_exact(model, budgets, kl_budget=args.kl_budget),
     }
 
     rows: list[dict[str, Any]] = []
@@ -123,21 +108,21 @@ def run(args: argparse.Namespace, cli: argparse.ArgumentParser) -> None:
 
     for problem, ref in refs.items():
         references[problem] = dict(status=ref.status, prices=ref.budget_multipliers)
-        if ref.policy is None:
+        if "last" not in ref.solutions:
             continue
-        optimum = evaluate(model, ref.policy).reward_return
+        optimum = evaluate(model, ref.solutions["last"].policy).reward_return
         references[problem]["reward"] = optimum
-        arrays[f"{problem}_reference"] = ref.policy
+        arrays[f"{problem}_reference"] = ref.solutions["last"].policy
         problem_limits = limits if problem == "EXP" else budgets
 
         for method, solver, params in _comparison_methods(problem, args):
             key = f"{problem}_{method}"
-            result: SolverResult = solver.solve(model, budgets, **params)
+            result: SolverResult = solver(model, budgets, **params)
             if problem == "EXP" and args.kl_budget == 0:
                 methods[key] = dict(
                     status=result.status, params=params, analytic=result.diagnostics
                 )
-                arrays[f"{key}_last"] = result.policy
+                arrays[f"{key}_last"] = result.solutions["last"].policy
                 continue
             points = certify_trace(
                 model,

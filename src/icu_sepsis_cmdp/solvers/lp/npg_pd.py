@@ -43,4 +43,4 @@ def solve(
             scale,
         )
         run.record(iteration, iteration, scaled_multipliers / scale)
-    return run.result(scaled_multipliers / scale)
+    return run.result()

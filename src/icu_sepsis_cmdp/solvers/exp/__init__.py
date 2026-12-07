@@ -1,33 +1,42 @@
 """Exact and iterative solvers for the three-budget trajectory-KL EXP CMDP."""
 
-from . import admm, cone_exact, npg_pd
-from .certificates import (
-    exp_violation,
-    kkt_certificate,
-    refine_prices,
-    verify_bellman_dual,
-)
 from .common import (
     REFERENCE_TOL,
     ConeLayout,
     ExpResult,
     policy_metrics,
+    trajectory_budgets,
+    within_reference_tol,
+    zero_radius,
 )
-from .cone_exact import slater_witness
 from .projection import project_exp_cone
+from .certificates import (
+    certificates_within_tolerance,
+    exp_violation,
+    kkt_certificate,
+    refine_prices,
+    verify_bellman_dual,
+)
+from .cone_exact import slater_witness, solve as solve_exact
+from .admm import solve as solve_admm
+from .npg_pd import solve as solve_npg_pd
 
 __all__ = [
-    "REFERENCE_TOL",
     "ConeLayout",
     "ExpResult",
-    "admm",
-    "cone_exact",
+    "REFERENCE_TOL",
+    "certificates_within_tolerance",
     "exp_violation",
     "kkt_certificate",
-    "npg_pd",
     "policy_metrics",
     "project_exp_cone",
     "refine_prices",
     "slater_witness",
+    "solve_admm",
+    "solve_exact",
+    "solve_npg_pd",
+    "trajectory_budgets",
     "verify_bellman_dual",
+    "within_reference_tol",
+    "zero_radius",
 ]

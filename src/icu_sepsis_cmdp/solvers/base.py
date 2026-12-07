@@ -6,26 +6,81 @@ from typing import Any
 
 import numpy as np
 
-from .._types import ArrayLike, BoolArray, FloatArray
-from ..core import Model, evaluate, recover_policy, trajectory_kl
+from .._types import ArrayLike, FloatArray
+from ..core import FiniteKLSupport, Model, evaluate, recover_policy, trajectory_kl
 
 
-@dataclass
+@dataclass(frozen=True)
+class PolicySolution:
+    policy: FloatArray
+    edge_occupancy: FloatArray
+
+
+@dataclass(frozen=True)
+class IterateMetrics:
+    """Reward, two clinical costs and optional trajectory KL in original units."""
+
+    returns: FloatArray
+    trajectory_kl: float | None = None
+
+
+@dataclass(frozen=True)
+class Timing:
+    init_s: float
+    core_s: float
+    diagnostic_s: float
+    elapsed_s: float
+
+
+@dataclass(frozen=True)
+class AdmmResiduals:
+    rho: float
+    primal_residual: float
+    dual_residual: float
+
+
+@dataclass(kw_only=True)
+class Checkpoint:
+    """Metrics for all logged iterates, with solutions saved at requested milestones."""
+
+    iteration: int
+    updates: int
+    evaluations: int
+    prices: FloatArray
+    timing: Timing
+    variants: dict[str, IterateMetrics]
+    solutions: dict[str, PolicySolution] = field(default_factory=dict)
+    admm: AdmmResiduals | None = None
+
+
+@dataclass(kw_only=True)
 class SolverResult:
-    """Unified output container for reference and iterative CMDP solvers."""
-
-    policy: FloatArray | None
-    edge_occupancy: FloatArray | None
-    budget_multipliers: FloatArray | None
-    trace: list[dict[str, Any]]
     status: str
-    diagnostics: dict[str, Any] = field(default_factory=dict)
-    average_policy: FloatArray | None = None
-    average_edge_occupancy: FloatArray | None = None
+    solutions: dict[str, PolicySolution] = field(default_factory=dict)
+    budget_multipliers: FloatArray | None = None
     flow_dual: FloatArray | None = None
-    tail_edge_occupancy: FloatArray | None = None
-    tail_policy: FloatArray | None = None
-    checkpoints: dict[int, dict[str, FloatArray]] = field(default_factory=dict)
+    trace: list[Checkpoint] = field(default_factory=list)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_trace(
+        cls,
+        status: str,
+        trace: list[Checkpoint],
+        diagnostics: dict[str, Any],
+        *,
+        flow_dual: FloatArray | None = None,
+    ) -> "SolverResult":
+        """Use the final recorded solutions and prices for an iterative run."""
+        final = trace[-1]
+        return cls(
+            status=status,
+            solutions=final.solutions,
+            budget_multipliers=final.prices,
+            trace=trace,
+            diagnostics=diagnostics,
+            flow_dual=flow_dual,
+        )
 
 
 class RunTimer:
@@ -47,16 +102,11 @@ class RunTimer:
         core_s = tick - self.start - self.diagnostic_s - self.init_s
         return tick, core_s
 
-    def end_diagnostic(self, tick: float, core_s: float) -> dict[str, float]:
-        """Accumulate diagnostic duration and return the four-field timing dict."""
+    def end_diagnostic(self, tick: float, core_s: float) -> Timing:
+        """Accumulate diagnostic time and snapshot the three phases."""
         now = perf_counter()
         self.diagnostic_s += now - tick
-        return {
-            "core_s": core_s,
-            "init_s": self.init_s,
-            "diagnostic_s": self.diagnostic_s,
-            "elapsed": now - self.start,
-        }
+        return Timing(self.init_s, core_s, self.diagnostic_s, now - self.start)
 
 
 def budget_vector(budgets: ArrayLike) -> FloatArray:
@@ -88,68 +138,40 @@ def validate_relaxation(alpha: float) -> None:
         raise ValueError("alpha must lie in (0, 2)")
 
 
-def trace_row(
-    iteration: int,
-    start: float,
-    returns: ArrayLike,
-    multipliers: ArrayLike,
-    budgets: FloatArray | None,
-) -> dict[str, Any]:
-    """Build one trace record with primal returns, violations, and dual multipliers."""
-    return_arr = np.asarray(returns, dtype=float)
-    mult_arr = np.asarray(multipliers, dtype=float)
-    row: dict[str, Any] = dict(
-        iteration=iteration,
-        elapsed=perf_counter() - start,
-        reward=float(return_arr[0]),
-        cost1=float(return_arr[1]),
-        cost2=float(return_arr[2]),
-        violation1=float(return_arr[1] - budgets[0]) if budgets is not None else None,
-        violation2=float(return_arr[2] - budgets[1]) if budgets is not None else None,
-        lambda1=float(mult_arr[0]),
-        lambda2=float(mult_arr[1]),
-    )
-    if len(mult_arr) == 3:
-        row["tau"] = float(mult_arr[2])
-    return row
-
-
 def record_admm_checkpoint(
     model: Model,
-    budgets: FloatArray,
     timer: RunTimer,
-    trace: list[dict[str, Any]],
+    trace: list[Checkpoint],
     edge_mass: FloatArray,
-    projection_dual: FloatArray,
+    prices: FloatArray,
     *,
     iteration: int,
-    rho: float,
-    primal_residual: float,
-    dual_residual: float,
-    kl_edges: BoolArray | None = None,
-) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Record one policy evaluation and return the policy, occupancy and budget prices."""
+    residuals: AdmmResiduals,
+    save_solution: bool,
+    support: FiniteKLSupport | None = None,
+) -> None:
+    """Evaluate the recovered full-model policy at a logged ADMM iterate."""
     tick, core_s = timer.begin_diagnostic()
-    if kl_edges is not None:
-        full_mass = np.zeros_like(model.r, dtype=float)
-        full_mass[kl_edges] = edge_mass
-        edge_mass = full_mass
+    if support is not None:
+        edge_mass = support.expand_occupancy(edge_mass)
     policy = recover_policy(model, edge_mass)
     evaluation = evaluate(model, policy)
-    prices = rho * projection_dual[-len(budgets) :]
-    row = trace_row(iteration, timer.start, evaluation.returns, prices, budgets)
-    if kl_edges is not None:
-        path_kl = trajectory_kl(model, evaluation.edge_occupancy)
-        row.update(trajectory_kl=path_kl, violation_kl=path_kl - budgets[2])
-    row.update(
-        primal_residual=primal_residual,
-        dual_residual=dual_residual,
-        evaluations=len(trace) + 1,
+    occupancy = evaluation.edge_occupancy
+    kl = trajectory_kl(model, occupancy) if support is not None else None
+    trace.append(
+        Checkpoint(
+            iteration=iteration,
+            updates=iteration,
+            evaluations=len(trace) + 1,
+            prices=prices,
+            variants={"last": IterateMetrics(evaluation.returns, kl)},
+            solutions={"last": PolicySolution(policy, occupancy)}
+            if save_solution
+            else {},
+            admm=residuals,
+            timing=timer.end_diagnostic(tick, core_s),
+        )
     )
-    row.update(timer.end_diagnostic(tick, core_s))
-    row.update(rho=rho, updates=iteration)
-    trace.append(row)
-    return policy, evaluation.edge_occupancy, prices
 
 
 def project_multipliers(

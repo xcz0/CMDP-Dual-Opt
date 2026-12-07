@@ -1,12 +1,13 @@
 """Tests for ICU-Sepsis table loading, safe-edge filtering, and dose encoding."""
 
-from hypothesis import given, strategies as st
 import numpy as np
-from numpy.testing import assert_allclose
 import pytest
+from hypothesis import given, strategies as st
+from numpy.testing import assert_allclose
 
-from icu_sepsis_cmdp import build_model, load_model, load_tables
 from icu_sepsis_cmdp.core import action_levels
+from icu_sepsis_cmdp.data import build_model, load_model
+from icu_sepsis_cmdp.data import load_tables
 
 
 @given(st.integers(0, 24))
@@ -23,35 +24,37 @@ def test_action_levels_bijection(action):
 
 def test_loader_masks_forbidden_actions_and_decodes_doses(make_loader_dir):
     root, tx = make_loader_dir()
-    model = load_model(root)
+    loaded = load_model(root)
+    model = loaded.model
     assert_allclose(model.states, [0, 0, 1])
     assert_allclose(model.actions, [3, 15, 15])
     assert_allclose(model.expert, [0.4, 0.6, 1.0])
     assert_allclose(model.C, [[1, 1, 0], [1, 0.5, 0.5]])
     assert_allclose(model.r, [1, 1, 1])
-    assert model.raw_metrics is not None
-    assert model.raw_metrics[0] == pytest.approx(0.6 * 0.5 + 0.4 * 0.015)
+    assert loaded.raw_metrics is not None
+    assert loaded.raw_metrics[0] == pytest.approx(0.6 * 0.5 + 0.4 * 0.015)
 
     # A safe self-loop without an exit invalidates the undiscounted model.
     tx[0, 3, [0, 3]] = [1.0, 0.0]
     np.savetxt(root / "transitionFunction.csv", tx.reshape(-1, 5), delimiter=",")
     with pytest.raises(ValueError, match="nonabsorbing"):
         load_model(root)
-    assert load_model(root, gamma=0.9).gamma == 0.9
+    assert load_model(root, gamma=0.9).model.gamma == 0.9
 
 
 def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(
     make_loader_dir,
 ):
     root, _ = make_loader_dir(second_state_probabilities=(1.0, 0.0, 0.0))
-    model = load_model(root, tau_hard=0.0)
+    loaded = load_model(root, tau_hard=0.0)
+    model = loaded.model
 
     # Both actions pass the zero threshold; only the first admissible argmax gets mass.
     second_state = model.states == 1
     assert_allclose(model.actions[second_state], [3, 15])
     assert_allclose(model.expert[second_state], [1.0, 0.0])
-    assert model.audit["argmax_fallback_states"] == 0
-    assert model.audit["raw_clinician_unsafe_action_fraction"] == pytest.approx(
+    assert loaded.audit["argmax_fallback_states"] == 0
+    assert loaded.audit["raw_clinician_unsafe_action_fraction"] == pytest.approx(
         0.6 * 0.495 + 0.4
     )
 
@@ -97,11 +100,11 @@ def test_load_tables_and_build_model_reuse_matches_load_model(make_loader_dir):
     ):
         direct = load_model(root, **kwargs)
         reused = build_model(tables, **kwargs)
-        assert_allclose(reused.states, direct.states)
-        assert_allclose(reused.actions, direct.actions)
-        assert_allclose(reused.r, direct.r)
-        assert_allclose(reused.C, direct.C)
-        assert_allclose(reused.d0, direct.d0)
-        assert_allclose(reused.expert, direct.expert)
+        assert_allclose(reused.model.states, direct.model.states)
+        assert_allclose(reused.model.actions, direct.model.actions)
+        assert_allclose(reused.model.r, direct.model.r)
+        assert_allclose(reused.model.C, direct.model.C)
+        assert_allclose(reused.model.d0, direct.model.d0)
+        assert_allclose(reused.model.expert, direct.model.expert)
         assert reused.raw_metrics is not None and direct.raw_metrics is not None
         assert_allclose(reused.raw_metrics, direct.raw_metrics)

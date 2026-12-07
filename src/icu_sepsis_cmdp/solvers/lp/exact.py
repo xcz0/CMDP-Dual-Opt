@@ -10,7 +10,14 @@ from scipy.optimize import linprog
 
 from ..._types import ArrayLike, FloatArray
 from ...core import Model, policy_structure, recover_policy
-from ..base import SolverResult, budget_vector, trace_row
+from ..base import (
+    Checkpoint,
+    IterateMetrics,
+    PolicySolution,
+    SolverResult,
+    Timing,
+    budget_vector,
+)
 
 HIGHS_OPTIONS: dict[str, float] = {
     "primal_feasibility_tolerance": 1e-9,
@@ -140,7 +147,7 @@ def solve(
     primal_s = perf_counter() - tick
     if not primal.success:
         status = _HIGHS_STATUS_MAP.get(primal.status, "failed")
-        return SolverResult(None, None, None, [], status, {"message": primal.message})
+        return SolverResult(status=status, diagnostics={"message": primal.message})
 
     mu = np.maximum(primal.x, 0.0)
     flow_dual = -np.asarray(primal.eqlin.marginals, dtype=float)
@@ -157,7 +164,6 @@ def solve(
             explicit_dual_objective=objective, explicit_duality_gap=objective - reward
         )
 
-    row = trace_row(0, start, np.r_[reward, costs], budget_multipliers, budget_arr)
     policy = recover_policy(model, mu)
     elapsed = perf_counter() - start
     diagnostics.update(
@@ -166,19 +172,15 @@ def solve(
         dual_setup_s=dual_setup_s,
         dual_highs_s=dual_s,
     )
-    row.update(
+    checkpoint = Checkpoint(
+        iteration=0,
+        updates=0,
         evaluations=0,
-        init_s=setup_s,
-        core_s=primal_s,
-        diagnostic_s=elapsed - setup_s - primal_s,
-        elapsed=elapsed,
+        prices=budget_multipliers,
+        timing=Timing(setup_s, primal_s, elapsed - setup_s - primal_s, elapsed),
+        variants={"last": IterateMetrics(np.r_[reward, costs])},
+        solutions={"last": PolicySolution(policy, mu)},
     )
-    return SolverResult(
-        policy,
-        mu,
-        budget_multipliers,
-        [row],
-        "optimal",
-        diagnostics,
-        flow_dual=flow_dual,
+    return SolverResult.from_trace(
+        "optimal", [checkpoint], diagnostics, flow_dual=flow_dual
     )

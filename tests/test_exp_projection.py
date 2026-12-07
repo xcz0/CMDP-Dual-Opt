@@ -1,15 +1,15 @@
 """Property-based tests for batched 3D exponential-cone Euclidean projection."""
 
-from hypothesis import given
 import numpy as np
-from numpy.testing import assert_allclose
 import pytest
+from hypothesis import given
+from numpy.testing import assert_allclose
 
 from icu_sepsis_cmdp.solvers.exp import project_exp_cone
 from tests.strategies import (
-    finite_floats,
     cone_points,
     exp_cone_violation,
+    finite_floats,
     moreau_cone_pairs,
 )
 

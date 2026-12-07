@@ -1,6 +1,7 @@
 """Property-based and analytic tests for exact MDP operators and fixed-price duals."""
 
 import itertools
+from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 import numpy as np
@@ -8,7 +9,9 @@ from numpy.testing import assert_allclose
 import pytest
 
 from icu_sepsis_cmdp.core import (
+    duals,
     evaluate,
+    evaluation,
     expert_budgets,
     finite_kl_subgraph,
     finite_kl_support,
@@ -82,6 +85,33 @@ def test_exact_policy_values_analytic(sequential_model):
     mu = nu[sequential_model.states] * sequential_model.expert
     assert_allclose(result.state_occupancy, nu)
     assert_allclose(result.edge_occupancy, mu)
+
+
+@given(absorbing_models(gamma=0.8))
+def test_discounted_evaluation_dense_and_sparse_agree(model):
+    dense = evaluate(model, model.expert)
+    with patch.object(evaluation, "DENSE_SOLVE_MAX_STATES", 0):
+        sparse = evaluate(model, model.expert)
+
+    assert_allclose(dense.reward_value, sparse.reward_value, atol=1e-12, rtol=0)
+    assert_allclose(dense.cost_values, sparse.cost_values, atol=1e-12, rtol=0)
+    assert_allclose(dense.state_occupancy, sparse.state_occupancy, atol=1e-12, rtol=0)
+    assert_allclose(dense.edge_occupancy, sparse.edge_occupancy, atol=1e-12, rtol=0)
+
+
+def test_trajectory_dual_dense_and_sparse_agree(sequential_model, monkeypatch):
+    budgets = [1.0, 1.0, 0.5]
+    prices = [0.1, 0.2, 0.3]
+    dense = trajectory_kl_dual(sequential_model, budgets, prices)
+    monkeypatch.setattr(duals, "DENSE_SOLVE_MAX_STATES", 0)
+    monkeypatch.setattr(evaluation, "DENSE_SOLVE_MAX_STATES", 0)
+    sparse = trajectory_kl_dual(sequential_model, budgets, prices)
+
+    assert_allclose(dense.objective, sparse.objective, atol=1e-12, rtol=0)
+    assert_allclose(dense.policy, sparse.policy, atol=1e-12, rtol=0)
+    assert_allclose(dense.value, sparse.value, atol=1e-12, rtol=0)
+    assert_allclose(dense.budget_slack, sparse.budget_slack, atol=1e-12, rtol=0)
+    assert max(dense.bellman_residual, sparse.bellman_residual) <= 1e-12
 
 
 def test_unreachable_state_roundoff_preserves_trajectory_kl():

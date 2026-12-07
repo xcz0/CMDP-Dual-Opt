@@ -1,7 +1,8 @@
 """Core CMDP model representation, Bellman evaluation, trajectory KL, and duals."""
 
-from .duals import TrajectoryDual, fixed_price_dual, trajectory_kl_dual
+from .model import ACTION_GRID_SIZE, Model, action_levels
 from .evaluation import (
+    DENSE_SOLVE_MAX_STATES,
     OCCUPANCY_THRESHOLD,
     Evaluation,
     active_action_counts,
@@ -14,16 +15,16 @@ from .evaluation import (
 )
 from .kl import (
     FiniteKLSupport,
-    compress_kl_support,
     finite_kl_subgraph,
     finite_kl_support,
     trajectory_kl,
     visit_weighted_kl,
 )
-from .model import ACTION_GRID_SIZE, Model, action_levels
+from .duals import TrajectoryDual, fixed_price_dual, trajectory_kl_dual
 
 __all__ = [
     "ACTION_GRID_SIZE",
+    "DENSE_SOLVE_MAX_STATES",
     "OCCUPANCY_THRESHOLD",
     "Evaluation",
     "FiniteKLSupport",
@@ -31,7 +32,6 @@ __all__ = [
     "TrajectoryDual",
     "action_levels",
     "active_action_counts",
-    "compress_kl_support",
     "evaluate",
     "expert_budgets",
     "finite_kl_subgraph",

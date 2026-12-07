@@ -8,7 +8,9 @@ dependencies = [
     "clarabel>=0.11.1",
     "matplotlib",
     "numpy",
+    "pandas>=2.0",
     "scipy",
+    "seaborn>=0.13",
 ]
 
 [dependency-groups]

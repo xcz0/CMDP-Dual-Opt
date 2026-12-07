@@ -6,7 +6,7 @@ from typing import overload
 import numpy as np
 from scipy import sparse
 
-from .. import ArrayLike, FloatArray, IntArray
+from .._types import ArrayLike, FloatArray, IntArray
 
 ACTION_GRID_SIZE = 5
 

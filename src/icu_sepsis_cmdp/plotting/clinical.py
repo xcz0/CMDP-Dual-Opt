@@ -11,9 +11,9 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from .. import BoolArray, FloatArray, PathLike
+from .._types import BoolArray, FloatArray, PathLike
 from ..solvers import FEASIBILITY_TOL
-from . import (
+from .style import (
     GRID_ALPHA,
     LOG_FLOOR,
     TraceSeries,

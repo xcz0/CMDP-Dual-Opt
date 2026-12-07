@@ -6,8 +6,8 @@ import numpy as np
 from scipy import sparse
 from scipy.special import rel_entr
 
-from .. import ArrayLike, BoolArray, FloatArray, IntArray
-from . import Model
+from .._types import ArrayLike, BoolArray, FloatArray, IntArray
+from .model import Model
 
 
 @dataclass(frozen=True)

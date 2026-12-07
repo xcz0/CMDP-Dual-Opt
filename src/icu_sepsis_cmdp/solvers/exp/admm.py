@@ -4,9 +4,9 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import FiniteKLSupport, Model, finite_kl_subgraph
-from .. import (
+from ..base import (
     AdmmResiduals,
     Checkpoint,
     RunTimer,
@@ -15,7 +15,8 @@ from .. import (
     validate_iterations,
     validate_relaxation,
 )
-from . import project_exp_cone, trajectory_budgets, zero_radius
+from .common import trajectory_budgets, zero_radius
+from .projection import project_exp_cone
 
 
 class _AffineProjection:

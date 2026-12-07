@@ -8,9 +8,9 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from .. import BoolArray, FloatArray, IntArray, PathLike
+from .._types import BoolArray, FloatArray, IntArray, PathLike
 from ..core import Model, action_levels
-from . import SepsisTables, load_tables
+from .tables import SepsisTables, load_tables
 
 
 @dataclass(frozen=True)

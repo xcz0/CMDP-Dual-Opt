@@ -4,13 +4,14 @@ from dataclasses import dataclass
 from typing import cast
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import splu
 from scipy.special import rel_entr
 
-from .. import ArrayLike, FloatArray, IntArray
-from . import Model
+from .._types import ArrayLike, FloatArray, IntArray
+from .model import Model
 
 OCCUPANCY_THRESHOLD = 1e-9
 DENSE_SOLVE_MAX_STATES = 1024
@@ -124,6 +125,16 @@ def _validate_policy(model: Model, policy: ArrayLike) -> FloatArray:
     return policy_arr
 
 
+def _factor_dense_bellman(
+    policy_transition: sparse.csr_matrix, gamma: float
+) -> tuple[FloatArray, NDArray[np.int32 | np.int64]]:
+    """Factor I - gamma P_pi in column-major storage for LAPACK."""
+    system = policy_transition.toarray(order="F")
+    system *= -gamma
+    system.flat[:: system.shape[0] + 1] += 1.0
+    return lu_factor(system, overwrite_a=True, check_finite=False)
+
+
 def _solve_bellman_system(
     model: Model,
     policy_transition: sparse.csr_matrix,
@@ -133,10 +144,7 @@ def _solve_bellman_system(
     # The small ICU system incurs substantial fill-in under sparse LU. Retain
     # sparse storage for larger state spaces to bound the dense working set.
     if model.n <= DENSE_SOLVE_MAX_STATES:
-        system = policy_transition.toarray(order="F")
-        system *= -model.gamma
-        system.flat[:: model.n + 1] += 1.0
-        lu = lu_factor(system, overwrite_a=True, check_finite=False)
+        lu = _factor_dense_bellman(policy_transition, model.gamma)
         values = np.asarray(lu_solve(lu, rhs, check_finite=False), dtype=float)
         nu = np.asarray(
             lu_solve(lu, model.d0, trans=1, check_finite=False), dtype=float

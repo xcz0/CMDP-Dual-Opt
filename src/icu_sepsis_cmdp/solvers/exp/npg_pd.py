@@ -4,10 +4,11 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from ... import ArrayLike
+from ..._types import ArrayLike
 from ...core import Model, finite_kl_support, trajectory_kl
-from .. import PolicyRun, SolverResult, project_multipliers, validate_iterations
-from . import trajectory_budgets, zero_radius
+from ..base import SolverResult, project_multipliers, validate_iterations
+from ..policy_runner import PolicyRun
+from .common import trajectory_budgets, zero_radius
 
 
 def solve(

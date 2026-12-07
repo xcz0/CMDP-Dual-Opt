@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from .. import FloatArray
+from .._types import FloatArray
 from ..core import (
     Evaluation,
     Model,
@@ -13,7 +13,7 @@ from ..core import (
     state_softmax,
     trajectory_kl,
 )
-from . import Checkpoint, IterateMetrics, PolicySolution, RunTimer, SolverResult
+from .base import Checkpoint, IterateMetrics, PolicySolution, RunTimer, SolverResult
 
 _LP_ZERO_PRIOR_EPS = 1e-12
 

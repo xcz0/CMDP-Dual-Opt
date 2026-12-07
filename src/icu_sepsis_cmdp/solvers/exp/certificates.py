@@ -6,7 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import rel_entr
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import (
     Evaluation,
     FiniteKLSupport,
@@ -15,8 +15,8 @@ from ...core import (
     finite_kl_subgraph,
     trajectory_kl_dual,
 )
-from .. import PolicySolution
-from . import (
+from ..base import PolicySolution
+from .common import (
     ConeLayout,
     ExpResult,
     REFERENCE_TOL,

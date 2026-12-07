@@ -11,7 +11,7 @@ from matplotlib import colormaps
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from .. import BoolArray, FloatArray, PathLike
+from .._types import BoolArray, FloatArray, PathLike
 from ..solvers import archive_label
 
 SAVE_DPI = 160

@@ -8,9 +8,16 @@ import numpy as np
 from scipy import sparse
 from scipy.optimize import linprog
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import Model, policy_structure, recover_policy
-from .. import Checkpoint, IterateMetrics, PolicySolution, SolverResult, Timing, budget_vector
+from ..base import (
+    Checkpoint,
+    IterateMetrics,
+    PolicySolution,
+    SolverResult,
+    Timing,
+    budget_vector,
+)
 
 HIGHS_OPTIONS: dict[str, float] = {
     "primal_feasibility_tolerance": 1e-9,

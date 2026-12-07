@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import ArrayLike, FloatArray, IntArray
+from .._types import ArrayLike, FloatArray, IntArray
 from ..core import (
     Evaluation,
     Model,
@@ -17,7 +17,7 @@ from ..core import (
     trajectory_kl,
     trajectory_kl_dual,
 )
-from . import Checkpoint, SolverResult
+from .base import Checkpoint, SolverResult
 
 FEASIBILITY_TOL = 1e-8
 METRICS = ("reward", "cost1", "cost2")

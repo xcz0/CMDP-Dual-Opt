@@ -5,7 +5,7 @@ import argparse
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
 from icu_sepsis_cmdp.core import evaluate
 
-from . import (
+from .common import (
     CommandSpec,
     add_budget_factor,
     read_model,

@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import ArrayLike
+from .._types import ArrayLike
 from ..core import (
     OCCUPANCY_THRESHOLD,
     Evaluation,

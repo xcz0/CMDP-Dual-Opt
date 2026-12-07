@@ -6,9 +6,9 @@ from typing import Any
 
 import numpy as np
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
-from .. import PolicySolution, SolverResult, budget_vector
+from ..base import PolicySolution, SolverResult, budget_vector
 
 REFERENCE_TOL = 1e-8
 

@@ -4,9 +4,9 @@ import numpy as np
 from scipy import sparse
 from scipy.linalg import cho_factor, cho_solve
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import Model
-from .. import (
+from ..base import (
     AdmmResiduals,
     Checkpoint,
     RunTimer,

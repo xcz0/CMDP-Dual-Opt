@@ -17,7 +17,17 @@ from .base import (
     validate_relaxation,
 )
 from .policy_runner import PolicyRun
-from .trace import FEASIBILITY_TOL, METRICS, TIMING_FIELDS, TRACE_COLUMNS, archive_label, certify_trace, checkpoint_rows, final_window_summary, verify_checkpoint_policy
+from .trace import (
+    FEASIBILITY_TOL,
+    METRICS,
+    TIMING_FIELDS,
+    TRACE_COLUMNS,
+    archive_label,
+    certify_trace,
+    checkpoint_rows,
+    final_window_summary,
+    verify_checkpoint_policy,
+)
 
 from . import exp, lp
 

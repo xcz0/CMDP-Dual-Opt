@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import BoolArray, FloatArray, PathLike
+from .._types import BoolArray, FloatArray, PathLike
 from ..core import ACTION_GRID_SIZE
 
 N_TERMINAL_STATES = 3

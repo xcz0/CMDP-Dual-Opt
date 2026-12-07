@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import ArrayLike, FloatArray
+from .._types import ArrayLike, FloatArray
 from ..core import FiniteKLSupport, Model, evaluate, recover_policy, trajectory_kl
 
 

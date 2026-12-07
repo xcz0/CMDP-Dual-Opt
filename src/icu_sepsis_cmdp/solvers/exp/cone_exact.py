@@ -13,7 +13,7 @@ from clarabel.clarabel import (
 from scipy import sparse
 from scipy.special import rel_entr
 
-from ... import ArrayLike, FloatArray
+from ..._types import ArrayLike, FloatArray
 from ...core import (
     Evaluation,
     FiniteKLSupport,
@@ -22,16 +22,18 @@ from ...core import (
     finite_kl_subgraph,
     recover_policy,
 )
-from .. import PolicySolution
-from . import (
+from ..base import PolicySolution
+from .certificates import (
+    certificates_within_tolerance,
+    kkt_certificate,
+    verify_bellman_dual,
+)
+from .common import (
     ConeLayout,
     ExpResult,
     REFERENCE_TOL,
-    certificates_within_tolerance,
-    kkt_certificate,
     policy_metrics,
     trajectory_budgets,
-    verify_bellman_dual,
     within_reference_tol,
     zero_radius,
 )

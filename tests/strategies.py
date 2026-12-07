@@ -1,7 +1,7 @@
 """Hypothesis strategies and synthetic CMDP builders for core library tests."""
 
-from hypothesis import strategies as st
 import numpy as np
+from hypothesis import strategies as st
 from scipy import sparse
 from scipy.special import rel_entr
 
@@ -34,7 +34,7 @@ def make_model(
     *,
     gamma: float = 1.0,
 ) -> Model:
-    """Construct a synthetic transient CMDP Model matching env_loader invariants."""
+    """Construct a synthetic transient CMDP Model with state-major safe edges."""
     n = len(d0)
     states_arr = np.asarray(states, dtype=int)
     transition = sparse.csr_matrix(transitions, dtype=float)

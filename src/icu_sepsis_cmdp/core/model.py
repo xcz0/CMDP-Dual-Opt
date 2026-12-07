@@ -1,11 +1,12 @@
 """Core CMDP model data structure and official ICU-Sepsis action decoding."""
 
-from dataclasses import dataclass, field
-from typing import Any, overload
+from dataclasses import dataclass
+from typing import overload
 
 import numpy as np
+from scipy import sparse
 
-from .._types import ArrayLike, FloatArray, IntArray
+from .. import ArrayLike, FloatArray, IntArray
 
 ACTION_GRID_SIZE = 5
 
@@ -23,15 +24,13 @@ class Model:
     n: int
     states: IntArray
     actions: IntArray
-    edge_transition: Any
-    B: Any
+    edge_transition: sparse.csr_matrix
+    B: sparse.csc_matrix
     r: FloatArray
     C: FloatArray
     d0: FloatArray
     gamma: float
     expert: FloatArray
-    raw_metrics: FloatArray | None = None
-    audit: dict[str, Any] = field(default_factory=dict)
 
 
 @overload

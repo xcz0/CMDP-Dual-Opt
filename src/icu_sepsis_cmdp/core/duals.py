@@ -8,10 +8,10 @@ from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import spsolve
 
-from .._types import ArrayLike, FloatArray, IntArray
-from .evaluation import DENSE_SOLVE_MAX_STATES, evaluate
-from .kl import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
-from .model import Model
+from .. import ArrayLike, FloatArray, IntArray
+from . import DENSE_SOLVE_MAX_STATES, evaluate
+from . import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
+from . import Model
 
 MAX_POLICY_ITERATIONS = 1000
 

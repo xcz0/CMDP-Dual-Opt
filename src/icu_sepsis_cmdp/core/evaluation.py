@@ -9,8 +9,8 @@ from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import splu
 from scipy.special import rel_entr
 
-from .._types import ArrayLike, FloatArray, IntArray
-from .model import Model
+from .. import ArrayLike, FloatArray, IntArray
+from . import Model
 
 OCCUPANCY_THRESHOLD = 1e-9
 DENSE_SOLVE_MAX_STATES = 1024

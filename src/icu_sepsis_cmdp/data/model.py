@@ -1,8 +1,6 @@
-"""Load the official ICU-Sepsis CSV tables and build a safe, transient CMDP."""
+"""Build a safe transient CMDP and report ICU-specific audit metrics."""
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from time import perf_counter
 from typing import Any
 
@@ -10,70 +8,25 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from ._types import BoolArray, FloatArray, IntArray, PathLike
-from .core import ACTION_GRID_SIZE, Model, action_levels
+from .. import BoolArray, FloatArray, IntArray, PathLike
+from ..core import Model, action_levels
+from . import SepsisTables, load_tables
 
-N_TERMINAL_STATES = 3
-N_ACTIONS = ACTION_GRID_SIZE * ACTION_GRID_SIZE
+
+@dataclass(frozen=True)
+class LoadedSepsisModel:
+    """The solver model alongside returns of the raw clinician and the loader audit."""
+
+    model: Model
+    raw_metrics: FloatArray
+    audit: dict[str, Any]
+
+
 HIGH_DOSE_LEVEL = 3
-PROBABILITY_TOL = 1e-9
-CLUSTER_FEATURE_COUNT = 47
-CLUSTER_MBP_COLUMN = 9
-CLUSTER_LACTATE_COLUMN = 30
-
 ACTION_SOURCE = (
     "https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/"
     "icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L106-L108"
 )
-FEATURE_SOURCE = (
-    "https://github.com/icu-sepsis/icu-sepsis/blob/main/packages/"
-    "icu_sepsis_helpers/icu_sepsis_helpers/mdp_creation/create_rl_table.py#L17-L35"
-)
-
-
-def _read_table(path: Path, shape: tuple[int] | tuple[int, int]) -> FloatArray:
-    table = np.loadtxt(path, delimiter=",", ndmin=1 if len(shape) == 1 else 2)
-    if table.shape != shape or not np.isfinite(table).all():
-        raise ValueError(
-            f"{path.name}: expected finite table of shape {shape}, got {table.shape}"
-        )
-    return np.asarray(table, dtype=float)
-
-
-def clinical_features(
-    data_dir: PathLike, n: int
-) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Read the official average SOFA and normalized cluster-center coordinates."""
-    extras = Path(data_dir) / "extras"
-    centers = _read_table(
-        extras / "stateClusterCenters.csv",
-        (n + N_TERMINAL_STATES, CLUSTER_FEATURE_COUNT),
-    )
-    sofa = _read_table(extras / "sofaScores.csv", (n + N_TERMINAL_STATES,))
-    # The official RL table orders four binary, 32 normal, and 11 log features.
-    return (
-        sofa[:n],
-        centers[:n, CLUSTER_MBP_COLUMN],
-        centers[:n, CLUSTER_LACTATE_COLUMN],
-    )
-
-
-def _admissible(path: Path, total: int, n_actions: int) -> BoolArray:
-    rows = [list(map(int, line.split())) for line in path.read_text().splitlines()]
-    if len(rows) != total + 1 or len(rows[0]) != total:
-        raise ValueError(f"{path}: malformed counts or number of action lists")
-    mask = np.zeros((total, n_actions), dtype=bool)
-    for s, (count, actions) in enumerate(zip(rows[0], rows[1:], strict=True)):
-        if (
-            count != len(actions)
-            or count == 0
-            or len(set(actions)) != count
-            or min(actions) < 0
-            or max(actions) >= n_actions
-        ):
-            raise ValueError(f"{path}: invalid admissible actions at state {s}")
-        mask[s, actions] = True
-    return mask
 
 
 def _absorption_layers(
@@ -98,36 +51,17 @@ def _absorption_layers(
     return layers, 0
 
 
-def _validate_tables(
-    table: FloatArray, d0: FloatArray, reward: FloatArray, clinician: FloatArray
-) -> float:
-    """Check probability and outcome conventions and return the worst row-sum error."""
-    n = len(clinician)
-    transition_error = float(np.max(np.abs(table.sum(axis=2) - 1)))
-    if table.min() < 0 or transition_error > PROBABILITY_TOL:
-        raise ValueError("invalid transition probabilities")
-    if (
-        d0.min() < 0
-        or not np.isclose(d0.sum(), 1, rtol=0, atol=PROBABILITY_TOL)
-        or np.any(d0[n:] != 0)
-    ):
-        raise ValueError("initial distribution must be normalized on transient states")
-    if clinician.min() < 0 or not np.allclose(
-        clinician.sum(1), 1, rtol=0, atol=PROBABILITY_TOL
-    ):
-        raise ValueError("invalid clinician action probabilities")
-    expected_reward = np.zeros_like(reward)
-    expected_reward[n + 1] = 1.0
-    if not np.array_equal(reward, expected_reward):
-        raise ValueError("expected unit arrival reward only at the survival state")
-    if np.any(table[:n, :, -1] != 0) or not np.allclose(table[n:, :, -1], 1):
-        raise ValueError("terminal sentinel must be reached only after an outcome")
-    return transition_error
+@dataclass(frozen=True)
+class _SafeClinicianPolicy:
+    action_mask: BoolArray
+    edge_probabilities: FloatArray
+    retained_mass: FloatArray
+    argmax_fallback_states: int
 
 
 def _safe_clinician_policy(
     admissible: BoolArray, clinician: FloatArray, tau_hard: float
-) -> tuple[BoolArray, FloatArray, FloatArray, int]:
+) -> _SafeClinicianPolicy:
     """Select safe actions and condition the clinician policy on their support."""
     safe = admissible & (clinician >= tau_hard)
     best = np.argmax(np.where(admissible, clinician, -np.inf), axis=1)
@@ -140,20 +74,12 @@ def _safe_clinician_policy(
     no_mass = safe_mass == 0
     weights[no_mass, best[no_mass]] = 1.0
     weights /= np.where(no_mass, 1.0, safe_mass)[:, None]
-    return safe, weights[safe], safe_mass, fallback_states
-
-
-@dataclass(frozen=True)
-class SepsisTables:
-    """Validated official ICU-Sepsis tabular arrays reusable across model variants."""
-
-    metadata: dict[str, Any]
-    transition: FloatArray
-    d0: FloatArray
-    clinician: FloatArray
-    sofa: FloatArray
-    admissible: BoolArray
-    transition_error: float
+    return _SafeClinicianPolicy(
+        action_mask=safe,
+        edge_probabilities=weights[safe],
+        retained_mass=safe_mass,
+        argmax_fallback_states=fallback_states,
+    )
 
 
 def _raw_clinician_metrics(
@@ -179,42 +105,16 @@ def _raw_clinician_metrics(
     return metrics, unsafe_fraction
 
 
-def load_tables(data_dir: PathLike = "data") -> SepsisTables:
-    """Read and validate the official ICU-Sepsis metadata and tabular inputs once."""
-    root = Path(data_dir)
-    metadata = json.loads((root / "metadata.json").read_text())
-    total, n_actions = metadata["n_states"], metadata["n_actions"]
-    n = total - N_TERMINAL_STATES
-    if n <= 0 or n_actions != N_ACTIONS:
-        raise ValueError(
-            "expected transient states, three terminal rows and a 5x5 action grid"
-        )
-    d0 = _read_table(root / "initialStateDistribution.csv", (total,))
-    reward = _read_table(root / "rewardFunction.csv", (total,))
-    clinician = _read_table(root / "expertPolicy.csv", (total, n_actions))[:n]
-    sofa = _read_table(root / "extras/sofaScores.csv", (total,))[:n]
-    admissible = _admissible(root / "extras/admissibleActions.txt", total, n_actions)[
-        :n
-    ]
-    rows = _read_table(root / "transitionFunction.csv", (total * n_actions, total))
-    table = rows.reshape(total, n_actions, total)
-    transition_error = _validate_tables(table, d0, reward, clinician)
-    return SepsisTables(
-        metadata, table, d0[:n], clinician, sofa, admissible, transition_error
-    )
-
-
 def _build_safe_model(
     tables: SepsisTables,
-    safe: BoolArray,
-    expert: FloatArray,
+    safe_policy: _SafeClinicianPolicy,
     gamma: float,
     high_sofa: FloatArray,
     dose: FloatArray,
 ) -> tuple[Model, FloatArray]:
     """Build P_E, B, r and C with identical edge ordering."""
     n = len(tables.d0)
-    states, actions = np.nonzero(safe)
+    states, actions = np.nonzero(safe_policy.action_mask)
     selected = tables.transition[states, actions]
     edge_transition = sparse.csr_matrix(selected[:, :n])
     incidence = sparse.csc_matrix(
@@ -230,7 +130,7 @@ def _build_safe_model(
         C=np.stack([high_sofa[states], dose[actions]]),
         d0=tables.d0.copy(),
         gamma=gamma,
-        expert=expert,
+        expert=safe_policy.edge_probabilities,
     )
     return model, selected[:, n : n + 2].sum(axis=1)
 
@@ -303,19 +203,17 @@ def build_model(
     tau_sofa: float = 10.0,
     w_vp: float = 1.0,
     w_iv: float = 0.5,
-) -> Model:
+) -> LoadedSepsisModel:
     """Construct a safe, absorbing CMDP from pre-loaded ICU-Sepsis tables."""
     _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
     n, n_actions = tables.clinician.shape
-    safe, expert, safe_mass, fallback_states = _safe_clinician_policy(
-        tables.admissible, tables.clinician, tau_hard
-    )
+    safe_policy = _safe_clinician_policy(tables.admissible, tables.clinician, tau_hard)
 
     matrix_start = perf_counter()
     levels_iv, levels_vp, dose = _dose_exposures(n_actions, w_vp, w_iv)
     high_sofa = (tables.sofa >= tau_sofa).astype(float)
     model, terminal_probability = _build_safe_model(
-        tables, safe, expert, gamma, high_sofa, dose
+        tables, safe_policy, gamma, high_sofa, dose
     )
     matrix_s = perf_counter() - matrix_start
 
@@ -327,14 +225,14 @@ def build_model(
             f"undiscounted model admits nonabsorbing policies on {closed_states} states"
         )
 
-    model.raw_metrics, unsafe_fraction = _raw_clinician_metrics(
-        tables, gamma, high_sofa, dose, safe_mass
+    raw_metrics, unsafe_fraction = _raw_clinician_metrics(
+        tables, gamma, high_sofa, dose, safe_policy.retained_mass
     )
-    model.audit = {
+    audit = {
         "metadata": tables.metadata,
         "model_matrix_s": matrix_s,
         **_model_counts(tables, model, high_sofa),
-        "argmax_fallback_states": fallback_states,
+        "argmax_fallback_states": safe_policy.argmax_fallback_states,
         "max_transition_sum_error": tables.transition_error,
         "closed_safe_states": closed_states,
         "absorption_layers": layers,
@@ -348,7 +246,7 @@ def build_model(
         "w_vp": w_vp,
         "w_iv": w_iv,
     }
-    return model
+    return LoadedSepsisModel(model, raw_metrics, audit)
 
 
 def load_model(
@@ -358,7 +256,7 @@ def load_model(
     tau_sofa: float = 10.0,
     w_vp: float = 1.0,
     w_iv: float = 0.5,
-) -> Model:
+) -> LoadedSepsisModel:
     """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
     _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
     return build_model(

@@ -6,8 +6,8 @@ import numpy as np
 from scipy import sparse
 from scipy.special import rel_entr
 
-from .._types import ArrayLike, BoolArray, FloatArray, IntArray
-from .model import Model
+from .. import ArrayLike, BoolArray, FloatArray, IntArray
+from . import Model
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,12 @@ class FiniteKLSupport:
     def n_edges(self) -> int:
         return int(self.prior.size)
 
+    def expand_occupancy(self, mass: FloatArray) -> FloatArray:
+        """Lift compact edge mass to the full model, with zero outside support."""
+        full = np.zeros(self.edges.size)
+        full[self.edges] = mass
+        return full
+
 
 def finite_kl_support(model: Model) -> tuple[BoolArray, BoolArray]:
     """Finite path KL permits only trajectories supported by the clinician."""
@@ -44,10 +50,9 @@ def finite_kl_support(model: Model) -> tuple[BoolArray, BoolArray]:
         reachable = expanded
 
 
-def compress_kl_support(
-    model: Model, reachable: BoolArray, edges: BoolArray
-) -> FiniteKLSupport:
-    """Extract compact local indexing and submatrices on a reachable prior mask."""
+def finite_kl_subgraph(model: Model) -> FiniteKLSupport:
+    """Build compact indices and sparse operators on reachable positive-prior edges."""
+    reachable, edges = finite_kl_support(model)
     state_map = np.cumsum(reachable) - 1
     state_indices = state_map[model.states[edges]]
     state_starts = np.flatnonzero(np.r_[True, np.diff(state_indices) != 0])
@@ -61,12 +66,6 @@ def compress_kl_support(
         flow=model.B[reachable][:, edges],
         d0=model.d0[reachable],
     )
-
-
-def finite_kl_subgraph(model: Model) -> FiniteKLSupport:
-    """Compute and compress the finite-KL reachable subgraph for a model."""
-    reachable, edges = finite_kl_support(model)
-    return compress_kl_support(model, reachable, edges)
 
 
 def trajectory_kl(model: Model, mu: ArrayLike) -> float:

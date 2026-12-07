@@ -31,6 +31,10 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert_allclose(result.diagnostics["reward"], 0.75, atol=1e-8)
     assert_allclose(result.diagnostics["trajectory_kl"], radius, atol=1e-8)
     assert_allclose(result.budget_multipliers, [0, 0, 1 / np.log(3)], atol=1e-4)
+    assert result.diagnostics["solver_status"] == "optimal"
+    assert result.diagnostics["setup_time_s"] >= 0.0
+    assert result.diagnostics["solve_time_s"] >= 0.0
+    assert result.certificate_arrays["cone_dual"].shape == (2, 3)
 
     kkt = result.diagnostics["kkt"]
     for field in (
@@ -62,7 +66,7 @@ def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
     assert result.status == "inaccurate"
     assert "last" not in result.solutions
     assert result.certificate_arrays == {}
-    assert result.diagnostics["solver_status"] == "Solved"
+    assert result.diagnostics["solver_status"] == "optimal"
     assert result.diagnostics["kkt"]["primal_cone_violation"] == violation
     assert abs(result.diagnostics["bellman"]["duality_gap"]) <= REFERENCE_TOL
 
@@ -223,7 +227,9 @@ def test_exp_zero_radius_infeasible_and_invalid_inputs(one_step_model):
     assert not safe.certificate_arrays
 
     for radius in (0.0, 0.01):
-        infeasible = exp_solvers.solve_exact(one_step_model, [0.1, 0.1], kl_budget=radius)
+        infeasible = exp_solvers.solve_exact(
+            one_step_model, [0.1, 0.1], kl_budget=radius
+        )
         assert infeasible.status == "infeasible", infeasible.diagnostics
         assert "last" not in infeasible.solutions
 
@@ -293,7 +299,8 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
 
 
 @pytest.mark.parametrize(
-    ("solver", "options"), [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})]
+    ("solver", "options"),
+    [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})],
 )
 def test_admm_final_checkpoint_matches_returned_policy(one_step_model, solver, options):
     max_iter, tol = 7, 1e-6
@@ -318,7 +325,9 @@ def test_admm_final_checkpoint_matches_returned_policy(one_step_model, solver, o
 @pytest.mark.parametrize("solver", [exp_solvers.solve_npg_pd, exp_solvers.solve_admm])
 def test_exp_iterative_solvers_active_kl_boundary(binary_model, solver):
     radius = BINARY_KL_RADIUS
-    options = dict(kl_step=0.2) if solver is exp_solvers.solve_npg_pd else dict(tol=1e-11)
+    options = (
+        dict(kl_step=0.2) if solver is exp_solvers.solve_npg_pd else dict(tol=1e-11)
+    )
     run = solver(
         binary_model, [1, 1], kl_budget=radius, max_iter=1500, log_every=100, **options
     )

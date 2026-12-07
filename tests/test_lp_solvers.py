@@ -58,6 +58,11 @@ def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
         result.solutions["last"].edge_occupancy, [0.5, 0.2, 0.3, 0, 0], atol=1e-8
     )
     assert_allclose(result.budget_multipliers, [0.6, 0.8], atol=1e-8)
+    assert result.flow_dual is not None
+    assert_allclose(result.flow_dual[0], 0.1, atol=1e-8)
+    assert result.flow_dual[1] >= 0.2 - 1e-8
+    for field in ("primal_setup_s", "primal_highs_s", "dual_setup_s", "dual_highs_s"):
+        assert result.diagnostics[field] >= 0.0
     assert_allclose(
         recover_policy(one_step_model, result.solutions["last"].edge_occupancy),
         [0.5, 0.2, 0.3, 0.25, 0.75],
@@ -76,7 +81,9 @@ def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
 
     # Every visit to the initial state costs at least one unit.
     one_step_model.C[0] += 1.0
-    assert lp_solvers.solve_exact(one_step_model, [0.9, 2.0]).status == "infeasible"
+    infeasible = lp_solvers.solve_exact(one_step_model, [0.9, 2.0])
+    assert infeasible.status == "infeasible"
+    assert infeasible.diagnostics["solver_status"] == "infeasible"
 
 
 @given(st.data())
@@ -152,7 +159,9 @@ def test_npg_pd_occupancy_averages_preserve_returns(data):
     steps = data.draw(st.integers(2, 6))
     half = steps // 2
 
-    iterates = [lp_solvers.solve_npg_pd(model, budgets, max_iter=k) for k in range(1, steps + 1)]
+    iterates = [
+        lp_solvers.solve_npg_pd(model, budgets, max_iter=k) for k in range(1, steps + 1)
+    ]
     mus = [item.solutions["last"].edge_occupancy for item in iterates]
     mean_mu = np.mean(mus, axis=0)
     tail_mu = np.mean(mus[half:], axis=0)
@@ -190,7 +199,9 @@ def test_alm_npg_single_step_matches_effective_multiplier(data):
         model, np.log(model.expert) + eta * lagrangian_q
     )
 
-    result = lp_solvers.solve_alm_npg(model, budgets, rho=rho, eta=eta, max_iter=1, inner_steps=1)
+    result = lp_solvers.solve_alm_npg(
+        model, budgets, rho=rho, eta=eta, max_iter=1, inner_steps=1
+    )
     assert_allclose(result.solutions["last"].policy, expected_policy, atol=1e-11)
     expected_mult = np.maximum(
         0.0, rho * (evaluate(model, expected_policy).cost_returns - budgets)

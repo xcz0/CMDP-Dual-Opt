@@ -9,7 +9,7 @@
 | 专题文档 | 覆盖范围 |
 |---|---|
 | [优化理论与问题建模](theory_and_modeling.md) | 分布鲁棒 CMDP、CVaR / 风险敏感轨迹约束、一般 $f$-散度与状态加权行为约束 |
-| [求解算法与收敛加速](algorithms_and_solvers.md) | 双预算 LP 对偶相图与末次迭代收敛（外梯度 / 微弱熵正则）、EXP 自适应/预处理 ADMM 与 ALM-EXP、三维对偶牛顿法 |
+| [求解算法与收敛加速](algorithms_and_solvers.md) | 双预算 LP 乐观外梯度与对偶相图叠加、EXP 自适应/预处理 ADMM 与 ALM-EXP、低维对偶二阶法、锥投影全域误差核查与严格数值认证 |
 | [离线评估与临床可解释性](evaluation_and_clinical.md) | 固定策略的轨迹 VaR / CVaR、Stochastic NPG-PD 约束违背率对照、带置信区间的离线策略评估（Bootstrap / OPE）、亚群偏离归因与临床规则提炼 |
 | [工程化与可扩展性](engineering_and_scaling.md) | 大规模或连续状态空间函数逼近、配置驱动的通用多基准实验流水线 |
 
@@ -18,4 +18,4 @@
 ## 维护约定
 
 - **新增方向**：优先归入上述四个专题文档；若某方向进入深度立项设计（含完整推导或实验方案），可在本目录下直接新建独立英文蛇形命名文档（如 `robust_cmdp.md`）并在上表登记。
-- **成果沉淀**：一旦某拓展方向完成代码实现与验证，将最终结论沉淀至 [status.md](../status.md) 与 [results.md](../results.md)，并将本目录对应条目移出或标记已落地。
+- **成果沉淀**：一旦某拓展方向完成代码实现与验证，将最终结论沉淀至 [status.md](../status.md) 与 [results.md](../results.md)，并将对应条目从本目录移出，保持本目录仅记录尚未开展的后续工作。

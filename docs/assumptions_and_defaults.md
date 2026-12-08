@@ -40,7 +40,7 @@
 | $\mu^\pi,\ \nu^\pi$ | `ev.edge_occupancy`、`ev.state_occupancy` | `edge_occupancy` | 各安全边、各瞬态状态的期望（折扣）访问次数 |
 | $J_R^\pi,\ (J_1^\pi, J_2^\pi)$ | `ev.reward_return`、`ev.cost_returns` | `reward`、`cost1`、`cost2` | 存活收益；SOFA 高危步数、加权高剂量步数 |
 | $J_{\mathrm{KL}}(\pi)$ | `trajectory_kl(model, mu)` | `trajectory_kl` | 相对安全医生的全病程轨迹 KL（单位：nat/病程） |
-| $V_R^\pi,\ V_i^\pi,\ V_{\mathrm{KL}}^\pi$ | `ev.reward_value`、`ev.cost_values`、`ev.kl_value` | — | 状态价值函数（状态轴在最后一维） |
+| $V_R^\pi,\ V_i^\pi,\ V_{\mathrm{KL}}^\pi,\ V_{\mathrm{ent}}^\pi$ | `ev.reward_value`、`ev.cost_values`、`ev.kl_value`、`ev.entropy_value` | — | 状态价值函数（状态轴在最后一维）；后两项为可选未来路径 KL / 累计策略熵价值 |
 | $Q_R^\pi,\ Q_i^\pi$ | `ev.reward_q`、`ev.cost_q` | — | 动作价值函数（安全边轴在最后一维） |
 | $V,\ (\lambda_1, \lambda_2, \tau)$ | `res.flow_dual`、`res.budget_multipliers` | `lambda1`、`lambda2`、`tau` | 流量对偶变量；原预算单位下的 SOFA、剂量、KL 影子价格 |
 | $\bar\mu^{(K)},\ \bar\mu_{\mathrm{tail}}^{(K)}$ | `res.solutions["avg"].edge_occupancy`、`res.solutions["tail"].edge_occupancy` | `variant=avg / tail` | NPG 全程平均与后半程尾平均占有测度 |
@@ -57,7 +57,7 @@
 
 | 参数 | CLI 选项 | 默认值 | 说明 |
 |---|---|---|---|
-| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 默认 `results/trajectory_benchmark`，`frontier` 默认 `results/kl_frontier` |
+| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 默认 `results/trajectory_benchmark`，`frontier` 默认 `results/kl_frontier`，`stability` 默认 `results/stability` |
 | 折扣因子 $\gamma$ | `--gamma` | `1.0` | 无折扣吸收模型；轨迹 KL 实验强制要求 `1.0` |
 | 安全动作频率阈值 $\tau_{\text{hard}}$ | `--tau-hard` | `0.01` | 默认保留 2,238 对安全边（与官方全部容许对一致） |
 | 高危 SOFA 阈值 $\tau_{\text{sofa}}$ | `--tau-sofa` | `10.0` | 默认识别 90 个高危瞬态状态 |
@@ -73,6 +73,7 @@
 | `pareto`（`experiments/pareto.py`） | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
 | `sensitivity`（`experiments/sensitivity.py`） | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
 | `frontier`（`experiments/frontier.py`） | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + LP 实测 KL 与 $1.1 \times$ LP 实测 KL（共 18 点）；局部限幅默认目标 `(187, 20)` 与 `(648, 1)` |
+| `stability`（`experiments/stability.py`） | 6 类方法族（`lp`、`entropy`、`annealed`、`fixed_kl`、`exact_kl`、`exp`）基准与适用步长/温度单因素 `0.5× / 2×` 扫描（共 38 组配置）；退火族在 `0`、`iterations // 2`、`iterations - 1` 三个冻结点计算局部谱（共 52 行） |
 
 ### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）
 
@@ -82,14 +83,15 @@
 | `lp/npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
 | `lp/alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
 | `lp/admm` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `lp/regularized` | `tau` 必填；`entropy=False, anneal=False, exact_inner=False, eta=0.5, dual_step=0.02, max_iter=5000, log_every=50` | —（由 `stability` 调用，见下节 §3.4） | — |
 | `exp/npg_pd` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
 | `exp/admm` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
 
 > `clinical` 基准中，若归一化 NPG-PD 或 ALM-NPG 在 5,000 步与 LP 的收益差仍大于 0.1 个百分点且后 2,000 步进展小于 0.1 个百分点，会自动触发 `plateau_controls` 做步长/罚参数 $\times 0.5$、$\times 2.0$ 对照（默认数据上未触发）。
 
-### 末次迭代机制实验 `stability`
+### 4. 末次迭代机制实验 `stability`
 
-临床预算取安全医生代价的 90%，EXP 半径取 1 nat/病程。在可达正先验边集上重算 LP 和 EXP 参考解，以互补性精修后的 EXP 温度作为匹配的固定 KL 系数。基准步长为 $(\eta_\pi,\eta_\lambda,\eta_\tau)=(0.5,0.02,0.02)$，固定熵初温为 $10^{-3}$。退火周期参数为 500 步。对每种方法，将适用的单个步长或初温乘以 0.5 或 2，其余参数固定，共 38 组。精确内层的 `evaluations` 计入每轮 Soft-Bellman 策略评估和最终返回策略评估；离线计算证书和内层误差的开销另计。默认 5,000 步每 50 步记录一次，包括第 0 步。尾窗取末次策略最后 10% 的检查点，向上取整。
+临床预算取安全医生代价的 90%，EXP 半径取 1 nat/病程，默认输出目录为 `results/stability`、并行度 `--jobs 1`（`loky` 后端且显式限制子进程 BLAS 单线程）。在可达正先验边集上重算 LP 和 EXP 参考解，以互补性精修后的 EXP 温度作为匹配的固定 KL 系数。基准步长为 $(\eta_\pi,\eta_\lambda,\eta_\tau)=(0.5,0.02,0.02)$，固定熵初温为 $10^{-3}$，退火周期常数 `ANNEAL_STEPS = 500`。对每种方法，将适用的单个步长或初温乘以 0.5 或 2，其余参数固定，共 38 组。精确内层的 `evaluations` 计入每轮 Soft-Bellman 策略评估和最终返回策略评估；离线计算证书和内层误差的开销另计。默认 5,000 步每 50 步记录一次（含第 0 步），尾窗比例 `TAIL_FRACTION = 0.1`（取末次策略最后 10% 的检查点，向上取整）。
 
 ---
 
@@ -109,6 +111,7 @@
 | 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |
 | Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp/certificates.py` |
 | 一维牛顿三维指数锥投影相对收敛容差 | `2e-14`（最多 80 步） | `solvers/exp/projection.py` |
+| 局部谱近单位圆数值分类容差 / 精确内层有限差分复核容差 | `band = max(1e-8, fd_radius_error)` / 相对容差 `1e-6` | `analysis/stability.py` |
 | 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical.py` |
 
 **容差解释**：`feasible` 表示数值验收通过，不等同于精确数学可行。ADMM 残差停机、恢复策略预算验收与最优性验收为不同判据。独立中位数之和也不必等于总耗时中位数。

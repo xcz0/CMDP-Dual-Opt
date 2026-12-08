@@ -1,6 +1,6 @@
 # CMDP-Dual-Opt
 
-在 `ICU-Sepsis` 表格型无折扣吸收 MDP 上研究约束马尔可夫决策过程（CMDP）的对偶优化：围绕**双临床风险预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**两条主线，统一实现基于 CVXPY 声明式建模的精确基准求解器（HiGHS、Clarabel 后端）、6 个全手写迭代求解器（策略空间与占有测度分裂两类视角）以及独立的原始–对偶间隙与 KKT 证书验证。
+在 `ICU-Sepsis` 表格型无折扣吸收 MDP 上研究约束马尔可夫决策过程（CMDP）的对偶优化：围绕**双临床风险预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**两条主线，统一实现基于 CVXPY 声明式建模的精确基准求解器（HiGHS、Clarabel 后端）、6 个主线全手写迭代求解器（策略空间与占有测度分裂两类视角）、同支撑正则化机制对照与平衡点局部谱分析，以及独立的原始–对偶间隙与 KKT 证书验证。
 
 ---
 
@@ -11,7 +11,7 @@
 | [当前研究进度总结](docs/status.md) | 项目总体完成度、各模块交付状态与 5 条核心定量结论速览 |
 | [最终实验结果汇总](docs/results.md) | 全部最终有效实验表格、数值证书与图表（不含阶段性过程记录） |
 | [问题数学建模与对偶理论](docs/theory/math_modeling.md) | LP 与 EXP 双主线原/对偶规划、Slater 条件、KKT、Softmax-Bellman 等价与结构跃迁 |
-| [求解算法设计](docs/theory/algorithms.md) | 精确基准与 6 个手写求解器公式（PD-PG、NPG-PD、ALM-NPG、ADMM-LP、NPG-PD-EXP、ADMM-EXP 及指数锥投影） |
+| [求解算法设计](docs/theory/algorithms.md) | 精确基准、6 个主线手写求解器（PD-PG、NPG-PD、ALM-NPG、ADMM-LP、NPG-PD-EXP、ADMM-EXP 及指数锥投影）与同支撑正则化/局部谱线性化 |
 | [假设、口径与默认值规范](docs/assumptions_and_defaults.md) | 建模假设与临床边界、数据编码、公式↔代码字段映射、全仓库默认超参与数值容差 |
 | [代码架构与数据流说明](docs/architecture.md) | 仓库目录分层、模块依赖图、核心数据结构、输出文件 Schema 与测试覆盖 |
 | [未来可能拓展方向](docs/future_work/README.md) | 按理论建模、求解算法、离线评估与工程化分专题维护的拓展计划目录 |
@@ -63,15 +63,16 @@ uv run python -m experiments trajectory
 uv run python -m experiments frontier
 
 # 8. 末次迭代机制隔离、尾窗统计与局部谱半径（--jobs 指定并行配置数）
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --jobs 4
+uv run python -m experiments stability --jobs 4
 ```
 
 **快速冒烟检查与仅重绘图表**：
 
 ```bash
-# 临床 / 轨迹基准快速全流程验证
+# 临床 / 轨迹 / 稳定性机制基准快速全流程验证
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments clinical --iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --iterations 20 --log-every 10 --out-dir results/stability-smoke
 
 # 基于已保存 CSV/JSON 重绘图表
 uv run python -m experiments clinical --plot-only

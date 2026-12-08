@@ -98,7 +98,9 @@
 | 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/evaluation.py` |
 | HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp/exact.py` |
 | Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
-| EXP 参考解与 Slater 验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp/common.py` |
+| Clarabel 最小可行/饱和 KL 半径及有限支撑 LP 容差（`qdldl`） | `1e-10` | `solvers/exp/radii.py` |
+| 相对内部 LP 原对偶见证与 0/1 指示量验收容差 | `FACE_INDICATOR_TOL = 1e-8` | `solvers/exp/radii.py` |
+| EXP 参考解、Slater 与最小可行/饱和半径验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp/common.py` |
 | 基准检查点预算可行判定容差（`feasible`） | `FEASIBILITY_TOL = 1e-8` | `solvers/trace.py` |
 | 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |
 | Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp/certificates.py` |

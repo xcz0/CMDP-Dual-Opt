@@ -74,10 +74,11 @@ flowchart LR
 | `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
 | `solvers/exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
+| `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
 | `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个手写迭代求解器（均记录双轨计时） |
 | `analysis/clinical.py` | 临床基线、单点预算求解和 LP 参考证书核验 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |
-| `analysis/frontier.py` | KL 半径扫描、弦距肘点与局部动作限幅求解 |
+| `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、KL 半径扫描、弦距肘点与局部动作限幅求解 |
 
 求解结果的 `solutions` 按 `last`、`avg`、`tail` 索引。每项 `PolicySolution` 配对保存策略和边占有测度。不可行或未通过证书验收的参考解返回空集合，原因见 `status` 与 `diagnostics`。
 
@@ -89,7 +90,7 @@ flowchart LR
 - `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分层的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
 - `plot_pareto`（`pareto.py`）：百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
 - `plot_exp_benchmark`（`trajectory.py`）：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），基于显式 `GridSpec` 保证 5 面板非对称网格的横纵刻度与对偶价格符号完整呈现。
-- `plot_kl_frontier`（`frontier.py`）：带 `0–1.1 nat` 低 KL 内嵌放大视窗与弦参考线的轨迹 KL 前沿图（`frontier.png`），以及解码 `(IV, VP)` 临床剂量等级的状态 187/648 动作分配与演化图（`state_actions.png`）。
+- `plot_kl_frontier`（`frontier.py`）：带 `0–1.1 nat` 低 KL 内嵌放大视窗（按精确 `min_feasible_kl` 标出 $[0, d_{\mathrm{KL}}^{\min}]$ 不可行域与边界点，兼容无该字段的历史 `summary.json`）与弦参考线的轨迹 KL 前沿图（`frontier.png`），以及解码 `(IV, VP)` 临床剂量等级的状态 187/648 动作分配与演化图（`state_actions.png`）。
 
 ---
 
@@ -108,7 +109,7 @@ flowchart LR
 | `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
 | `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
 | `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |
-| `frontier.py`（`frontier`） | CLI 子命令 | 扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |
+| `frontier.py`（`frontier`） | CLI 子命令 | 精确求解最小可行 KL 与最小饱和半径（导出 `kl_radii.npz` 与 `summary.json` 证书）、扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |
 
 ### 2. 核心输出文件 Schema
 
@@ -124,3 +125,6 @@ flowchart LR
 - **EXP 证书 `exp_reference.json` 与 `exp_reference.npz`**：
   - JSON 含 `safe_expert`、`lp`、`exp`（内嵌 `kkt` 与 `bellman` 证书）及 `slater` 严格可行报告；无穷偏离序列化为 `"Infinity"`，零半径乘子与证书为 `null`。
   - NPZ 仅在验收通过时保存 `policy` 与 `edge_occupancy`；同时以 `reachable_states`、`support_edges` 映射紧凑锥数组 `cone_mu`、`cone_t`、`cone_nu`、`cone_dual`（按 `(u, v, w)` 排列）、`cone_flow_dual`、`cone_marginal_dual`，并附全模型索引的 `bellman_value`、`bellman_policy` 以及 `slater_occupancy`、`slater_t`。
+- **KL 边界半径证书 `results/kl_frontier/summary.json` 与 `kl_radii.npz`**：
+  - `summary.json` 内嵌 `min_feasible_kl`（最小可行 KL 半径的策略指标、预算乘子、锥 KKT 与 $\tau=1$ 独立 Bellman 下界证书）和 `saturation_kl`（另附 `face_certificate` 记录 LP 最优面约化维数、约束矩阵秩、紧预算集合、简约代价分离度与支撑 LP 对偶间隙；有限支撑不可达时标记 `status="no_finite_saturation"` 且 `trajectory_kl="Infinity"`）。
+  - `kl_radii.npz` 以 `min_kl_*` / `sat_kl_*` 前缀归档两个边界半径的恢复策略、占有测度、紧凑锥原对偶数组及独立 Bellman 价值与策略。执行面约化时，文件另存有限支撑边索引、候选坐标掩码、相对内部原始见证和对偶向量。见证按有限支撑边、两项已缩放预算的松弛量排列；饱和解还保存原 LP 的流量与预算乘子和边界乘子。

@@ -9,7 +9,7 @@
 | 类别 | 算法名称 | 问题 | 优化空间 | 核心数学机制 | 源码模块 |
 |---|---|---|---|---|---|
 | **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | CVXPY 声明式建模（HiGHS 对偶单纯形后端）+ 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
-| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算与价格精修 | `solvers/exp/cone_exact.py`、`solvers/exp/certificates.py` |
+| **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算、价格精修及最小可行/饱和半径精确求解 | `solvers/exp/cone_exact.py`、`certificates.py`、`radii.py` |
 | **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/pd_pg.py` |
 | **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
 | **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
@@ -61,6 +61,10 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 - **验收与双重证书**：正半径解必须返回 `optimal`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，否则标记为 `inaccurate`。
 - **Phase-I Slater 见证**：引入自由共同余量 $\delta$，将三项预算右端收紧为 $d_i-\delta\max(1,|d_i|)$ 并最大化 $\delta$。若取得正余量，将占有测度与安全医生按保留至少一半临床余量的比例 $\alpha$ 混合，确保全可达支撑严格正质量。由于医生 KL 为零，凸性保证混合不增加 KL；再为各 $t_e$ 分配总量小于剩余 KL 余量的正上境余量。数值见证应以独立重评核查。
 - **Bellman 价格精修**：在极小 KL 半径（如 0.05、0.1 nat）内点法恢复策略出现微超额时，以锥乘子为初值，在三维非负乘子空间上用 scipy.optimize.least_squares 求解互补方程 $\min(\lambda_i,d_i-J_i(\pi_{\lambda,\tau}^\star))=0$（第三项以 $\tau$ 为乘子），再独立验收预算、Bellman 残差和间隙。正温度下的闭式策略适合该过程；零温度时可能需要在并列最优动作之间恢复满足预算的混合策略，不能保证任一贪心策略均可行。
+- **最小可行 KL 半径与最小收益饱和半径（`solvers/exp/radii.py`）**：
+  - `solve_min_kl` 先评估安全医生。若其满足临床预算，返回解析零半径。一般情形下，先求临床可行面的最大支撑，保留原先验权重，再在该面上最小化 $\sum_e t_e$。这也涵盖预算强制某些正先验动作占有量为零的情形。半径锥问题使用 Clarabel 的 `1e-10` 容差，按 $10^{-8}$ 验收策略重评、锥 KKT 和该面上的单位温度 Soft-Bellman 间隙。
+  - `solve_saturation_kl` 以 HiGHS 对偶单纯形求原安全边 LP，复算原对偶可行性、目标间隙与互补性。基变量的界乘子直接读自单纯形结果。正简约代价强制边占有量为零，正预算乘子强制松弛量为零。将这些条件与有限 KL 支撑相交，再求最大支撑。独立 Clarabel 支撑 LP 提供收益上界；支撑临床不可行，或交集不可行且上界低于原 LP 收益时，报告 `no_finite_saturation`。无法判别的简约代价和 `infeasible_inaccurate` 等未认证状态保留为 `inaccurate`。
+  - 两个问题共用一个相对内部 LP。设 $Ax=b,\ x\ge0$ 的坐标为候选边占有量和允许的预算松弛量，预算行先按二的幂缩放。令 $x=(z+h)/t$，在 $A(z+h)=bt,\ 0\le z\le1,\ h\ge0,\ t\ge1$ 下最大化 $\sum_i z_i$。对各可正坐标的可行见证取平均并放大 $t$，即可同时取得 $z_i=1$。复算原始见证及对偶 $y$：在保留坐标上 $A_i^\top y=0$，在强制零坐标上 $A_i^\top y\ge1$，且 $b^\top y=0$。用此结果剔除强制零边、标记恒紧预算。最优面维数按保留边数减去流量行与恒紧预算行的堆叠矩阵数值秩计算。
 
 ---
 

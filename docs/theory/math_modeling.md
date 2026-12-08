@@ -184,6 +184,30 @@ $$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qqu
 
 对偶锥可行性通过等价关系 $(u, v, w) \in K_{\exp}^* \iff (-v, -u, e\,w) \in K_{\exp}$ 逐边检验。
 
+### 6. 最小可行 KL 半径与最小收益饱和半径
+
+1. **最小可行 KL 半径（P-MIN-KL）**：在可达正先验临床可行多面体 $\mathcal F_{\mathrm{clin}}^+=\{\mu\ge0\mid B_+\mu=d_{0+},\;C_+\mu\le d\}$ 上直接最小化 KL 上境变量之和：
+   $$\begin{aligned}
+   \text{(P-MIN-KL)} \qquad d_{\mathrm{KL}}^{\min}(d_1,d_2) = \min_{\mu,\nu,t}\quad & \sum_{(s,a)\in\mathcal E_+} t_{s,a} \\
+   \text{s.t.}\quad & B_+\mu=d_{0+},\qquad H\mu-\nu=0,\qquad C_+\mu\le d \\
+   & (-t_{s,a},\,\mu(s,a),\,\nu(s)\pi_0(a\mid s))\in K_{\exp},\qquad \forall(s,a)\in\mathcal E_+
+   \end{aligned}$$
+   若安全医生 $\pi_0$ 本身满足 $C_+\mu_0\le d$，则 $d_{\mathrm{KL}}^{\min}=0$，且 $(V,h,\lambda,u,v,w)=(0,-\mathbf 1,0,-\mathbf 1,-\mathbf 1,\mathbf 1)$ 给出零间隙解析 KKT 证书。一般情形下，对偶目标（下界）为 $D_{\min}(V,\lambda)=-(d_{0+}^\top V+d^\top\lambda)$，三组驻点条件与 (D-EXP) 相同，仅将 $r$ 置零且将 $\tau$ 固定为 $1$（即 $u=-\mathbf 1$）。由于 $\tau=1>0$，独立 Soft-Bellman 检验等价于零即时收益、单位温度下的不动点 $V_{\lambda,1}^\star$，提供下界 $d_{\mathrm{KL}}^{\min}\ge -(d_{0+}^\top V_{\lambda,1}^\star+\lambda^\top d)$；最优乘子 $\lambda_i^\star\ge 0$ 在可微处给出放宽单位临床预算所减少的最小 KL 偏离 $-\partial d_{\mathrm{KL}}^{\min}/\partial d_i$。若临床预算强制若干边为零，可在临床可行面的相对内部支撑上使用下文的先验质量修正；此时锥与 Bellman 下界均针对该约化面，恒紧预算的等式乘子允许带符号。若 $\mathcal F_{\mathrm{clin}}^+$ 为空，约定 $d_{\mathrm{KL}}^{\min}=+\infty$。
+
+2. **最小收益饱和半径（P-SAT-FACE）**：记原安全边集 $\mathcal E$ 上的临床 LP 最优值为 $J_R^{\mathrm{LP}\star}$，受限于有限 KL 支撑 $\mathcal E_+$ 的临床 LP 最优值为 $J_R^{\mathrm{LP}+}=\max_{\mu\in\mathcal F_{\mathrm{clin}}^+}r_+^\top\mu\le J_R^{\mathrm{LP}\star}$。最小收益饱和半径定义为 LP 最优面与有限 KL 支撑交集 $\mathcal F_{\mathrm{LP}}^+=\{\mu\in\mathcal F_{\mathrm{clin}}^+\mid r_+^\top\mu=J_R^{\mathrm{LP}\star}\}$ 上的最小轨迹 KL：
+   $$d_{\mathrm{KL}}^{\mathrm{sat}}(d_1,d_2) := \min_{\mu\in\mathcal F_{\mathrm{LP}}^+} J_{\mathrm{KL}}(\mu)$$
+   - **有限饱和半径存在判据**：$\mathcal F_{\mathrm{LP}}^+\ne\emptyset$ 当且仅当 $J_R^{\mathrm{LP}+}=J_R^{\mathrm{LP}\star}$。若 $\mathcal F_{\mathrm{clin}}^+$ 为空或 $J_R^{\mathrm{LP}+}<J_R^{\mathrm{LP}\star}$（由受限 LP 的对偶上界 $D_{\mathrm{LP}+}<J_R^{\mathrm{LP}\star}$ 严格认证），则不存在有限的收益饱和半径，记 $d_{\mathrm{KL}}^{\mathrm{sat}}=+\infty$。
+   - **严格互补最优面约化**：在全支撑 $\mathcal E_+$ 上直接附加 $r_+^\top\mu\ge J_R^{\mathrm{LP}\star}$ 会迫使所有正简约代价边恒满足 $\mu_e=0$ 而落于 $\partial K_{\exp}$，且因 $\tau\to 0^+$ 导致该收益约束的拉格朗日乘子 $\beta=1/\tau\to+\infty$，破坏 Slater 条件与对偶可达性。由线性规划严格互补性，对受限 LP 的任意最优对偶 $(V^{\mathrm{LP}},\lambda^{\mathrm{LP}})$，令简约代价 $s_e^{\mathrm{LP}}=(B_+^\top V^{\mathrm{LP}}+C_+^\top\lambda^{\mathrm{LP}}-r_+)_e\ge0$，恒等式
+     $$J_R^{\mathrm{LP}\star}-r_+^\top\mu = (s^{\mathrm{LP}})^\top\mu + (\lambda^{\mathrm{LP}})^\top(d-C_+\mu)$$
+     表明 $\mu\in\mathcal F_{\mathrm{LP}}^+$ 当且仅当 $s_e^{\mathrm{LP}}>0\implies\mu_e=0$ 且 $\lambda_i^{\mathrm{LP}}>0\implies c_i^\top\mu=d_i$。实现从原安全边 LP 的一个最优对偶出发，将互补条件与有限支撑相交，再以相对内部 LP 确定可取正质量的边与可取正值的预算松弛量（见[求解算法](algorithms.md)）。核查从 $\{s:d_{0+}(s)>0\}$ 出发的前向可达闭包后，约化至自封闭最优面子图 $(\mathcal S_{\mathrm{face}},\mathcal E_{\mathrm{face}})$ 及紧/松预算划分 $(\mathcal I_{\mathrm{eq}},\mathcal I_{\mathrm{ub}})$，并保留原始未归一化先验 $\pi_0(e)$ 求解约化指数锥规划：
+     $$\begin{aligned}
+     \text{(P-SAT-FACE)} \qquad \min_{\mu_f,\nu_f,t_f}\quad & \sum_{e\in\mathcal E_{\mathrm{face}}} t_e \\
+     \text{s.t.}\quad & B_f\mu_f=d_{0,f},\qquad H_f\mu_f-\nu_f=0 \\
+     & C_{\mathcal I_{\mathrm{eq}}}\mu_f=d_{\mathcal I_{\mathrm{eq}}},\qquad C_{\mathcal I_{\mathrm{ub}}}\mu_f\le d_{\mathcal I_{\mathrm{ub}}} \\
+     & (-t_e,\,\mu_e,\,\pi_0(e)\nu_{s(e)})\in K_{\exp},\qquad \forall e\in\mathcal E_{\mathrm{face}}
+     \end{aligned}$$
+     此时紧预算乘子 $\lambda_{f,i}\in\mathbb R$（$i\in\mathcal I_{\mathrm{eq}}$）可带符号，松预算乘子满足 $\lambda_{f,i}\ge0$（$i\in\mathcal I_{\mathrm{ub}}$）。记最优面先验质量和 $Z_0(s)=\sum_{a:(s,a)\in\mathcal E_{\mathrm{face}}}\pi_0(a\mid s)\in(0,1]$ 与条件归一化先验 $\tilde\pi_0(a\mid s)=\pi_0(a\mid s)/Z_0(s)$，在最优面子 MDP 上以折算即时奖励 $\tilde r(s,a)=\log Z_0(s)-\lambda_f^\top c(s,a)$ 和 $\tau=1$ 求解独立 Soft-Bellman 不动点 $V_f^\star$，即得满足 $-\log Z_0(s)+D_{\mathrm{KL}}(\pi(\cdot\mid s)\Vert\tilde\pi_0(\cdot\mid s))=D_{\mathrm{KL}}(\pi(\cdot\mid s)\Vert\pi_0(\cdot\mid s))$ 的独立对偶下界 $d_{\mathrm{KL}}^{\mathrm{sat}}\ge -(d_{0,f}^\top V_f^\star+d^\top\lambda_f)$。
+
 ---
 
 ## 四、理论性质跃迁（LP vs EXP）与统一原始–对偶间隙证书

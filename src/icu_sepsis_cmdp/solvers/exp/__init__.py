@@ -18,12 +18,20 @@ from .certificates import (
     verify_bellman_dual,
 )
 from .cone_exact import slater_witness, solve as solve_exact
+from .radii import (
+    CLARABEL_RADIUS_OPTIONS,
+    FACE_INDICATOR_TOL,
+    solve_min_kl,
+    solve_saturation_kl,
+)
 from .admm import solve as solve_admm
 from .npg_pd import solve as solve_npg_pd
 
 __all__ = [
+    "CLARABEL_RADIUS_OPTIONS",
     "ConicSolution",
     "ExpResult",
+    "FACE_INDICATOR_TOL",
     "REFERENCE_TOL",
     "certificates_within_tolerance",
     "exp_violation",
@@ -34,7 +42,9 @@ __all__ = [
     "slater_witness",
     "solve_admm",
     "solve_exact",
+    "solve_min_kl",
     "solve_npg_pd",
+    "solve_saturation_kl",
     "trajectory_budgets",
     "verify_bellman_dual",
     "within_reference_tol",

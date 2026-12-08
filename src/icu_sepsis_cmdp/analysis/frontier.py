@@ -10,11 +10,17 @@ from ..core import (
     Evaluation,
     Model,
     evaluate,
+    policy_structure,
     trajectory_kl,
 )
 from ..solvers import exp as exp_solvers
-from ..solvers.exp import refine_prices
-from ..solvers.exp import REFERENCE_TOL
+from ..solvers.exp import (
+    ExpResult,
+    REFERENCE_TOL,
+    refine_prices,
+    solve_min_kl,
+    solve_saturation_kl,
+)
 from ..solvers import lp as lp_solvers
 
 
@@ -225,3 +231,93 @@ def solve_local_action_caps(
     ):
         raise ValueError("Survival violates inclusion of the capped LP feasible sets")
     return rows
+
+
+def _summarize_radius_result(
+    model: Model,
+    result: ExpResult,
+    *,
+    doctor_reward: float,
+    lp_reward: float,
+) -> dict[str, Any]:
+    """Build a JSON-ready summary block from a certified KL-radius solver result."""
+    diag = result.diagnostics
+    summary: dict[str, Any] = dict(
+        status=result.status,
+        method=diag.get("method"),
+        solver_status=diag.get("solver_status"),
+    )
+    for key in (
+        "reason",
+        "iterations",
+        "solve_time_s",
+        "lp_reward",
+        "support_lp_reward",
+        "support_lp_dual_objective",
+        "reward_gap_on_support",
+        "support_lp_dual_gap",
+        "lp_reward_error",
+        "face_certificate",
+    ):
+        if key in diag and diag[key] is not None:
+            summary[key] = diag[key]
+
+    if result.status == "optimal" and "last" in result.solutions:
+        solution = result.solutions["last"]
+        ev = evaluate(model, solution.policy)
+        summary.update(frontier_policy_metrics(model, ev, doctor_reward, lp_reward))
+        summary["budget_multipliers"] = result.budget_multipliers
+        for key in (
+            "primal_objective",
+            "dual_objective",
+            "solver_gap",
+            "duality_gap",
+            "flow_residual",
+            "policy_flow_residual",
+            "budget_violation",
+            "negative_mass",
+            "kkt",
+            "bellman",
+        ):
+            if key in diag:
+                summary[key] = diag[key]
+        summary["structure"] = policy_structure(model, solution.edge_occupancy)
+    elif np.isposinf(float(diag.get("min_kl", np.nan))) or np.isposinf(
+        float(diag.get("saturation_kl", np.nan))
+    ):
+        summary["trajectory_kl"] = "Infinity"
+    return summary
+
+
+def solve_kl_radii(
+    model: Model,
+    budgets: ArrayLike,
+    *,
+    doctor_reward: float,
+    lp_reward: float,
+    lp_kl: float,
+) -> tuple[dict[str, Any], dict[str, Any], ExpResult, ExpResult]:
+    """Solve exact minimum feasible KL and LP-face saturation radii and verify ordering."""
+    min_res = solve_min_kl(model, budgets)
+    sat_res = solve_saturation_kl(model, budgets)
+    min_summary = _summarize_radius_result(
+        model, min_res, doctor_reward=doctor_reward, lp_reward=lp_reward
+    )
+    sat_summary = _summarize_radius_result(
+        model, sat_res, doctor_reward=doctor_reward, lp_reward=lp_reward
+    )
+
+    if min_res.status == "optimal" and sat_res.status == "optimal":
+        min_kl = float(min_summary["trajectory_kl"])
+        sat_kl = float(sat_summary["trajectory_kl"])
+        if min_kl > sat_kl + REFERENCE_TOL:
+            raise ValueError(
+                f"Minimum feasible KL ({min_kl}) exceeds saturation KL ({sat_kl})"
+            )
+    if sat_res.status == "optimal" and np.isfinite(lp_kl):
+        sat_kl = float(sat_summary["trajectory_kl"])
+        if sat_kl > lp_kl + REFERENCE_TOL:
+            raise ValueError(
+                f"Minimum saturation KL ({sat_kl}) exceeds LP solution KL ({lp_kl})"
+            )
+    return min_summary, sat_summary, min_res, sat_res

@@ -5,9 +5,9 @@
 | 类型 | 验证内容 | 主要用例 |
 |---|---|---|
 | 集成 | 从合成表加载模型，求解 LP 与 EXP，并独立重评策略。运行全部 7 个实验子命令，用当次产物验证 4 个 `--plot-only` 入口，比较 Pareto 串行和并行结果。 | [加载到策略重评](test_integration.py)、[实验 CLI](test_experiments_cli.py) |
-| 功能 | 验证安全动作筛选、剂量权重、医生策略回退、局部动作限幅、零 KL 和不可行预算。检查当前轨迹 CSV 的列顺序、布尔值与缺失值，以及图表中的存活率百分比和前沿重复点处理。 | [数据加载](test_env_loader.py)、[LP 求解器](test_lp_solvers.py)、[EXP 求解器](test_exp_solvers.py)、[轨迹与分析](test_analysis_and_trace.py)、[CSV 与绘图](test_csv_and_plotting.py) |
+| 功能 | 验证安全动作筛选、剂量权重、医生策略回退、局部动作限幅、零 KL、不可行预算以及最小可行/饱和 KL 半径（含预算单位缩放、近并列收益、零先验不可达、强制零占有量、重复预算行及不确定的不可行状态）。检查当前轨迹 CSV 的列顺序、布尔值与缺失值，以及图表中的存活率百分比和前沿重复点处理。 | [数据加载](test_env_loader.py)、[LP 求解器](test_lp_solvers.py)、[EXP 求解器](test_exp_solvers.py)、[KL 边界半径](test_kl_radii.py)、[轨迹与分析](test_analysis_and_trace.py)、[CSV 与绘图](test_csv_and_plotting.py) |
 | 回归 | 固定实例覆盖不可达状态的访问量舍入、二元 KL 边界、极端锥射线和证书失败。ADMM 在收敛和达到上限时均核对终止步、残差与策略重评结果。绘图覆盖无可行检查点时导出间隙图，CLI 覆盖查看帮助后保留宿主异常钩子。 | [MDP 算子](test_mdp_ops.py)、[指数锥投影](test_exp_projection.py)、[求解器回归](test_exp_solvers.py)、[CSV 与绘图](test_csv_and_plotting.py)、[实验 CLI](test_experiments_cli.py) |
-| 性质 | 对随机吸收型模型验证 Bellman 方程、占有测度与策略恢复、对偶界和梯度、预算单调性。指数锥投影覆盖 Moreau 分解、幂等性、正齐次性与非扩张性。 | [合成实例生成器](strategies.py)、[MDP 算子](test_mdp_ops.py)、[指数锥投影](test_exp_projection.py) |
+| 性质 | 对随机吸收型模型验证 Bellman 方程、占有测度与策略恢复、对偶界和梯度、预算单调性，以及 $d_{\mathrm{KL}}^{\min}/d_{\mathrm{KL}}^{\mathrm{sat}}$ 排序与可行/饱和相变。指数锥投影覆盖 Moreau 分解、幂等性、正齐次性与非扩张性。 | [合成实例生成器](strategies.py)、[MDP 算子](test_mdp_ops.py)、[指数锥投影](test_exp_projection.py)、[KL 边界半径](test_kl_radii.py) |
 
 LP ADMM 在解析实例上必须收敛到已知最优解。随机实例按实际终止状态验收：收敛时比较精确 LP 收益与预算，达到步数上限时核对终止步数和残差。两种状态下都用返回策略重算收益和代价。
 

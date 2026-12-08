@@ -85,12 +85,14 @@ flowchart LR
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 保存各变体的收益、临床代价和可选 KL，`solutions` 在指定里程碑及末步保存解。轨迹认证按变体生成 32 列实验表。
 
 ### 4. 绘图层（`plotting/`：`theme.py`、`data.py`、`clinical.py`、`pareto.py`、`trajectory.py`、`frontier.py`）
-通过 `plotting/__init__.py` 统一导出四个顶层绘图入口（均同时接受 `pandas.DataFrame`、行字典序列与历史 `--plot-only` CSV Schema），在隔离式 `publication_context()`（STIX 衬线字体 + STIX 数学排版、Okabe–Ito 色盲安全语义调色板、零全局 `rcParams` 污染）下默认输出 300 DPI 白底 PNG（并支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF）：
+通过 `plotting/__init__.py` 导出以下四个既有绘图入口（均同时接受 `pandas.DataFrame`、行字典序列与历史 `--plot-only` CSV Schema），在隔离式 `publication_context()`（STIX 衬线字体 + STIX 数学排版、Okabe–Ito 色盲安全语义调色板、零全局 `rcParams` 污染）下默认输出 300 DPI 白底 PNG（并支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF）：
 - `theme.py` & `data.py`：提供期刊排版上下文、语义序列样式表 `SeriesStyle`、非负钳制与稀疏对数刻度 `symlog` 坐标器、可行域着色带、子图 `(a)(b)` 编号，以及纯函数数据规整与历史列兼容层。
 - `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分层的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
 - `plot_pareto`（`pareto.py`）：百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
 - `plot_exp_benchmark`（`trajectory.py`）：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），基于显式 `GridSpec` 保证 5 面板非对称网格的横纵刻度与对偶价格符号完整呈现。
 - `plot_kl_frontier`（`frontier.py`）：带 `0–1.1 nat` 低 KL 内嵌放大视窗（按精确 `min_feasible_kl` 标出 $[0, d_{\mathrm{KL}}^{\min}]$ 不可行域与边界点，兼容无该字段的历史 `summary.json`）与弦参考线的轨迹 KL 前沿图（`frontier.png`），以及解码 `(IV, VP)` 临床剂量等级的状态 187/648 动作分配与演化图（`state_actions.png`）。
+
+新增的 `plot_spectrum` 接收 `stability` 输出的谱数据表，按方法绘制步长和正则强度的单因素扫描。退火面板采用末步冻结温度，其他冻结点保存在表内。
 
 ---
 
@@ -98,7 +100,7 @@ flowchart LR
 
 ### 1. 模块分工
 
-通过 `uv run python -m experiments <command>` 统一分派全部 7 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
+通过 `uv run python -m experiments <command>` 统一分派全部 8 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
 
 | 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
@@ -109,6 +111,7 @@ flowchart LR
 | `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
 | `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
 | `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |
+| `stability.py`（`stability`） | CLI 子命令 | 同支撑四组消融。生成统一 32 列 `trace.csv`、逐检查点内层差值 `mechanisms.csv`、尾窗 `tail.csv`、平衡点线性化 `spectrum.csv` 与可离线重绘的谱图 |
 | `frontier.py`（`frontier`） | CLI 子命令 | 精确求解最小可行 KL 与最小饱和半径（导出 `kl_radii.npz` 与 `summary.json` 证书）、扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |
 
 ### 2. 核心输出文件 Schema

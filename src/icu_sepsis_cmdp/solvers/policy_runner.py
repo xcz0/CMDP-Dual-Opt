@@ -51,14 +51,18 @@ class PolicyRun:
         *,
         average: bool = False,
         with_kl: bool = False,
+        with_entropy: bool = False,
     ) -> None:
         self.timer = RunTimer()
         self.model = model
         self.with_kl = with_kl
+        self.with_entropy = with_entropy
 
         self.logits: FloatArray = _initial_logits(model, with_kl=with_kl)
         self.policy: FloatArray = state_softmax(model, self.logits)
-        self.evaluation: Evaluation = evaluate(model, self.policy, with_kl=with_kl)
+        self.evaluation: Evaluation = evaluate(
+            model, self.policy, with_kl=with_kl, with_entropy=with_entropy
+        )
 
         self.milestones: set[int] = _validate_checkpoints(checkpoints, max_iter)
         self.logged: set[int] = set(range(0, max_iter + 1, log_every)) | self.milestones
@@ -85,7 +89,12 @@ class PolicyRun:
         """Apply a logit increment and re-evaluate the resulting softmax policy."""
         self.logits += logit_step
         self.policy = state_softmax(self.model, self.logits)
-        self.evaluation = evaluate(self.model, self.policy, with_kl=self.with_kl)
+        self.evaluation = evaluate(
+            self.model,
+            self.policy,
+            with_kl=self.with_kl,
+            with_entropy=self.with_entropy,
+        )
 
     def record(
         self,
@@ -94,6 +103,8 @@ class PolicyRun:
         prices: FloatArray,
         *,
         path_kl: float | None = None,
+        input_prices: FloatArray | None = None,
+        evaluations: int | None = None,
     ) -> None:
         """Accumulate occupancy sums and record logged checkpoint diagnostics."""
         evaluation = self.evaluation
@@ -138,7 +149,8 @@ class PolicyRun:
             Checkpoint(
                 iteration=iteration,
                 updates=updates,
-                evaluations=1 + updates,
+                evaluations=1 + updates if evaluations is None else evaluations,
+                input_prices=input_prices.copy() if input_prices is not None else None,
                 prices=prices.copy(),
                 variants=variants,
                 solutions=solutions,

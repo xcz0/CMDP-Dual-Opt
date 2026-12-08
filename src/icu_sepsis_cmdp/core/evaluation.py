@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.sparse.linalg import splu
-from scipy.special import rel_entr
+from scipy.special import entr, rel_entr
 
 from .._types import ArrayLike, FloatArray, IntArray
 from .model import Model
@@ -37,6 +37,8 @@ class Evaluation:
     cost_q: FloatArray  # (2, M)
 
     kl_value: FloatArray | None = None  # optional future path KL from each state
+
+    entropy_value: FloatArray | None = None
 
     @property
     def returns(self) -> FloatArray:
@@ -158,8 +160,14 @@ def _solve_bellman_system(
     return values, nu
 
 
-def evaluate(model: Model, policy: ArrayLike, *, with_kl: bool = False) -> Evaluation:
-    """Solve reward, costs, optional path KL, and adjoint visits with one LU."""
+def evaluate(
+    model: Model,
+    policy: ArrayLike,
+    *,
+    with_kl: bool = False,
+    with_entropy: bool = False,
+) -> Evaluation:
+    """Solve values for reward, costs, optional KL and entropy, and adjoint visits with one LU."""
     policy_arr = _validate_policy(model, policy)
     weights = sparse.csr_matrix(
         (policy_arr, (model.states, np.arange(len(policy_arr)))),
@@ -178,6 +186,10 @@ def evaluate(model: Model, policy: ArrayLike, *, with_kl: bool = False) -> Evalu
         )
         rhs = np.column_stack((rhs, local_kl))
 
+    if with_entropy:
+        local_entropy = np.bincount(model.states, entr(policy_arr), minlength=model.n)
+        rhs = np.column_stack((rhs, local_entropy))
+
     values, nu = _solve_bellman_system(model, policy_transition, rhs)
     if not np.isfinite(nu).all() or np.any(nu < -NEGATIVE_OCCUPANCY_TOL):
         raise ValueError("Bellman evaluation produced invalid state occupancy")
@@ -193,6 +205,7 @@ def evaluate(model: Model, policy: ArrayLike, *, with_kl: bool = False) -> Evalu
         reward_value=values[:, 0],
         cost_values=values[:, 1:3].T,
         kl_value=values[:, 3] if with_kl else None,
+        entropy_value=values[:, -1] if with_entropy else None,
         reward_q=q_values[:, 0],
         cost_q=q_values[:, 1:].T,
     )

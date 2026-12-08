@@ -61,6 +61,9 @@ uv run python -m experiments trajectory
 
 # 7. 轨迹 KL 18 半径前沿与临界状态（187 / 648）局部限幅定价
 uv run python -m experiments frontier
+
+# 8. 末次迭代机制隔离、尾窗统计与局部谱半径（--jobs 指定并行配置数）
+OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --jobs 4
 ```
 
 **快速冒烟检查与仅重绘图表**：
@@ -70,11 +73,12 @@ uv run python -m experiments frontier
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments clinical --iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
 
-# 基于已保存 CSV/JSON 仅重绘全部四组图表
+# 基于已保存 CSV/JSON 重绘图表
 uv run python -m experiments clinical --plot-only
 uv run python -m experiments pareto --plot-only
 uv run python -m experiments trajectory --plot-only
 uv run python -m experiments frontier --plot-only
+uv run python -m experiments stability --plot-only
 ```
 
 ---

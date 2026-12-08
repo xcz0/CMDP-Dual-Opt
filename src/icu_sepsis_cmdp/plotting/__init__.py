@@ -34,6 +34,7 @@ from .theme import (
     shade_feasibility_region,
     style_axes,
 )
+from .stability import plot_spectrum
 from .trajectory import plot_exp_benchmark
 
 __all__ = [
@@ -57,6 +58,7 @@ __all__ = [
     "plot_exp_benchmark",
     "plot_kl_frontier",
     "plot_pareto",
+    "plot_spectrum",
     "prepare_clinical_trace",
     "prepare_exp_trace",
     "prepare_frontier_frame",

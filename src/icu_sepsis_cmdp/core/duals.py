@@ -9,7 +9,12 @@ from scipy.linalg import lu_solve
 from scipy.sparse.linalg import spsolve
 
 from .._types import ArrayLike, FloatArray, IntArray
-from .evaluation import DENSE_SOLVE_MAX_STATES, _factor_dense_bellman, evaluate
+from .evaluation import (
+    DENSE_SOLVE_MAX_STATES,
+    Evaluation,
+    _factor_dense_bellman,
+    evaluate,
+)
 from .kl import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
 from .model import Model
 
@@ -86,6 +91,8 @@ class TrajectoryDual:
     policy: FloatArray
     budget_slack: FloatArray
     bellman_residual: float
+    policy_evaluations: int = 0
+    evaluation: Evaluation | None = None
 
 
 def _regularized_bellman_backup(
@@ -183,7 +190,7 @@ def trajectory_kl_dual(
     val = _initial_dual_value(model, kl_support, value)
     residual = float("inf")
 
-    for _ in range(MAX_POLICY_ITERATIONS):
+    for iteration in range(1, MAX_POLICY_ITERATIONS + 1):
         q = reward + kl_support.transition @ val
         greedy, target = _regularized_bellman_backup(
             q, kl_support.prior, kl_support.state_indices, kl_support.state_starts, tau
@@ -204,6 +211,8 @@ def trajectory_kl_dual(
                 full_policy,
                 budget_arr - costs,
                 residual,
+                iteration,
+                evaluation,
             )
         # The Newton step for T(V) - V exactly evaluates the greedy policy.
         weights = sparse.csr_matrix(

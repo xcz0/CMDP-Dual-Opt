@@ -21,7 +21,7 @@ from .common import (
     write_npz,
     write_trace,
 )
-from . import audit, clinical, frontier, pareto, reference, sensitivity, trajectory
+from . import audit, clinical, frontier, pareto, reference, sensitivity, stability, trajectory
 
 app = create_app(help=__doc__)
 for _name, _module in (
@@ -31,6 +31,7 @@ for _name, _module in (
     ("sensitivity", sensitivity),
     ("reference", reference),
     ("trajectory", trajectory),
+    ("stability", stability),
     ("frontier", frontier),
 ):
     register_command(
@@ -63,6 +64,7 @@ __all__ = [
     "run_config",
     "run_standalone",
     "sensitivity",
+    "stability",
     "to_dataframe",
     "trajectory",
     "write_csv",

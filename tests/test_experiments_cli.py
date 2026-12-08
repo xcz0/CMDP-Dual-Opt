@@ -237,3 +237,33 @@ def test_help_preserves_host_exception_hook(monkeypatch, capsys):
     assert help_exit.value.code == 0
     assert "--radii" in capsys.readouterr().out
     assert sys.excepthook is host_hook
+
+
+def test_stability_cli(data_dir, tmp_path):
+    _run(
+        "stability",
+        data_dir,
+        tmp_path,
+        "--kl-budget",
+        "0.05",
+        "--iterations",
+        "4",
+        "--log-every",
+        "2",
+    )
+    rows = read_csv(tmp_path / "trace.csv")
+    assert tuple(rows.columns) == TRACE_COLUMNS
+    tail = read_csv(tmp_path / "tail.csv")
+    assert set(tail.family) == {
+        "lp",
+        "entropy",
+        "annealed",
+        "exact_kl",
+        "fixed_kl",
+        "exp",
+    }
+    diag = read_csv(tmp_path / "mechanisms.csv")
+    assert len(diag) == len(tail) * 3
+    spectrum = read_csv(tmp_path / "spectrum.csv")
+    assert set(spectrum.loc[spectrum.family == "annealed", "frozen_step"]) == {0, 2, 3}
+    _check_redraw("stability", tmp_path, "spectrum.png")

@@ -9,6 +9,7 @@ from ...core import Model, finite_kl_support, trajectory_kl
 from ..base import SolverResult, project_multipliers, validate_iterations
 from ..policy_runner import PolicyRun
 from .common import trajectory_budgets, zero_radius
+from .mirror import mirror_increment
 
 
 def solve(
@@ -39,23 +40,21 @@ def solve(
     prices = np.zeros(3)
     steps = np.array([dual_step, dual_step, kl_step])
     for k in range(1, max_iter + 1):
-        ev = run.evaluation
-        assert ev.kl_value is not None
-        # The current-action entropy goes into the prox; q contains only future KL.
-        q = (
-            ev.reward_q
-            - prices[:2] @ ev.cost_q
-            - prices[2] * (model.edge_transition @ ev.kl_value)
+        input_prices = prices
+        run.advance(
+            mirror_increment(
+                model,
+                run.evaluation,
+                run.logits,
+                prices,
+                eta,
+                prices[2],
+                active,
+                log_prior,
+            )
         )
-        delta = np.zeros_like(q)
-        delta[active] = (
-            eta
-            / (1.0 + eta * prices[2])
-            * (q[active] + prices[2] * (log_prior - run.logits[active]))
-        )
-        run.advance(delta)
         path_kl = trajectory_kl(model, run.evaluation.edge_occupancy)
         costs = np.r_[run.evaluation.cost_returns, path_kl]
         prices = project_multipliers(prices, steps, costs, limits, 1.0)
-        run.record(k, k, prices, path_kl=path_kl)
+        run.record(k, k, prices, path_kl=path_kl, input_prices=input_prices)
     return run.result()

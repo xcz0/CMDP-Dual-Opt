@@ -51,6 +51,7 @@ class Checkpoint:
     variants: dict[str, IterateMetrics]
     solutions: dict[str, PolicySolution] = field(default_factory=dict)
     admm: AdmmResiduals | None = None
+    input_prices: FloatArray | None = None
 
 
 @dataclass(kw_only=True)

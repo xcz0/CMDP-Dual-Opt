@@ -34,7 +34,8 @@ def solve(
     scaled_multipliers = np.zeros(2)
     run = PolicyRun(model, budget_arr, max_iter, log_every, checkpoints, average=True)
     for iteration in range(1, max_iter + 1):
-        run.advance(eta * run.advantage(scaled_multipliers / scale))
+        input_prices = scaled_multipliers / scale
+        run.advance(eta * run.advantage(input_prices))
         scaled_multipliers = project_multipliers(
             scaled_multipliers,
             dual_step,
@@ -42,5 +43,7 @@ def solve(
             budget_arr,
             scale,
         )
-        run.record(iteration, iteration, scaled_multipliers / scale)
+        run.record(
+            iteration, iteration, scaled_multipliers / scale, input_prices=input_prices
+        )
     return run.result()

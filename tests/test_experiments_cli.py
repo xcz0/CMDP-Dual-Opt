@@ -155,7 +155,18 @@ def test_frontier_cli(data_dir, tmp_path):
     summary = read_json(tmp_path / "summary.json")
     assert summary["initial_radii"] == [0.0, 0.03, 1.0]
     assert summary["config"]["targets"] == [[0, 3], [1, 15]]
+    assert summary["min_feasible_kl"]["status"] == "optimal"
+    assert summary["saturation_kl"]["status"] == "optimal"
+    assert (
+        summary["min_feasible_kl"]["trajectory_kl"]
+        <= summary["saturation_kl"]["trajectory_kl"] + 1e-8
+    )
+    assert (
+        summary["saturation_kl"]["trajectory_kl"]
+        <= summary["clinical_lp"]["trajectory_kl"] + 1e-8
+    )
     assert (tmp_path / "local_caps.csv").is_file()
+    assert (tmp_path / "kl_radii.npz").is_file()
     _check_redraw("frontier", tmp_path, "frontier.png", "state_actions.png")
 
 

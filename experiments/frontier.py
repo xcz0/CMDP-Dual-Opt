@@ -11,13 +11,14 @@ from icu_sepsis_cmdp.analysis import (
     chord_knee,
     frontier_policy_metrics,
     solve_kl_frontier_point,
+    solve_kl_radii,
     solve_local_action_caps,
     state_action_profiles,
 )
 from icu_sepsis_cmdp.core import Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
+from icu_sepsis_cmdp.solvers.exp import ExpResult, REFERENCE_TOL
 
 from .common import (
     BudgetFactorOption,
@@ -33,6 +34,7 @@ from .common import (
     to_dataframe,
     write_csv,
     write_json,
+    write_npz,
 )
 
 DEFAULT_OUT_DIR = Path("results/kl_frontier")
@@ -77,7 +79,27 @@ def _validate_target_tokens(values: list[str] | None) -> list[str] | None:
     return list(values)
 
 
-def scan(
+def _radii_certificate_arrays(
+    model: Model, min_res: ExpResult, sat_res: ExpResult
+) -> dict[str, Any]:
+    """Pack primal solutions and conic certificate arrays for both boundary radii."""
+    arrays: dict[str, Any] = dict(
+        states=model.states,
+        actions=model.actions,
+        min_kl_status=min_res.status,
+        sat_kl_status=sat_res.status,
+    )
+    for prefix, res in (("min_kl", min_res), ("sat_kl", sat_res)):
+        if res.status == "optimal" and "last" in res.solutions:
+            sol = res.solutions["last"]
+            arrays[f"{prefix}_policy"] = sol.policy
+            arrays[f"{prefix}_edge_occupancy"] = sol.edge_occupancy
+        for key, value in res.certificate_arrays.items():
+            arrays[f"{prefix}_{key}"] = value
+    return arrays
+
+
+def _scan_with_certificates(
     model: Model,
     radii: Sequence[float] = RADII,
     targets: Sequence[tuple[int, int]] = TARGETS,
@@ -88,8 +110,9 @@ def scan(
     list[dict[str, Any]],
     list[dict[str, Any]],
     dict[str, Any],
+    dict[str, Any],
 ]:
-    """Run the two-pass trajectory-KL frontier scan and local action-cap LPs."""
+    """Run exact KL boundary radii, two-pass frontier scan, and local action-cap LPs."""
     states = [s for s, _ in targets]
     if (
         len(targets) != 2
@@ -116,11 +139,27 @@ def scan(
     )
     lp_kl = float(lp_metrics["trajectory_kl"])
 
+    min_summary, sat_summary, min_res, sat_res = solve_kl_radii(
+        model,
+        budgets,
+        doctor_reward=doctor_reward,
+        lp_reward=lp_reward,
+        lp_kl=lp_kl,
+    )
+    radii_arrays = _radii_certificate_arrays(model, min_res, sat_res)
+
+    if sat_res.status == "optimal" and "last" in sat_res.solutions:
+        plateau_policy = sat_res.solutions["last"].policy
+        plateau_eval = evaluate(model, plateau_policy)
+        plateau_kl = float(sat_summary["trajectory_kl"])
+    else:
+        plateau_policy, plateau_eval, plateau_kl = lp_policy, lp_eval, lp_kl
+
     grid = {float(r) for r in radii} | {0.0, 1.0}
     if any(not np.isfinite(r) or r < 0 for r in grid):
         raise ValueError("KL scan radii must be finite and nonnegative")
-    if np.isfinite(lp_kl):
-        grid.update((lp_kl, 1.1 * lp_kl))
+    if np.isfinite(plateau_kl):
+        grid.update((plateau_kl, 1.1 * plateau_kl))
 
     profiles = state_action_profiles(
         model, states, model.expert, doctor, source="safe_doctor"
@@ -134,9 +173,9 @@ def scan(
             model,
             budgets,
             radius,
-            lp_policy=lp_policy,
-            lp_eval=lp_eval,
-            lp_kl=lp_kl,
+            lp_policy=plateau_policy,
+            lp_eval=plateau_eval,
+            lp_kl=plateau_kl,
             doctor_reward=doctor_reward,
         )
         if policy is not None and ev is not None:
@@ -156,18 +195,48 @@ def scan(
                 rows.append(evaluate_radius(radius))
         rows.sort(key=lambda row: float(row["kl_budget"]))
 
+    exact_min_kl = (
+        float(min_summary["trajectory_kl"]) if min_res.status == "optimal" else None
+    )
+    exact_sat_kl = (
+        float(sat_summary["trajectory_kl"]) if sat_res.status == "optimal" else None
+    )
     previous: dict[str, Any] | None = None
     for row in rows:
+        radius = float(row["kl_budget"])
         if row["status"] != "optimal":
             if previous is not None and row["status"] == "infeasible":
                 raise ValueError("KL relaxation became infeasible")
+            if (
+                exact_min_kl is not None
+                and row["status"] == "infeasible"
+                and radius > exact_min_kl + REFERENCE_TOL
+            ):
+                raise ValueError(
+                    f"Scan point {radius} reported infeasible above min_kl={exact_min_kl}"
+                )
             continue
+        if exact_min_kl is not None and (
+            radius < exact_min_kl - REFERENCE_TOL
+            or float(row["trajectory_kl"]) < exact_min_kl - REFERENCE_TOL
+        ):
+            raise ValueError(
+                f"Optimal scan point at {radius} violates exact min_kl={exact_min_kl}"
+            )
+        if (
+            exact_sat_kl is not None
+            and radius >= exact_sat_kl - REFERENCE_TOL
+            and abs(float(row["reward"]) - lp_reward) > REFERENCE_TOL
+        ):
+            raise ValueError(
+                f"Scan point at {radius} did not saturate at exact sat_kl={exact_sat_kl}"
+            )
         if previous is not None:
             dr = float(row["reward"]) - float(previous["reward"])
             if dr < -REFERENCE_TOL:
                 raise ValueError("Optimal survival decreased on KL relaxation")
             row["gain_pp_per_budget_nat"] = float(
-                100.0 * dr / (float(row["kl_budget"]) - float(previous["kl_budget"]))
+                100.0 * dr / (radius - float(previous["kl_budget"]))
             )
         previous = row
 
@@ -206,9 +275,30 @@ def scan(
         targets=targets,
         safe_doctor=frontier_policy_metrics(model, doctor, doctor_reward, lp_reward),
         clinical_lp=lp_metrics,
+        min_feasible_kl=min_summary,
+        saturation_kl=sat_summary,
         knee_initial=coarse,
         knee_refined=chord_knee(rows),
         one_nat_status=one_nat["status"],
+    )
+    return rows, profiles, local, summary, radii_arrays
+
+
+def scan(
+    model: Model,
+    radii: Sequence[float] = RADII,
+    targets: Sequence[tuple[int, int]] = TARGETS,
+    *,
+    budget_factor: float = 0.9,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+]:
+    """Run the two-pass trajectory-KL frontier scan and local action-cap LPs."""
+    rows, profiles, local, summary, _ = _scan_with_certificates(
+        model, radii=radii, targets=targets, budget_factor=budget_factor
     )
     return rows, profiles, local, summary
 
@@ -254,7 +344,7 @@ def run(
         else tuple(_parse_target_pair(item) for item in targets)
     )
 
-    rows, profiles, local, summary = scan(
+    rows, profiles, local, summary, radii_arrays = _scan_with_certificates(
         read_model(opts).model,
         radii=resolved_radii,
         targets=resolved_targets,
@@ -268,6 +358,7 @@ def run(
     write_csv(out / "frontier.csv", frontier_df)
     write_csv(out / "state_profiles.csv", profiles_df)
     write_csv(out / "local_caps.csv", local_df)
+    write_npz(out / "kl_radii.npz", radii_arrays)
     write_json(
         out / "summary.json",
         dict(
@@ -283,8 +374,15 @@ def run(
     )
     plot_kl_frontier(frontier_df, profiles_df, summary, out)
     print(f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out})")
-    if any(row["status"] not in ("optimal", "infeasible") for row in rows):
-        raise SystemExit("Unverified scan points are recorded in frontier.csv")
+    if (
+        any(row["status"] not in ("optimal", "infeasible") for row in rows)
+        or summary["min_feasible_kl"]["status"] not in ("optimal", "infeasible")
+        or summary["saturation_kl"]["status"]
+        not in ("optimal", "infeasible", "no_finite_saturation")
+    ):
+        raise SystemExit(
+            "Unverified scan points or boundary radii are recorded in summary.json"
+        )
 
 
 if __name__ == "__main__":

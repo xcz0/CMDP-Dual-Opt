@@ -55,15 +55,66 @@ def _render_low_kl_inset(
         spine.set_edgecolor("#94A3B8")
         spine.set_linewidth(0.65)
 
-    first_kl = float(frontier["trajectory_kl"].iloc[0])
-    if first_kl > 0.0:
+    min_kl_info = summary.get("min_feasible_kl")
+    exact_min_kl: float | None = None
+    exact_min_surv: float | None = None
+    if (
+        isinstance(min_kl_info, Mapping)
+        and min_kl_info.get("status") == "optimal"
+        and min_kl_info.get("trajectory_kl") not in (None, "Infinity")
+        and min_kl_info.get("reward") is not None
+    ):
+        exact_min_kl = float(min_kl_info["trajectory_kl"])
+        exact_min_surv = 100.0 * float(min_kl_info["reward"])
+
+    shade_limit = (
+        exact_min_kl
+        if exact_min_kl is not None
+        else float(frontier["trajectory_kl"].iloc[0])
+    )
+    if shade_limit > 0.0:
         inset.axvspan(
             0.0,
-            first_kl,
+            shade_limit,
             color=PALETTE["vermilion"],
-            alpha=0.09,
+            alpha=0.10,
             lw=0,
             zorder=0,
+        )
+    if exact_min_kl is not None and exact_min_surv is not None:
+        inset.axvline(
+            exact_min_kl,
+            color=PALETTE["vermilion"],
+            ls="--",
+            lw=0.95,
+            alpha=0.88,
+            zorder=2,
+        )
+        inset.scatter(
+            exact_min_kl,
+            exact_min_surv,
+            marker="^",
+            s=36,
+            color=PALETTE["vermilion"],
+            edgecolors="#111827",
+            linewidths=0.55,
+            zorder=6,
+        )
+        inset.annotate(
+            rf"$d_{{\mathrm{{KL}}}}^{{\min}}={exact_min_kl:.4f}$",
+            xy=(exact_min_kl, exact_min_surv),
+            xytext=(exact_min_kl + 0.14, exact_min_surv - 0.12),
+            fontsize=7.3,
+            color=PALETTE["vermilion"],
+            va="center",
+            ha="left",
+            arrowprops={
+                "arrowstyle": "-",
+                "color": PALETTE["vermilion"],
+                "lw": 0.7,
+                "alpha": 0.85,
+            },
+            zorder=7,
         )
 
     inset.plot(
@@ -107,6 +158,8 @@ def _render_low_kl_inset(
 
     low_surv = low_df["survival_pct"].to_numpy(dtype=float)
     y_min = float(low_surv.min())
+    if exact_min_surv is not None:
+        y_min = min(y_min, exact_min_surv)
     if doc is not None and doc.get("reward") is not None:
         y_min = min(y_min, 100.0 * float(doc["reward"]))
     y_max = float(low_surv.max())
@@ -260,7 +313,9 @@ def _frontier_figure(
         labels.append(f"Chord-distance knee ({knee_budget:g} nat)")
 
     lp_ref = summary.get("clinical_lp")
-    if lp_ref is not None and lp_ref.get("trajectory_kl") is not None:
+    lp_kl_val: float | None = None
+    if lp_ref is not None and lp_ref.get("trajectory_kl") not in (None, "Infinity"):
+        lp_kl_val = float(lp_ref["trajectory_kl"])
         lp_surv = 100.0 * float(lp_ref["reward"])
         ax.axhline(
             lp_surv,
@@ -271,7 +326,7 @@ def _frontier_figure(
             zorder=1,
         )
         ax.scatter(
-            float(lp_ref["trajectory_kl"]),
+            lp_kl_val,
             lp_surv,
             marker="s",
             s=66,
@@ -293,6 +348,40 @@ def _frontier_figure(
             )
         )
         labels.append("Clinical LP")
+
+    sat_ref = summary.get("saturation_kl")
+    if (
+        isinstance(sat_ref, Mapping)
+        and sat_ref.get("status") == "optimal"
+        and sat_ref.get("trajectory_kl") not in (None, "Infinity")
+        and sat_ref.get("reward") is not None
+    ):
+        sat_kl_val = float(sat_ref["trajectory_kl"])
+        if lp_kl_val is None or abs(sat_kl_val - lp_kl_val) > 1e-4:
+            sat_surv = 100.0 * float(sat_ref["reward"])
+            ax.scatter(
+                sat_kl_val,
+                sat_surv,
+                marker="*",
+                s=105,
+                color=PALETTE["teal"],
+                edgecolors="#111827",
+                linewidths=0.6,
+                zorder=6,
+            )
+            handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    marker="*",
+                    linestyle="none",
+                    markerfacecolor=PALETTE["teal"],
+                    markeredgecolor="#111827",
+                    markeredgewidth=0.6,
+                    markersize=8.0,
+                )
+            )
+            labels.append("Minimum saturation KL")
 
     _render_low_kl_inset(ax, frontier, summary)
     style_axes(ax)

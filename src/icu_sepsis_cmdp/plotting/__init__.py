@@ -4,16 +4,11 @@ from .clinical import plot_benchmark, plot_dual_phase
 from .data import (
     ClinicalTrace,
     ParetoGrid,
-    TableInput,
-    as_dataframe,
-    bool_column,
-    float_column,
     format_action_tick,
     prepare_clinical_trace,
     prepare_exp_trace,
     prepare_frontier_frame,
     prepare_pareto_grid,
-    prepare_profiles_frame,
 )
 from .frontier import plot_kl_frontier
 from .pareto import plot_pareto
@@ -46,13 +41,9 @@ __all__ = [
     "ParetoGrid",
     "SAVE_DPI",
     "SeriesStyle",
-    "TableInput",
-    "as_dataframe",
-    "bool_column",
     "configure_symlog_x",
     "configure_symlog_y",
     "figure_legend",
-    "float_column",
     "format_action_tick",
     "plot_benchmark",
     "plot_dual_phase",
@@ -65,7 +56,6 @@ __all__ = [
     "prepare_exp_trace",
     "prepare_frontier_frame",
     "prepare_pareto_grid",
-    "prepare_profiles_frame",
     "publication_context",
     "resolve_series_style",
     "save_figure",

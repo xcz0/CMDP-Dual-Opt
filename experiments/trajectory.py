@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import typer
 
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_benchmark
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
-    TRACE_COLUMNS,
     SolverResult,
     certify_trace,
     final_window_summary,
@@ -25,13 +25,12 @@ from .common import (
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_csv,
     read_json,
     read_model,
+    read_trace,
     require_undiscounted,
     run_config,
-    run_standalone,
-    to_dataframe,
+    trace_frame,
     write_json,
     write_npz,
     write_trace,
@@ -96,7 +95,8 @@ def _comparison_methods(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = DEFAULT_OUT_DIR,
     budget_factor: BudgetFactorOption = 0.9,
     kl_budget: KlBudgetOption = 1.0,
     iterations: PositiveIntOption = 5000,
@@ -105,10 +105,10 @@ def run(
     plot_only: PlotOnlyOption = False,
 ) -> None:
     """Compare last iterates of NPG-PD and ADMM under LP and trajectory-KL EXP."""
-    out = opts.out_dir
+    opts: ModelOptions = ctx.obj
     if plot_only:
-        references = read_json(out / "benchmark.json")["references"]
-        plot_exp_benchmark(read_csv(out / "trace.csv"), references, out)
+        references = read_json(out_dir / "benchmark.json")["references"]
+        plot_exp_benchmark(read_trace(out_dir / "trace.csv"), references, out_dir)
         return
 
     require_undiscounted(opts.gamma)
@@ -163,21 +163,25 @@ def run(
             print(f"{key} {result.status}, {points[-1]['updates']} updates", flush=True)
 
     report = dict(
-        config=run_config(opts),
+        config=run_config(
+            opts,
+            out_dir=out_dir,
+            budget_factor=budget_factor,
+            kl_budget=kl_budget,
+            iterations=iterations,
+            admm_iterations=admm_iterations,
+            log_every=log_every,
+        ),
         safe_pairs=len(model.r),
         budgets=limits,
         feasibility_tolerance=FEASIBILITY_TOL,
         references=references,
         methods=methods,
     )
-    trace_df = to_dataframe(rows, columns=TRACE_COLUMNS)
-    write_json(out / "benchmark.json", report)
-    write_trace(out / "trace.csv", trace_df)
-    write_npz(out / "policies.npz", arrays)
-    plot_exp_benchmark(trace_df, references, out)
+    trace_df = trace_frame(rows)
+    write_json(out_dir / "benchmark.json", report)
+    write_trace(out_dir / "trace.csv", trace_df)
+    write_npz(out_dir / "policies.npz", arrays)
+    plot_exp_benchmark(trace_df, references, out_dir)
     if any(ref.status not in ("optimal", "infeasible") for ref in refs.values()):
         raise SystemExit("Reference solver failed; see benchmark.json")
-
-
-if __name__ == "__main__":
-    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)

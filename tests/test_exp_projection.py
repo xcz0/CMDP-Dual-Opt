@@ -53,6 +53,13 @@ def test_project_exp_cone_extreme_rays_and_faces():
         )
 
 
+def test_project_exp_cone_subnormal_newton_derivative():
+    points = np.array([[1e-310, 0.0, 1.0], [0.0, 1e-310, -1.0]])
+    with np.errstate(over="raise"):
+        projected = project_exp_cone(points)
+    assert_allclose(projected, [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], atol=1e-14)
+
+
 @given(cone_points(min_rows=1, max_rows=16, bound=1e6))
 def test_project_exp_cone_kkt_geometry(points):
     proj = project_exp_cone(points)

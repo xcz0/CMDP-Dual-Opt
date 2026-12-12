@@ -1,10 +1,11 @@
 """Scan the trajectory KL frontier and price two state-specific action limits."""
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
+import pandas as pd
 import typer
 
 from icu_sepsis_cmdp.analysis import (
@@ -15,7 +16,7 @@ from icu_sepsis_cmdp.analysis import (
     solve_local_action_caps,
     state_action_profiles,
 )
-from icu_sepsis_cmdp.core import Model, evaluate
+from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers.exp import ExpResult, REFERENCE_TOL
@@ -30,8 +31,6 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    run_standalone,
-    to_dataframe,
     write_csv,
     write_json,
     write_npz,
@@ -54,29 +53,17 @@ RADII: tuple[float, ...] = (
     10.0,
     12.0,
 )
+PROFILE_DTYPES: dict[Hashable, str] = {
+    "source": "string",
+    "kl_budget": "float64",
+    "state": "int64",
+    "action": "int64",
+    "iv": "int64",
+    "vp": "int64",
+    "probability": "float64",
+    "visits": "float64",
+}
 TARGETS: tuple[tuple[int, int], tuple[int, int]] = ((187, 20), (648, 1))
-
-
-def _parse_target_pair(raw: str) -> tuple[int, int]:
-    parts = raw.split()
-    if len(parts) != 2:
-        raise typer.BadParameter("--target requires STATE and ACTION integers")
-    try:
-        return int(parts[0]), int(parts[1])
-    except ValueError as error:
-        raise typer.BadParameter("STATE and ACTION must be integers") from error
-
-
-def _validate_target_tokens(values: list[str] | None) -> list[str] | None:
-    if not values:
-        return None
-    for item in values:
-        _parse_target_pair(item)
-    if len(values) != 2:
-        raise typer.BadParameter(
-            "--target must be provided twice for two distinct focus states"
-        )
-    return list(values)
 
 
 def _radii_certificate_arrays(
@@ -124,6 +111,11 @@ def _scan_with_certificates(
         )
     if not np.isfinite(budget_factor) or budget_factor < 0:
         raise ValueError("budget_factor must be finite and nonnegative")
+    if any(not 0 <= action < ACTION_GRID_SIZE**2 for _, action in targets):
+        raise ValueError("Target actions must be valid ICU-Sepsis action IDs")
+    grid = {float(r) for r in radii} | {0.0, 1.0}
+    if any(not np.isfinite(r) or r < 0 for r in grid):
+        raise ValueError("KL scan radii must be finite and nonnegative")
 
     doctor = evaluate(model, model.expert)
     budgets = budget_factor * doctor.cost_returns
@@ -155,9 +147,6 @@ def _scan_with_certificates(
     else:
         plateau_policy, plateau_eval, plateau_kl = lp_policy, lp_eval, lp_kl
 
-    grid = {float(r) for r in radii} | {0.0, 1.0}
-    if any(not np.isfinite(r) or r < 0 for r in grid):
-        raise ValueError("KL scan radii must be finite and nonnegative")
     if np.isfinite(plateau_kl):
         grid.update((plateau_kl, 1.1 * plateau_kl))
 
@@ -304,76 +293,78 @@ def scan(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = DEFAULT_OUT_DIR,
     budget_factor: BudgetFactorOption = 0.9,
     radii: Annotated[
         list[float] | None,
         typer.Option(
-            "--radii",
             callback=nonnegative_float_list,
-            help="Custom initial KL radii in nats per episode.",
+            help="Initial KL radius in nats per episode. Repeat for multiple radii.",
         ),
     ] = None,
-    targets: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--target",
-            callback=_validate_target_tokens,
-            metavar="STATE ACTION",
-            help="State-action pair to profile and cap (specify twice to override defaults).",
-        ),
-    ] = None,
+    target_a: Annotated[
+        tuple[int, int],
+        typer.Option(metavar="STATE ACTION", help="First focus state and action."),
+    ] = TARGETS[0],
+    target_b: Annotated[
+        tuple[int, int],
+        typer.Option(metavar="STATE ACTION", help="Second focus state and action."),
+    ] = TARGETS[1],
     plot_only: PlotOnlyOption = False,
 ) -> None:
     """Scan the trajectory KL frontier and price two state-specific action limits."""
-    out = opts.out_dir
+    opts: ModelOptions = ctx.obj
     if plot_only:
         plot_kl_frontier(
-            read_csv(out / "frontier.csv"),
-            read_csv(out / "state_profiles.csv"),
-            read_json(out / "summary.json"),
-            out,
+            read_csv(out_dir / "frontier.csv"),
+            read_csv(out_dir / "state_profiles.csv", dtype=PROFILE_DTYPES),
+            read_json(out_dir / "summary.json"),
+            out_dir,
         )
         return
 
     require_undiscounted(opts.gamma)
     resolved_radii: Sequence[float] = RADII if radii is None else tuple(radii)
-    resolved_targets: Sequence[tuple[int, int]] = (
-        TARGETS
-        if targets is None
-        else tuple(_parse_target_pair(item) for item in targets)
-    )
+    targets = (target_a, target_b)
 
     rows, profiles, local, summary, radii_arrays = _scan_with_certificates(
         read_model(opts).model,
         radii=resolved_radii,
-        targets=resolved_targets,
+        targets=targets,
         budget_factor=budget_factor,
     )
-    frontier_df = to_dataframe(rows)
-    profiles_df = to_dataframe(profiles)
-    local_df = to_dataframe(
+    frontier_df = pd.DataFrame(rows)
+    profiles_df = pd.DataFrame(profiles, columns=list(PROFILE_DTYPES)).astype(
+        PROFILE_DTYPES
+    )
+    local_df = pd.DataFrame(
         local, columns=None if local else ["limited_states", "status"]
     )
-    write_csv(out / "frontier.csv", frontier_df)
-    write_csv(out / "state_profiles.csv", profiles_df)
-    write_csv(out / "local_caps.csv", local_df)
-    write_npz(out / "kl_radii.npz", radii_arrays)
+    write_csv(out_dir / "frontier.csv", frontier_df)
+    write_csv(out_dir / "state_profiles.csv", profiles_df)
+    write_csv(out_dir / "local_caps.csv", local_df)
+    write_npz(out_dir / "kl_radii.npz", radii_arrays)
     write_json(
-        out / "summary.json",
+        out_dir / "summary.json",
         dict(
             config=run_config(
                 opts,
                 with_clarabel=True,
-                targets=list(resolved_targets) if targets is not None else None,
+                out_dir=out_dir,
+                budget_factor=budget_factor,
+                radii=resolved_radii,
+                targets=targets,
             ),
             budget_factor=budget_factor,
             initial_radii=list(resolved_radii),
             **summary,
         ),
     )
-    plot_kl_frontier(frontier_df, profiles_df, summary, out)
-    print(f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out})")
+    plot_kl_frontier(frontier_df, profiles_df, summary, out_dir)
+    print(
+        f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out_dir})"
+    )
     if (
         any(row["status"] not in ("optimal", "infeasible") for row in rows)
         or summary["min_feasible_kl"]["status"] not in ("optimal", "infeasible")
@@ -383,7 +374,3 @@ def run(
         raise SystemExit(
             "Unverified scan points or boundary radii are recorded in summary.json"
         )
-
-
-if __name__ == "__main__":
-    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)

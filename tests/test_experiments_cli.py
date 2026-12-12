@@ -1,14 +1,16 @@
 """End-to-end CLI smoke tests for unified `python -m experiments` subcommands."""
 
 import os
-from pathlib import Path
-import sys
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from experiments import clinical, main, pareto, read_csv, read_json, run_standalone
+from typer.testing import CliRunner
+
+from experiments import clinical, pareto
+from experiments.__main__ import app
+from experiments.common import read_csv, read_json, read_trace
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
 
@@ -38,7 +40,12 @@ def data_dir(make_loader_dir):
 
 
 def _run(command, data_dir, out_dir, *args):
-    main([command, "--data-dir", str(data_dir), "--out-dir", str(out_dir), *args])
+    result = CliRunner().invoke(
+        app,
+        ["--data-dir", str(data_dir), command, "--out-dir", str(out_dir), *args],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
 
 
 def _check_redraw(command, out_dir, *filenames):
@@ -51,7 +58,10 @@ def _check_redraw(command, out_dir, *filenames):
 
 def test_audit_cli(data_dir, tmp_path):
     _run("audit", data_dir, tmp_path)
-    assert read_json(tmp_path / "audit.json")["safe_pairs"] == 6
+    report = read_json(tmp_path / "audit.json")
+    assert report["safe_pairs"] == 6
+    assert report["config"]["data_dir"] == str(data_dir)
+    assert report["config"]["out_dir"] == str(tmp_path)
     assert (tmp_path / "baselines.csv").is_file()
     assert (tmp_path / "budget_probe.csv").is_file()
 
@@ -85,7 +95,7 @@ def test_clinical_cli(data_dir, tmp_path):
         "--repeats",
         "1",
     )
-    assert tuple(read_csv(tmp_path / "trace.csv").columns) == TRACE_COLUMNS
+    assert tuple(read_trace(tmp_path / "trace.csv").columns) == TRACE_COLUMNS
     _check_redraw(
         "clinical",
         tmp_path,
@@ -96,18 +106,9 @@ def test_clinical_cli(data_dir, tmp_path):
     )
 
 
-def test_standalone_clinical_penalty_scan(data_dir, tmp_path):
-    run_standalone(
-        clinical.run,
-        [
-            "--data-dir",
-            str(data_dir),
-            "--out-dir",
-            str(tmp_path),
-            "--admm-iterations",
-            "15",
-            "--admm-penalty-scan",
-        ],
+def test_clinical_penalty_scan(data_dir, tmp_path):
+    _run(
+        "clinical", data_dir, tmp_path, "--admm-iterations", "15", "--admm-penalty-scan"
     )
     assert len(read_csv(tmp_path / "admm_penalty_probe.csv")) == 6
 
@@ -142,18 +143,20 @@ def test_frontier_cli(data_dir, tmp_path):
         tmp_path,
         "--radii",
         "0",
+        "--radii",
         "0.03",
         "--radii",
         "1",
-        "--target",
+        "--target-a",
         "0",
         "3",
-        "--target",
+        "--target-b",
         "1",
         "15",
     )
     summary = read_json(tmp_path / "summary.json")
     assert summary["initial_radii"] == [0.0, 0.03, 1.0]
+    assert summary["config"]["radii"] == summary["initial_radii"]
     assert summary["config"]["targets"] == [[0, 3], [1, 15]]
     assert summary["min_feasible_kl"]["status"] == "optimal"
     assert summary["saturation_kl"]["status"] == "optimal"
@@ -201,42 +204,17 @@ def test_pareto_parallel_matches_serial_and_limits_blas_threads(
     [
         ["clinical", "--iterations", "0"],
         ["audit", "--budget-factor", "-0.2"],
-        ["reference", "--gamma", "0.9"],
+        ["--gamma", "0.9", "reference"],
         ["reference", "--kl-budget", "nan"],
-        ["frontier", "--target", "0", "3"],
-        ["frontier", "--target", "0"],
-        ["frontier", "--radii", "0", "-0.1"],
+        ["frontier", "--target-a", "0"],
+        ["frontier", "--radii", "-0.1"],
         ["pareto", "--jobs", "0"],
-        ["clinical", "--out-dir", "--plot-only"],
     ],
 )
 def test_cli_rejects_invalid_arguments(argv, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as error:
-        main(argv)
-    assert error.value.code == 2
-
-
-def test_explicit_option_like_path():
-    paths = []
-
-    def capture(opts):
-        paths.append(opts.out_dir)
-
-    run_standalone(capture, ["--out-dir=--plot-only"])
-    assert paths == [Path("--plot-only")]
-
-
-def test_help_preserves_host_exception_hook(monkeypatch, capsys):
-    def host_hook(exc_type, value, traceback):
-        pytest.fail("The CLI invoked the host exception hook")
-
-    monkeypatch.setattr(sys, "excepthook", host_hook)
-    with pytest.raises(SystemExit) as help_exit:
-        main(["frontier", "-h"])
-    assert help_exit.value.code == 0
-    assert "--radii" in capsys.readouterr().out
-    assert sys.excepthook is host_hook
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 2, result.output
 
 
 def test_stability_cli(data_dir, tmp_path):
@@ -251,7 +229,7 @@ def test_stability_cli(data_dir, tmp_path):
         "--log-every",
         "2",
     )
-    rows = read_csv(tmp_path / "trace.csv")
+    rows = read_trace(tmp_path / "trace.csv")
     assert tuple(rows.columns) == TRACE_COLUMNS
     tail = read_csv(tmp_path / "tail.csv")
     assert set(tail.family) == {
@@ -274,7 +252,7 @@ def test_matched_clinical_cli(data_dir, tmp_path):
     _run("clinical", data_dir, tmp_path, *args)
     out = tmp_path / "equal_evaluations"
     summary = read_csv(out / "summary.csv").set_index("method")
-    trace = read_csv(out / "trace.csv")
+    trace = read_trace(out / "trace.csv")
     ref = read_json(out / "benchmark.json")["reference"]
     assert tuple(trace.columns) == TRACE_COLUMNS
     assert set(summary.index) == {
@@ -322,17 +300,21 @@ def test_matched_clinical_cli(data_dir, tmp_path):
 
 @pytest.mark.parametrize("budget,interval", [("20", "10"), ("21", "5")])
 def test_matched_clinical_rejects_incomplete_steps(tmp_path, budget, interval):
-    with pytest.raises(SystemExit) as err:
-        _run(
+    result = CliRunner().invoke(
+        app,
+        [
+            "--data-dir",
+            str(tmp_path),
             "clinical",
-            tmp_path,
-            tmp_path,
+            "--out-dir",
+            str(tmp_path),
             "--evaluation-budget",
             budget,
             "--log-every",
             interval,
-        )
-    assert err.value.code == 2
+        ],
+    )
+    assert result.exit_code == 2, result.output
 
 
 def test_matched_methods_count_actual_evaluations(sequential_model, monkeypatch):
@@ -357,6 +339,7 @@ def test_exp_race_uses_common_acceptance_and_redraws(data_dir, tmp_path):
         tmp_path,
         "--radii",
         "0.1",
+        "--radii",
         "1.0",
         "--iterations",
         "2",
@@ -370,7 +353,7 @@ def test_exp_race_uses_common_acceptance_and_redraws(data_dir, tmp_path):
     expected = (report.max_excess <= 1e-8) & (report.duality_gap.abs() <= 1e-8)
     assert (report.accepted == expected).all()
     for r in (0.1, 1.0):
-        trace = read_csv(tmp_path / f"radius_{r}" / "trace.csv")
+        trace = read_trace(tmp_path / f"radius_{r}" / "trace.csv")
         assert tuple(trace.columns) == TRACE_COLUMNS
         assert set(trace.method) == {"Clarabel", "L-BFGS-B", "Newton", "NPG-PD", "ADMM"}
     _check_redraw("exp-race", tmp_path, "exp_race.png")

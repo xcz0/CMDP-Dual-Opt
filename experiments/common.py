@@ -1,25 +1,33 @@
 """Shared Typer CLI options, validators, metadata builders, and artifact I/O."""
 
-import inspect
 import json
 import platform
-import sys
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Annotated, Any, get_type_hints
+from typing import Annotated, Any
 
 import numpy as np
 import pandas as pd
 import scipy
 import typer
-from typer.main import get_command
 
 from icu_sepsis_cmdp.data import LoadedSepsisModel, load_model
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
 type TableInput = pd.DataFrame | Sequence[Mapping[str, Any]]
+
+TRACE_DTYPES: dict[Hashable, str] = {column: "float64" for column in TRACE_COLUMNS}
+TRACE_DTYPES.update(
+    problem="string",
+    method="string",
+    variant="string",
+    iteration="int64",
+    updates="int64",
+    evaluations="int64",
+    feasible="bool",
+)
 
 
 def finite_float(value: float) -> float:
@@ -37,8 +45,10 @@ def nonnegative_float(value: float) -> float:
 
 
 def nonnegative_float_list(values: list[float] | None) -> list[float] | None:
-    """Normalize an optional multi-value float option and enforce nonnegativity."""
-    return [nonnegative_float(v) for v in values] if values else None
+    """Validate each occurrence of a repeated nonnegative option."""
+    for value in values or ():
+        nonnegative_float(value)
+    return values
 
 
 def require_undiscounted(gamma: float) -> None:
@@ -72,167 +82,16 @@ PlotOnlyOption = Annotated[
 ]
 
 
-def _model_options_template(
-    data_dir: Annotated[
-        Path, typer.Option(help="ICU-Sepsis CSV tables directory.")
-    ] = Path("data"),
-    out_dir: Annotated[
-        Path, typer.Option(help="Output directory for artifacts.")
-    ] = Path("results"),
-    gamma: FiniteFloatOption = 1.0,
-    tau_hard: FiniteFloatOption = 0.01,
-    tau_sofa: FiniteFloatOption = 10.0,
-    w_vp: NonNegativeFloatOption = 1.0,
-    w_iv: NonNegativeFloatOption = 0.5,
-) -> None: ...
-
-
-_MODEL_SIGNATURE = inspect.signature(_model_options_template)
-_MODEL_HINTS = get_type_hints(_model_options_template, include_extras=True)
-_MODEL_KEYS = tuple(_MODEL_SIGNATURE.parameters)
-
-
 @dataclass(frozen=True)
 class ModelOptions:
-    """Shared CLI data/output paths and tabular ICU-Sepsis hyperparameters."""
+    """Input directory and model parameters shared by all commands."""
 
-    data_dir: Path = Path("data")
-    out_dir: Path = Path("results")
-    gamma: float = 1.0
-    tau_hard: float = 0.01
-    tau_sofa: float = 10.0
-    w_vp: float = 1.0
-    w_iv: float = 0.5
-    params: Mapping[str, Any] = field(default_factory=dict)
-
-
-def create_app(*, help: str | None = None) -> typer.Typer:
-    """Construct a CLI with the shared help flags and experiment options."""
-    return typer.Typer(
-        help=help,
-        context_settings={"help_option_names": ["-h", "--help"]},
-        add_completion=False,
-        pretty_exceptions_enable=False,
-    )
-
-
-def register_command(
-    app: typer.Typer,
-    fn: Callable[..., None],
-    *,
-    name: str | None = None,
-    default_out_dir: Path = Path("results"),
-) -> None:
-    """Bind shared ModelOptions flags onto `fn` and register it on `app`."""
-    cmd_sig = inspect.signature(fn)
-    cmd_hints = get_type_hints(fn, include_extras=True)
-    extra_names = tuple(cmd_sig.parameters)[1:]
-    model_params = [
-        param.replace(default=default_out_dir) if key == "out_dir" else param
-        for key, param in _MODEL_SIGNATURE.parameters.items()
-    ]
-
-    def cli_entry(**kwargs: Any) -> None:
-        opts = ModelOptions(
-            **{key: kwargs[key] for key in _MODEL_KEYS},
-            params=dict(kwargs),
-        )
-        fn(opts, **{key: kwargs[key] for key in extra_names})
-        setattr(app, "_cmd_completed", True)
-
-    cli_entry.__name__ = fn.__name__
-    cli_entry.__doc__ = fn.__doc__
-    cli_entry.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-        [*model_params, *(cmd_sig.parameters[k] for k in extra_names)],
-        return_annotation=None,
-    )
-    cli_entry.__annotations__ = {
-        **{k: _MODEL_HINTS[k] for k in _MODEL_KEYS},
-        **{k: cmd_hints[k] for k in extra_names},
-        "return": None,
-    }
-    (app.command() if name is None else app.command(name))(cli_entry)
-
-
-def _is_value_token(token: str) -> bool:
-    if token == "--":
-        return False
-    if not token.startswith("-") or token == "-":
-        return True
-    try:
-        float(token)
-        return True
-    except ValueError:
-        return False
-
-
-def _normalize_argv(argv: Sequence[str]) -> list[str]:
-    """Preserve path argument boundaries and frontier's multi-value option syntax."""
-    tokens, out, i = list(argv), [], 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == "--":
-            out.extend(tokens[i:])
-            break
-        if (
-            tok in ("--data-dir", "--out-dir")
-            and i + 1 < len(tokens)
-            and not _is_value_token(tokens[i + 1])
-        ):
-            # Leave the option bare so Typer emits its usual missing-argument error.
-            out.append(tok)
-            break
-        if tok == "--radii":
-            j = i + 1
-            while j < len(tokens) and _is_value_token(tokens[j]):
-                j += 1
-            if j > i + 2:
-                for val in tokens[i + 1 : j]:
-                    out.extend((tok, val))
-                i = j
-                continue
-        elif (
-            tok == "--target"
-            and i + 2 < len(tokens)
-            and _is_value_token(tokens[i + 1])
-            and _is_value_token(tokens[i + 2])
-        ):
-            out.extend((tok, f"{tokens[i + 1]} {tokens[i + 2]}"))
-            i += 3
-            continue
-        out.append(tok)
-        i += 1
-    return out
-
-
-def invoke_app(
-    app: typer.Typer,
-    argv: Sequence[str] | None = None,
-    *,
-    prog_name: str | None = None,
-) -> None:
-    """Execute a Typer app, returning normally on completion and exiting on errors/help."""
-    args = _normalize_argv(sys.argv[1:] if argv is None else argv)
-    setattr(app, "_cmd_completed", False)
-    try:
-        # Typer.__call__ installs a process-wide exception hook, even for help.
-        get_command(app).main(args=args, prog_name=prog_name)
-    except SystemExit as exc:
-        if exc.code in (None, 0) and getattr(app, "_cmd_completed", False):
-            return
-        raise
-
-
-def run_standalone(
-    fn: Callable[..., None],
-    argv: Sequence[str] | None = None,
-    *,
-    default_out_dir: Path = Path("results"),
-) -> None:
-    """Run a single experiment command as a standalone `python -m experiments.<mod>` CLI."""
-    standalone = create_app()
-    register_command(standalone, fn, default_out_dir=default_out_dir)
-    invoke_app(standalone, argv)
+    data_dir: Path
+    gamma: float
+    tau_hard: float
+    tau_sofa: float
+    w_vp: float
+    w_iv: float
 
 
 def read_model(opts: ModelOptions) -> LoadedSepsisModel:
@@ -251,8 +110,8 @@ def run_config(
     opts: ModelOptions, *, with_clarabel: bool = False, **extra: Any
 ) -> dict[str, Any]:
     """Serialize CLI options and runtime library versions for reproducibility."""
-    raw = opts.params or {key: getattr(opts, key) for key in _MODEL_KEYS}
-    serialized = {k: str(v) if isinstance(v, Path) else v for k, v in raw.items()}
+    options = asdict(opts) | extra
+    serialized = {k: str(v) if isinstance(v, Path) else v for k, v in options.items()}
     metadata: dict[str, Any] = {
         **serialized,
         "python": platform.python_version(),
@@ -262,50 +121,44 @@ def run_config(
     }
     if with_clarabel:
         metadata["clarabel"] = package_version("clarabel")
-    metadata.update(extra)
     return metadata
 
 
-def to_dataframe(
-    rows: TableInput,
-    *,
-    columns: Sequence[str] | None = None,
-) -> pd.DataFrame:
-    """Convert a DataFrame or sequence of row mappings into a DataFrame."""
-    if columns is None:
-        return rows.copy() if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
-    col_list = list(columns)
-    allowed = set(col_list)
-    if isinstance(rows, pd.DataFrame):
-        extra = set(rows.columns) - allowed
-        if extra:
-            raise ValueError(f"Unexpected columns: {sorted(extra)}")
-        return rows.reindex(columns=col_list)
-    extra = {k for row in rows for k in row if k not in allowed}
-    if extra:
-        raise ValueError(f"Unexpected columns: {sorted(extra)}")
-    return pd.DataFrame(rows, columns=col_list)
-
-
-def write_csv(
-    path: Path,
-    rows: TableInput,
-    *,
-    columns: Sequence[str] | None = None,
-) -> None:
-    """Write a DataFrame or row mappings to a UTF-8 CSV file, creating parent directories."""
+def write_csv(path: Path, rows: TableInput) -> None:
+    """Write a DataFrame or row mappings to a UTF-8 CSV file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    to_dataframe(rows, columns=columns).to_csv(path, index=False, encoding="utf-8")
+    pd.DataFrame(rows).to_csv(path, index=False, encoding="utf-8")
+
+
+def trace_frame(rows: TableInput) -> pd.DataFrame:
+    """Build the typed checkpoint table, with NaN for inapplicable metrics."""
+    frame = pd.DataFrame(rows)
+    extra = frame.columns.difference(TRACE_COLUMNS)
+    if len(extra):
+        raise ValueError(f"Unexpected trace columns: {extra.tolist()}")
+    frame = frame.reindex(columns=list(TRACE_COLUMNS))
+    frame["feasible"] = frame["feasible"].astype("boolean").to_numpy(dtype=bool)
+    return frame.astype(TRACE_DTYPES)
 
 
 def write_trace(path: Path, rows: TableInput) -> None:
     """Write unified 32-column LP/EXP checkpoint trace rows to CSV."""
-    write_csv(path, rows, columns=TRACE_COLUMNS)
+    write_csv(path, trace_frame(rows))
 
 
-def read_csv(path: Path) -> pd.DataFrame:
+def read_trace(path: Path) -> pd.DataFrame:
+    """Read a current checkpoint CSV with the same dtypes as the in-memory trace."""
+    frame = read_csv(path, dtype=TRACE_DTYPES)
+    if tuple(frame.columns) != TRACE_COLUMNS:
+        raise ValueError(f"{path} does not have the current checkpoint columns")
+    return frame
+
+
+def read_csv(
+    path: Path, *, dtype: Mapping[Hashable, str] | None = None
+) -> pd.DataFrame:
     """Read a UTF-8 CSV table into a pandas DataFrame."""
-    return pd.read_csv(path, encoding="utf-8")
+    return pd.read_csv(path, dtype=dtype, encoding="utf-8")
 
 
 def write_json(path: Path, data: Any) -> None:

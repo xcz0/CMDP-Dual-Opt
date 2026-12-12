@@ -14,7 +14,7 @@ from matplotlib.patches import Rectangle
 
 from .._types import PathLike
 from ..solvers import FEASIBILITY_TOL
-from .data import ClinicalTrace, TableInput, prepare_clinical_trace
+from .data import ClinicalTrace, prepare_clinical_trace
 from .pareto import plot_pareto
 from .theme import (
     LOG_FLOOR,
@@ -60,7 +60,7 @@ def _draw_series_lines(
     """Plot ordered deterministic series without x-axis sorting or statistical aggregation."""
     handles: list[Artist] = []
     labels: list[str] = []
-    if data.empty or x not in data.columns or y not in data.columns:
+    if data.empty:
         return handles, labels
 
     for name in names:
@@ -106,7 +106,7 @@ def _convergence_figure(trace: ClinicalTrace, optimum: float) -> Figure:
 
     handles: list[Artist] = []
     labels: list[str] = []
-    has_time = "core_s" in data.columns and bool(data["core_s"].notna().any())
+    has_time = bool(data["core_s"].notna().any())
 
     for row_idx, (paradigm_key, paradigm_title, names) in enumerate(strata):
         sub = data.loc[data["paradigm"] == paradigm_key]
@@ -398,13 +398,7 @@ def _gap_figure(trace: ClinicalTrace) -> Figure:
     policy_gap, dual_error = fig.subplots(1, 2)
     frame = trace.frame
 
-    feasible = (
-        np.maximum(
-            frame["violation1"].to_numpy(dtype=float),
-            frame["violation2"].to_numpy(dtype=float),
-        )
-        <= FEASIBILITY_TOL
-    )
+    feasible = frame["feasible"].to_numpy()
     signed = frame["duality_gap"].to_numpy(dtype=float)
     data = frame.assign(
         certified_gap=np.where(
@@ -488,7 +482,7 @@ def _gap_figure(trace: ClinicalTrace) -> Figure:
 
 
 def plot_dual_phase(
-    trace_rows: TableInput,
+    trace_rows: pd.DataFrame,
     ref: Mapping[str, Any],
     out_dir: PathLike,
 ) -> Path:
@@ -499,7 +493,7 @@ def plot_dual_phase(
 
 
 def plot_benchmark(
-    trace_rows: TableInput,
+    trace_rows: pd.DataFrame,
     ref: Mapping[str, Any],
     out_dir: PathLike,
     *,

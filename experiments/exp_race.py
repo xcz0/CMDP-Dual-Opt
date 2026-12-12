@@ -29,7 +29,6 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    run_standalone,
     write_csv,
     write_json,
     write_trace,
@@ -76,6 +75,11 @@ def _measure(
         method=method,
         status=result.status,
         accepted=False,
+        first_iteration=None,
+        first_core_s=np.nan,
+        first_elapsed_s=np.nan,
+        duality_gap=np.nan,
+        max_excess=np.nan,
         iterations=result.diagnostics.get("iterations"),
         elapsed_s=wall,
         core_s=result.diagnostics.get("solve_time_s"),
@@ -131,10 +135,12 @@ def _measure(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = DEFAULT_OUT_DIR,
     budget_factor: BudgetFactorOption = 0.9,
     radii: Annotated[
-        list[float] | None, typer.Option(help="Positive KL radii in nats.")
+        list[float] | None,
+        typer.Option(help="Positive KL radius in nats. Repeat for multiple radii."),
     ] = None,
     iterations: PositiveIntOption = 5000,
     admm_iterations: PositiveIntOption = 20_000,
@@ -142,9 +148,9 @@ def run(
     plot_only: PlotOnlyOption = False,
 ) -> None:
     """Compare Clarabel, two three-price solvers, NPG-PD and ADMM at matched accuracy."""
-    out = opts.out_dir
+    opts: ModelOptions = ctx.obj
     if plot_only:
-        plot_exp_race(read_csv(out / "summary.csv"), out)
+        plot_exp_race(read_csv(out_dir / "summary.csv"), out_dir)
         return
     require_undiscounted(opts.gamma)
     selected = list(dict.fromkeys(radii or RADII))
@@ -186,22 +192,23 @@ def run(
                     reward_error=row["reward"] - reference,
                     dual_suboptimality=row["dual_value"] - reference,
                 )
-        write_trace(out / f"radius_{radius!s}" / "trace.csv", traces)
+        write_trace(out_dir / f"radius_{radius!s}" / "trace.csv", traces)
         summaries.extend(endpoints)
-        write_csv(out / "summary.csv", summaries)
+        write_csv(out_dir / "summary.csv", summaries)
     write_json(
-        out / "benchmark.json",
+        out_dir / "benchmark.json",
         run_config(
             opts,
             with_clarabel=True,
+            out_dir=out_dir,
+            budget_factor=budget_factor,
+            iterations=iterations,
+            admm_iterations=admm_iterations,
+            log_every=log_every,
             radii=selected,
             clinical_budgets=budgets,
             tolerance=exp.REFERENCE_TOL,
             openblas_num_threads=os.getenv("OPENBLAS_NUM_THREADS"),
         ),
     )
-    plot_exp_race(read_csv(out / "summary.csv"), out)
-
-
-if __name__ == "__main__":
-    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)
+    plot_exp_race(read_csv(out_dir / "summary.csv"), out_dir)

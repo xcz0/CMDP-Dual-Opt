@@ -1,8 +1,10 @@
 """Profile LP mixing states and compare safety thresholds and exposure weights."""
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import typer
 
 from icu_sepsis_cmdp.analysis import mixing_state_profiles
 from icu_sepsis_cmdp.core import evaluate
@@ -22,7 +24,6 @@ from .common import (
     BudgetFactorOption,
     ModelOptions,
     run_config,
-    run_standalone,
     write_csv,
     write_json,
 )
@@ -70,10 +71,12 @@ def _sensitivity_row(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = Path("results"),
     budget_factor: BudgetFactorOption = 0.9,
 ) -> None:
     """Profile LP mixing states and compare safety thresholds and exposure weights."""
+    opts: ModelOptions = ctx.obj
     tables = load_tables(opts.data_dir)
     base_kwargs = dict(gamma=opts.gamma, tau_sofa=opts.tau_sofa)
     loaded = build_model(
@@ -92,7 +95,7 @@ def run(
 
     sofa, mean_bp, lactate = clinical_features(opts.data_dir, model.n)
     write_csv(
-        opts.out_dir / "state_profiles.csv",
+        out_dir / "state_profiles.csv",
         mixing_state_profiles(model, ref, sofa, mean_bp, lactate),
     )
 
@@ -158,11 +161,11 @@ def run(
             _sensitivity_row(variant, expert, budgets, result, "weight", "relative")
         )
 
-    write_csv(opts.out_dir / "sensitivity.csv", rows)
+    write_csv(out_dir / "sensitivity.csv", rows)
     write_json(
-        opts.out_dir / "sensitivity_config.json",
+        out_dir / "sensitivity_config.json",
         dict(
-            config=run_config(opts),
+            config=run_config(opts, out_dir=out_dir, budget_factor=budget_factor),
             feature_source=FEATURE_SOURCE,
             feature_columns_zero_based=dict(
                 mean_bp=CLUSTER_MBP_COLUMN,
@@ -170,7 +173,3 @@ def run(
             ),
         ),
     )
-
-
-if __name__ == "__main__":
-    run_standalone(run)

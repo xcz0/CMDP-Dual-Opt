@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from matplotlib import colormaps, colors
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
@@ -13,7 +14,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from .._types import PathLike
-from .data import ParetoGrid, TableInput, prepare_pareto_grid
+from .data import ParetoGrid, prepare_pareto_grid
 from .theme import (
     PALETTE,
     figure_legend,
@@ -382,8 +383,8 @@ def _overlay_baselines_and_primary(
 
 
 def plot_pareto(
-    rows: TableInput,
-    baselines: TableInput,
+    rows: pd.DataFrame,
+    baselines: pd.DataFrame,
     out_dir: PathLike,
     *,
     formats: Sequence[str] = ("png",),

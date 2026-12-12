@@ -89,13 +89,14 @@ flowchart LR
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 保存各变体的收益、临床代价和可选 KL，`solutions` 在指定里程碑及末步保存解；可选字段 `input_prices` 记录生成该步策略所用的更新前价格，供机制内层误差诊断使用。轨迹认证按变体生成 32 列实验表。
 
 ### 4. 绘图层（`plotting/`：`theme.py`、`data.py`、`clinical.py`、`pareto.py`、`trajectory.py`、`frontier.py`、`stability.py`）
-通过 `plotting/__init__.py` 导出以下五套科研图表渲染入口（均同时接受 `pandas.DataFrame`、行字典序列与历史 `--plot-only` CSV Schema），在隔离式 `publication_context()`（STIX 衬线字体 + STIX 数学排版、Okabe–Ito 色盲安全语义调色板、零全局 `rcParams` 污染）下默认输出 300 DPI 白底 PNG（并支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF）：
-- `theme.py` & `data.py`：提供期刊排版上下文、语义序列样式表 `SeriesStyle`、非负钳制与稀疏对数刻度 `symlog` 坐标器、可行域着色带、子图 `(a)(b)` 编号，以及纯函数数据规整与历史列兼容层。
+通过 `plotting/__init__.py` 导出科研图表渲染入口，接收符合当前实验输出结构的 `pandas.DataFrame`。图表在隔离式 `publication_context()` 下默认输出 300 DPI 白底 PNG，支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF。
+
+- `theme.py` 与 `data.py` 提供期刊排版上下文、语义序列样式表 `SeriesStyle`、稀疏对数刻度 `symlog` 坐标器、可行域着色带，以及绘图所用的数据筛选和分组。
 - `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分层的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
 - `plot_pareto`（`pareto.py`）：百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
 - `plot_exp_benchmark`（`trajectory.py`）：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），基于显式 `GridSpec` 保证 5 面板非对称网格的横纵刻度与对偶价格符号完整呈现。
 - `plot_exp_race`（`trajectory.py`）从竞速汇总表绘制首次通过验收的核心耗时与末次误差。
-- `plot_kl_frontier`（`frontier.py`）：带 `0–1.1 nat` 低 KL 内嵌放大视窗（按精确 `min_feasible_kl` 标出 $[0, d_{\mathrm{KL}}^{\min}]$ 不可行域与边界点，兼容无该字段的历史 `summary.json`）与弦参考线的轨迹 KL 前沿图（`frontier.png`），以及解码 `(IV, VP)` 临床剂量等级的状态 187/648 动作分配与演化图（`state_actions.png`）。
+- `plot_kl_frontier`（`frontier.py`）绘制轨迹 KL 前沿及 0–1.1 nat 放大视窗（`frontier.png`），并按 `(IV, VP)` 临床剂量等级绘制状态 187/648 的动作分配与演化（`state_actions.png`）。放大视窗使用精确 `min_feasible_kl` 标出可行性边界。
 - `plot_spectrum`（`stability.py`）：接收 `stability` 输出的局部谱数据表，按方法族绘制步长与正则强度的单因素局部谱半径扫描图（`spectrum.png`）；退火面板默认采用末步冻结温度，其余冻结点保留在 `spectrum.csv` 中。
 
 ---
@@ -104,11 +105,11 @@ flowchart LR
 
 ### 1. 模块分工
 
-通过 `uv run python -m experiments <command>` 统一分派全部 9 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
+通过 `uv run python -m experiments [模型选项] <command> [实验选项]` 调用全部 9 个实验子命令。
 
 | 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
-| `__main__.py` / `common.py` | CLI 与 I/O | 基于 Typer 的顶层子命令注册与独立入口封装、共享模型配置 `ModelOptions` 与参数校验、运行环境元数据与基于 Pandas 的 CSV（`read_csv -> DataFrame`、`write_csv`、`write_trace`、`to_dataframe`）及 JSON/NPZ 读写 |
+| `__main__.py` / `common.py` | CLI 与 I/O | 顶层 Typer 回调创建 `ModelOptions`，各子命令直接声明实验参数并记录运行配置。共有轨迹通过 `trace_frame`、`write_trace` 和 `read_trace` 使用统一的列顺序及类型。 |
 | `audit.py`（`audit`） | CLI 子命令 | 审计模型并输出 `audit.json`、`baselines.csv`、`budget_probe.csv` |
 | `clinical.py`（`clinical`） | CLI 子命令 | 双临床预算 LP 求解器对照、ADMM 6 点罚参数扫描（`--admm-penalty-scan`）、平台复查、三次重复中位数计时、最佳可行 NPG 归档与 `--plot-only` |
 | `pareto.py`（`pareto`） | CLI 子命令 | 基于 Joblib（`loky` 后端，显式限制子进程 BLAS 单线程）多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
@@ -122,6 +123,7 @@ flowchart LR
 ### 2. 核心输出文件 Schema
 
 - **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/equal_evaluations/trace.csv`、`results/trajectory_benchmark/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
+  - `problem`、`method`、`variant` 为字符串，三项计数为 64 位整数，`feasible` 为布尔值，其他列为双精度浮点数。重绘时按相同类型读取。
   - 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
   - 指标列：`reward`、`reward_error`（策略收益减参考最优收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（全部适用预算偏差 $\le10^{-8}$，表示数值验收）。
   - 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求固定价格对偶值所用非负投影价格）、`dual_value`、`duality_gap`（有符号数值间隙，不保证严格上界）、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。残差停机与恢复策略预算验收应分别报告。

@@ -55,6 +55,8 @@
 
 ### 1. 模型与实验预算默认值
 
+模型选项位于子命令之前，输出目录及其余实验选项位于子命令之后。自定义前沿目标用 `--target-a STATE ACTION` 与 `--target-b STATE ACTION`，每个自定义扫描半径用一次 `--radii`。
+
 | 参数 | CLI 选项 | 默认值 | 说明 |
 |---|---|---|---|
 | 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 默认 `results/trajectory_benchmark`，`frontier` 默认 `results/kl_frontier`，`stability` 默认 `results/stability` |

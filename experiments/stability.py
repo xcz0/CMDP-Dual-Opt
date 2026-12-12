@@ -7,6 +7,7 @@ from typing import Any, TypedDict, cast
 from joblib import Parallel, delayed, parallel_config
 import numpy as np
 from scipy.special import entr
+import typer
 
 from icu_sepsis_cmdp.plotting import plot_spectrum
 
@@ -31,19 +32,18 @@ from icu_sepsis_cmdp.solvers.exp.certificates import refine_prices
 from icu_sepsis_cmdp.solvers.lp import regularized
 
 from .common import (
-    ModelOptions,
     BudgetFactorOption,
     KlBudgetOption,
+    ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_model,
     read_csv,
+    read_model,
     require_undiscounted,
     run_config,
-    write_trace,
     write_csv,
     write_json,
-    run_standalone,
+    write_trace,
 )
 
 DEFAULT_OUT_DIR = Path("results/stability")
@@ -187,7 +187,8 @@ def run_case(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = DEFAULT_OUT_DIR,
     budget_factor: BudgetFactorOption = 0.9,
     kl_budget: KlBudgetOption = 1.0,
     iterations: PositiveIntOption = 5000,
@@ -196,10 +197,10 @@ def run(
     plot_only: PlotOnlyOption = False,
 ) -> None:
     """Compare matched LP, entropy, fixed KL, and learned KL updates and their local spectra."""
+    opts: ModelOptions = ctx.obj
 
-    out = opts.out_dir
     if plot_only:
-        plot_spectrum(read_csv(out / "spectrum.csv"), out)
+        plot_spectrum(read_csv(out_dir / "spectrum.csv"), out_dir)
         return
     require_undiscounted(opts.gamma)
     model = regularized.support_model(read_model(opts).model)
@@ -231,10 +232,11 @@ def run(
         for sol in (clinical, ref)
     ]
     write_json(
-        out / "config.json",
+        out_dir / "config.json",
         run_config(
             opts,
             with_clarabel=True,
+            out_dir=out_dir,
             budgets=limits,
             budget_factor=budget_factor,
             kl_budget=kl_budget,
@@ -260,16 +262,12 @@ def run(
             for c in cases
         )
     runs = cast(list[CaseResult], results)
-    write_trace(out / "trace.csv", [r for rows, _, _ in runs for r in rows])
+    write_trace(out_dir / "trace.csv", [r for rows, _, _ in runs for r in rows])
     write_csv(
-        out / "mechanisms.csv",
+        out_dir / "mechanisms.csv",
         [r for _, diagnostics, _ in runs for r in diagnostics],
     )
-    write_csv(out / "tail.csv", [summary for _, _, summary in runs])
+    write_csv(out_dir / "tail.csv", [summary for _, _, summary in runs])
     spectra = equilibrium_spectra(model, limits, clinical, ref, cases, iterations)
-    write_csv(out / "spectrum.csv", spectra)
-    plot_spectrum(read_csv(out / "spectrum.csv"), out)
-
-
-if __name__ == "__main__":
-    run_standalone(run, default_out_dir=DEFAULT_OUT_DIR)
+    write_csv(out_dir / "spectrum.csv", spectra)
+    plot_spectrum(read_csv(out_dir / "spectrum.csv"), out_dir)

@@ -14,7 +14,7 @@ from matplotlib.lines import Line2D
 
 from .._types import PathLike
 from ..solvers import FEASIBILITY_TOL
-from .data import EXP_METHODS, TableInput, prepare_exp_trace
+from .data import EXP_METHODS, prepare_exp_trace
 from .frontier import plot_kl_frontier
 from .theme import (
     PALETTE,
@@ -94,16 +94,11 @@ def _render_exp_benchmark_figure(
     gs = fig.add_gridspec(nrows, 2)
 
     by_problem = {
-        problem: (
-            last_df.loc[last_df["problem"] == problem]
-            if not last_df.empty and "problem" in last_df.columns
-            else pd.DataFrame()
-        )
-        for problem in ("LP", "EXP")
+        problem: last_df.loc[last_df["problem"] == problem] for problem in ("LP", "EXP")
     }
     max_updates = (
         float(last_df["updates"].to_numpy(dtype=float).max())
-        if not last_df.empty and "updates" in last_df.columns
+        if not last_df.empty
         else 50.0
     )
 
@@ -132,11 +127,8 @@ def _render_exp_benchmark_figure(
         row_values_list: list[np.ndarray] = []
         for problem in row_axes:
             prob_df = by_problem[problem]
-            if not prob_df.empty and field in prob_df.columns:
-                vals = np.asarray(
-                    pd.to_numeric(prob_df[field], errors="coerce"),
-                    dtype=float,
-                )
+            if not prob_df.empty:
+                vals = prob_df[field].to_numpy(dtype=float)
                 row_values_list.append(vals[np.isfinite(vals)])
         combined_vals = (
             np.concatenate(row_values_list)
@@ -152,7 +144,7 @@ def _render_exp_benchmark_figure(
                 else []
             )
 
-            if present_methods and field in prob_df.columns:
+            if present_methods:
                 for method in present_methods:
                     sub = prob_df.loc[prob_df["method"] == method]
                     if sub.empty:
@@ -174,7 +166,7 @@ def _render_exp_benchmark_figure(
                     handles.append(Line2D([0], [0], color=color, lw=1.5))
                     labels.append(method)
 
-                    if spec.kind == "gap" and "feasible" in sub.columns:
+                    if spec.kind == "gap":
                         feas = sub.loc[sub["feasible"]]
                         if not feas.empty:
                             has_feasible_dots = True
@@ -188,7 +180,7 @@ def _render_exp_benchmark_figure(
                                 zorder=5,
                             )
             else:
-                status = str(references.get(problem, {}).get("status", "unavailable"))
+                status = references[problem]["status"]
                 ax.text(
                     0.5,
                     0.5,
@@ -200,7 +192,7 @@ def _render_exp_benchmark_figure(
                 )
 
             if spec.kind == "multipliers":
-                prices = references.get(problem, {}).get("prices")
+                prices = references[problem]["prices"]
                 if prices is not None and row_idx < len(prices):
                     has_reference_line = True
                     ax.axhline(
@@ -279,7 +271,7 @@ def _render_exp_benchmark_figure(
 
 
 def plot_exp_benchmark(
-    rows: TableInput,
+    rows: pd.DataFrame,
     references: Mapping[str, Mapping[str, Any]],
     out_dir: PathLike,
     *,
@@ -314,7 +306,7 @@ def plot_exp_race(summary: pd.DataFrame, out_dir: PathLike) -> Path:
         }
         for method, (color, marker) in styles.items():
             group = summary.loc[summary["method"] == method].sort_values("radius")
-            hit = group.get("first_core_s", pd.Series(np.nan, index=group.index))
+            hit = group["first_core_s"]
             timing.plot(
                 group["radius"], hit, marker=marker, ms=4, color=color, label=method
             )

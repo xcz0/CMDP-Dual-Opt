@@ -1,12 +1,13 @@
 """Compute the constrained survival surface on a two-budget Pareto grid."""
 
-from collections.abc import Mapping, Sequence
 from itertools import product
+from pathlib import Path
 from typing import Any
 
 from joblib import Parallel, delayed, parallel_config
 import numpy as np
 import pandas as pd
+import typer
 
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
 from icu_sepsis_cmdp.core import Model
@@ -19,13 +20,21 @@ from .common import (
     read_csv,
     read_model,
     run_config,
-    run_standalone,
-    to_dataframe,
     write_csv,
     write_json,
 )
 
 GridPoint = tuple[float, float, float, float]
+PARETO_COLUMNS = (
+    "factor1",
+    "factor2",
+    "d1",
+    "d2",
+    "status",
+    "reward",
+    "lambda1",
+    "lambda2",
+)
 
 
 def _solve_point(model: Model, point: GridPoint) -> dict[str, Any]:
@@ -33,19 +42,12 @@ def _solve_point(model: Model, point: GridPoint) -> dict[str, Any]:
     return dict(factor1=f1, factor2=f2, **solve_lp_budget_point(model, [d1, d2]))
 
 
-def check_monotonicity(rows: pd.DataFrame | Sequence[Mapping[str, Any]]) -> None:
+def check_monotonicity(frame: pd.DataFrame) -> None:
     """Verify that relaxing both clinical budgets never reduces LP survival."""
-    frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
-    if frame.empty:
-        return
-    d1 = np.asarray(pd.to_numeric(frame["d1"], errors="raise"), dtype=float)
-    d2 = np.asarray(pd.to_numeric(frame["d2"], errors="raise"), dtype=float)
-    optimal = np.asarray(frame["status"] == "optimal", dtype=bool)
-    reward = (
-        np.asarray(pd.to_numeric(frame["reward"], errors="coerce"), dtype=float)
-        if "reward" in frame.columns
-        else np.full(len(frame), np.nan, dtype=float)
-    )
+    d1 = frame["d1"].to_numpy(dtype=float)
+    d2 = frame["d2"].to_numpy(dtype=float)
+    optimal = (frame["status"] == "optimal").to_numpy()
+    reward = frame["reward"].to_numpy(dtype=float)
     relaxed = (d1[None, :] >= d1[:, None]) & (d2[None, :] >= d2[:, None])
     bad = (
         optimal[:, None]
@@ -60,15 +62,17 @@ def check_monotonicity(rows: pd.DataFrame | Sequence[Mapping[str, Any]]) -> None
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = Path("results"),
     jobs: PositiveIntOption = 1,
     plot_only: PlotOnlyOption = False,
 ) -> None:
     """Compute the constrained survival surface on a two-budget grid."""
-    path = opts.out_dir / "pareto.csv"
-    base_path = opts.out_dir / "pareto_baselines.csv"
+    opts: ModelOptions = ctx.obj
+    path = out_dir / "pareto.csv"
+    base_path = out_dir / "pareto_baselines.csv"
     if plot_only:
-        plot_pareto(read_csv(path), read_csv(base_path), opts.out_dir)
+        plot_pareto(read_csv(path), read_csv(base_path), out_dir)
         return
 
     loaded = read_model(opts)
@@ -85,16 +89,14 @@ def run(
         parallel_rows = Parallel(n_jobs=worker_count)(
             delayed(_solve_point)(model, point) for point in points
         )
-    rows: list[dict[str, Any]] = [row for row in parallel_rows if row is not None]
-
-    pareto_df = to_dataframe(rows).sort_values(["d1", "d2"], ignore_index=True)
-    baselines_df = to_dataframe(baselines)
+    pareto_df = pd.DataFrame(parallel_rows, columns=PARETO_COLUMNS).sort_values(
+        ["d1", "d2"], ignore_index=True
+    )
+    baselines_df = pd.DataFrame(baselines)
     check_monotonicity(pareto_df)
     write_csv(path, pareto_df)
     write_csv(base_path, baselines_df)
-    write_json(opts.out_dir / "pareto_config.json", run_config(opts))
-    plot_pareto(pareto_df, baselines_df, opts.out_dir)
-
-
-if __name__ == "__main__":
-    run_standalone(run)
+    write_json(
+        out_dir / "pareto_config.json", run_config(opts, out_dir=out_dir, jobs=jobs)
+    )
+    plot_pareto(pareto_df, baselines_df, out_dir)

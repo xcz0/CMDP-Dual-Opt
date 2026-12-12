@@ -4,6 +4,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from math import lcm
 import os
+from pathlib import Path
 import platform
 from statistics import median
 from time import perf_counter
@@ -21,7 +22,6 @@ from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     METRICS,
     TIMING_FIELDS,
-    TRACE_COLUMNS,
     Checkpoint,
     SolverResult,
     archive_label,
@@ -36,12 +36,11 @@ from .common import (
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_csv,
     read_json,
     read_model,
+    read_trace,
     run_config,
-    run_standalone,
-    to_dataframe,
+    trace_frame,
     write_csv,
     write_json,
     write_npz,
@@ -407,11 +406,11 @@ def _best_feasible_npg(
     """Replay the highest-reward feasible logged NPG checkpoint."""
     if trace.empty or not npg_params:
         return None, None
-    feasible = trace["feasible"].fillna(False).astype(bool)
+    feasible = trace["feasible"]
     candidates = trace.loc[trace["method"].isin(npg_params) & feasible]
     if candidates.empty:
         return None, None
-    best = candidates.loc[candidates["reward"].astype(float).idxmax()]
+    best = candidates.loc[candidates["reward"].idxmax()]
     method = str(best["method"])
     variant = str(best["variant"])
     step = int(best["iteration"])
@@ -447,7 +446,8 @@ def _best_feasible_npg(
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = Path("results"),
     iterations: Annotated[
         int, typer.Option(min=1, help="Maximum natural-gradient updates.")
     ] = 5000,
@@ -480,7 +480,8 @@ def run(
     ] = None,
 ) -> None:
     """Compare exact and iterative solvers under two clinical cost budgets."""
-    out = opts.out_dir
+    opts: ModelOptions = ctx.obj
+    out = out_dir
     if evaluation_budget is not None:
         out = out / "equal_evaluations"
     if evaluation_budget is not None and admm_penalty_scan:
@@ -489,8 +490,8 @@ def run(
         )
     if plot_only:
         metadata = read_json(out / "benchmark.json")
-        trace = read_csv(out / "trace.csv")
-        if metadata.get("config", {}).get("evaluation_budget") is not None:
+        trace = read_trace(out / "trace.csv")
+        if metadata["config"]["evaluation_budget"] is not None:
             plot_dual_phase(trace, metadata["reference"], out)
         else:
             plot_benchmark(trace, metadata["reference"], out)
@@ -523,7 +524,19 @@ def run(
 
     ref, reference, lp_summary, lp_runs = _run_reference(model, budgets, repeats)
     audit: dict[str, Any] = dict(
-        config=run_config(opts),
+        config=run_config(
+            opts,
+            out_dir=out_dir,
+            iterations=iterations,
+            inner_steps=inner_steps,
+            admm_iterations=admm_iterations,
+            log_every=log_every,
+            admm_log_every=admm_log_every,
+            repeats=repeats,
+            budget_factor=budget_factor,
+            admm_penalty_scan=admm_penalty_scan,
+            evaluation_budget=evaluation_budget,
+        ),
         budgets=budgets,
         reference=reference,
         model_load_s=load_s,
@@ -549,7 +562,7 @@ def run(
         write_trace(out / "trace.csv", rows)
         write_csv(out / "summary.csv", matched_summary)
         write_json(out / "benchmark.json", audit)
-        plot_dual_phase(rows, reference, out)
+        plot_dual_phase(trace_frame(rows), reference, out)
         return
 
     summary: list[dict[str, Any]] = [lp_summary]
@@ -575,7 +588,7 @@ def run(
         if iterations == 5000:
             pending_methods.extend(plateau_controls(name, solver, params, points))
 
-    trace_df = to_dataframe(rows, columns=TRACE_COLUMNS)
+    trace_df = trace_frame(rows)
     best, audit["best_feasible_npg"] = _best_feasible_npg(
         model, budgets, trace_df, npg_params
     )
@@ -583,7 +596,7 @@ def run(
         policies["best_feasible_npg"] = best
 
     write_trace(out / "trace.csv", trace_df)
-    summary_df = to_dataframe(summary)
+    summary_df = pd.DataFrame(summary)
     summary_df["algorithm"] = [
         archive_label(str(m), str(v))
         for m, v in zip(summary_df["method"], summary_df["variant"], strict=True)
@@ -593,7 +606,3 @@ def run(
     write_json(out / "benchmark.json", audit)
     write_npz(out / "policies.npz", policies)
     plot_benchmark(trace_df, reference, out)
-
-
-if __name__ == "__main__":
-    run_standalone(run)

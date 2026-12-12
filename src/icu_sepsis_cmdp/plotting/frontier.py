@@ -14,10 +14,8 @@ from matplotlib.patches import Patch
 
 from .._types import PathLike
 from .data import (
-    TableInput,
     format_action_tick,
     prepare_frontier_frame,
-    prepare_profiles_frame,
 )
 from .theme import (
     PALETTE,
@@ -55,15 +53,10 @@ def _render_low_kl_inset(
         spine.set_edgecolor("#94A3B8")
         spine.set_linewidth(0.65)
 
-    min_kl_info = summary.get("min_feasible_kl")
+    min_kl_info = summary["min_feasible_kl"]
     exact_min_kl: float | None = None
     exact_min_surv: float | None = None
-    if (
-        isinstance(min_kl_info, Mapping)
-        and min_kl_info.get("status") == "optimal"
-        and min_kl_info.get("trajectory_kl") not in (None, "Infinity")
-        and min_kl_info.get("reward") is not None
-    ):
+    if min_kl_info["status"] == "optimal":
         exact_min_kl = float(min_kl_info["trajectory_kl"])
         exact_min_surv = 100.0 * float(min_kl_info["reward"])
 
@@ -129,18 +122,17 @@ def _render_low_kl_inset(
         zorder=3,
     )
 
-    doc = summary.get("safe_doctor")
-    if doc is not None and doc.get("trajectory_kl") is not None:
-        inset.scatter(
-            float(doc["trajectory_kl"]),
-            100.0 * float(doc["reward"]),
-            marker="X",
-            s=52,
-            color=PALETTE["doctor"],
-            edgecolors="#111827",
-            linewidths=0.6,
-            zorder=5,
-        )
+    doc = summary["safe_doctor"]
+    inset.scatter(
+        float(doc["trajectory_kl"]),
+        100.0 * float(doc["reward"]),
+        marker="X",
+        s=52,
+        color=PALETTE["doctor"],
+        edgecolors="#111827",
+        linewidths=0.6,
+        zorder=5,
+    )
 
     one_nat = low_df.loc[np.isclose(low_df["kl_budget"].to_numpy(dtype=float), 1.0)]
     if not one_nat.empty:
@@ -160,8 +152,7 @@ def _render_low_kl_inset(
     y_min = float(low_surv.min())
     if exact_min_surv is not None:
         y_min = min(y_min, exact_min_surv)
-    if doc is not None and doc.get("reward") is not None:
-        y_min = min(y_min, 100.0 * float(doc["reward"]))
+    y_min = min(y_min, 100.0 * float(doc["reward"]))
     y_max = float(low_surv.max())
     y_pad = max((y_max - y_min) * 0.14, 0.25)
 
@@ -222,33 +213,32 @@ def _frontier_figure(
         )
         labels.append("Feasible EXP frontier")
 
-    doc = summary.get("safe_doctor")
-    if doc is not None and doc.get("trajectory_kl") is not None:
-        ax.scatter(
-            float(doc["trajectory_kl"]),
-            100.0 * float(doc["reward"]),
+    doc = summary["safe_doctor"]
+    ax.scatter(
+        float(doc["trajectory_kl"]),
+        100.0 * float(doc["reward"]),
+        marker="X",
+        s=76,
+        color=PALETTE["doctor"],
+        edgecolors="#111827",
+        linewidths=0.7,
+        zorder=6,
+    )
+    handles.append(
+        Line2D(
+            [0],
+            [0],
             marker="X",
-            s=76,
-            color=PALETTE["doctor"],
-            edgecolors="#111827",
-            linewidths=0.7,
-            zorder=6,
+            linestyle="none",
+            markerfacecolor=PALETTE["doctor"],
+            markeredgecolor="#111827",
+            markeredgewidth=0.7,
+            markersize=7.4,
         )
-        handles.append(
-            Line2D(
-                [0],
-                [0],
-                marker="X",
-                linestyle="none",
-                markerfacecolor=PALETTE["doctor"],
-                markeredgecolor="#111827",
-                markeredgewidth=0.7,
-                markersize=7.4,
-            )
-        )
-        labels.append(r"Safe clinician ($\pi_0$)")
+    )
+    labels.append(r"Safe clinician ($\pi_0$)")
 
-    candidate = summary.get("knee_refined")
+    candidate = summary["knee_refined"]
     knee_budget = float(candidate["kl_budget"]) if candidate is not None else np.nan
     if not frontier.empty:
         one_nat = frontier.loc[
@@ -312,9 +302,9 @@ def _frontier_figure(
         handles.append(Line2D([0], [0], color=PALETTE["violet"], ls="--", lw=1.2))
         labels.append(f"Chord-distance knee ({knee_budget:g} nat)")
 
-    lp_ref = summary.get("clinical_lp")
+    lp_ref = summary["clinical_lp"]
     lp_kl_val: float | None = None
-    if lp_ref is not None and lp_ref.get("trajectory_kl") not in (None, "Infinity"):
+    if lp_ref["trajectory_kl"] is not None:
         lp_kl_val = float(lp_ref["trajectory_kl"])
         lp_surv = 100.0 * float(lp_ref["reward"])
         ax.axhline(
@@ -349,13 +339,8 @@ def _frontier_figure(
         )
         labels.append("Clinical LP")
 
-    sat_ref = summary.get("saturation_kl")
-    if (
-        isinstance(sat_ref, Mapping)
-        and sat_ref.get("status") == "optimal"
-        and sat_ref.get("trajectory_kl") not in (None, "Infinity")
-        and sat_ref.get("reward") is not None
-    ):
+    sat_ref = summary["saturation_kl"]
+    if sat_ref["status"] == "optimal":
         sat_kl_val = float(sat_ref["trajectory_kl"])
         if lp_kl_val is None or abs(sat_kl_val - lp_kl_val) > 1e-4:
             sat_surv = 100.0 * float(sat_ref["reward"])
@@ -398,25 +383,16 @@ def _action_tick_labels(
     actions: Sequence[int],
     focus_action: int,
 ) -> list[str]:
-    has_levels = {"iv", "vp"}.issubset(state_df.columns)
-    labels: list[str] = []
-    for action in actions:
-        iv_val: int | None = None
-        vp_val: int | None = None
-        if has_levels:
-            sub = state_df.loc[state_df["action"] == action, ["iv", "vp"]].dropna()
-            if not sub.empty:
-                iv_val = int(sub["iv"].iloc[0])
-                vp_val = int(sub["vp"].iloc[0])
-        labels.append(
-            format_action_tick(
-                action,
-                iv=iv_val,
-                vp=vp_val,
-                is_focus=(action == focus_action),
-            )
+    levels = state_df.drop_duplicates("action").set_index("action")
+    return [
+        format_action_tick(
+            action,
+            iv=int(levels.at[action, "iv"]),
+            vp=int(levels.at[action, "vp"]),
+            is_focus=action == focus_action,
         )
-    return labels
+        for action in actions
+    ]
 
 
 def _state_actions_figure(
@@ -444,18 +420,10 @@ def _state_actions_figure(
         ax = top_axes[col]
         trend = bot_axes[col]
 
-        state_df = (
-            profiles.loc[profiles["state"] == state]
-            if not profiles.empty
-            else pd.DataFrame()
-        )
-        actions = (
-            sorted(int(a) for a in state_df["action"].unique())
-            if not state_df.empty
-            else []
-        )
+        state_df = profiles.loc[profiles["state"] == state]
+        actions = sorted(int(a) for a in state_df["action"].unique())
 
-        if not state_df.empty and actions:
+        if actions:
             at_one_nat = (state_df["source"] != "frontier") | np.isclose(
                 state_df["kl_budget"].to_numpy(dtype=float), 1.0
             )
@@ -620,8 +588,8 @@ def _state_actions_figure(
 
 
 def plot_kl_frontier(
-    rows: TableInput,
-    profiles: TableInput,
+    rows: pd.DataFrame,
+    profiles: pd.DataFrame,
     summary: Mapping[str, Any],
     out_dir: PathLike,
     *,
@@ -629,7 +597,6 @@ def plot_kl_frontier(
 ) -> tuple[Path, Path]:
     """Render the trajectory-KL survival frontier and focus-state action profiles."""
     frontier = prepare_frontier_frame(rows)
-    profiles_df = prepare_profiles_frame(profiles)
     with publication_context():
         return (
             save_figure(
@@ -639,7 +606,7 @@ def plot_kl_frontier(
                 formats=formats,
             ),
             save_figure(
-                _state_actions_figure(frontier, profiles_df, summary),
+                _state_actions_figure(frontier, profiles, summary),
                 out_dir,
                 "state_actions.png",
                 formats=formats,

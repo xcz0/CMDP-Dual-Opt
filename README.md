@@ -37,6 +37,8 @@ uv run pyright
 
 从 [ICU-Sepsis 官方发布页](https://github.com/icu-sepsis/icu-sepsis#model-parameters) 下载 `icu-sepsis-csv-tables.tar.gz`，解压至 Git 忽略的 `data/` 目录并保留 `data/extras/`。默认所有实验结果写入 `results/`（可用 `--out-dir` 指定新目录，各命令支持 `--help` 查看完整参数；报告图表快照保存在 `docs/figures/`）。
 
+共用模型参数（`--data-dir`、`--gamma`、`--tau-hard`、`--tau-sofa`、`--w-vp`、`--w-iv`）放在子命令前。`--out-dir` 和实验参数放在子命令后。每个自定义 KL 半径各写一次 `--radii`。
+
 ```bash
 export OPENBLAS_NUM_THREADS=1
 
@@ -70,9 +72,15 @@ uv run python -m experiments stability --jobs 4
 
 # 9. 六个 KL 半径上的五种 EXP 求解器，统一精度与双轨计时
 uv run python -m experiments exp-race
+
+# 指定数据目录、实验输出目录、初始 KL 半径和两组状态动作
+uv run python -m experiments --data-dir ./data frontier --out-dir results/frontier-custom \
+  --radii 0.05 --radii 1 --radii 4 --target-a 187 20 --target-b 648 1
 ```
 
 **快速冒烟检查与仅重绘图表**：
+
+重绘轨迹图使用当前的 32 列轨迹表。旧实验目录中的轨迹可用对应的实验命令重新生成。
 
 ```bash
 # 临床 / 轨迹 / 稳定性机制基准快速全流程验证
@@ -80,7 +88,7 @@ OPENBLAS_NUM_THREADS=1 uv run python -m experiments clinical --iterations 50 --a
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
 OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --iterations 20 --log-every 10 --out-dir results/stability-smoke
 
-# 基于已保存 CSV/JSON 重绘图表
+# 基于当前实验生成的 CSV/JSON 重绘图表
 uv run python -m experiments clinical --plot-only
 uv run python -m experiments clinical --evaluation-budget 5001 --plot-only
 uv run python -m experiments pareto --plot-only

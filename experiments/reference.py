@@ -1,5 +1,6 @@
 """Compare the safe clinician, clinical LP, and trajectory-KL EXP at one budget point."""
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -17,18 +18,19 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    run_standalone,
     write_json,
     write_npz,
 )
 
 
 def run(
-    opts: ModelOptions,
+    ctx: typer.Context,
+    out_dir: Path = Path("results"),
     budget_factor: BudgetFactorOption = 0.9,
     kl_budget: KlBudgetOption = 1.0,
 ) -> None:
     """Compare safe clinician, clinical LP, and trajectory-KL EXP with certificates."""
+    opts: ModelOptions = ctx.obj
     require_undiscounted(opts.gamma)
     model = read_model(opts).model
     expert = evaluate(model, model.expert)
@@ -62,7 +64,13 @@ def run(
         )
 
     report = {
-        "config": run_config(opts, with_clarabel=True),
+        "config": run_config(
+            opts,
+            out_dir=out_dir,
+            with_clarabel=True,
+            budget_factor=budget_factor,
+            kl_budget=kl_budget,
+        ),
         "safe_pairs": len(model.states),
         "clinical_budgets": budgets,
         "kl_budget": kl_budget,
@@ -71,7 +79,7 @@ def run(
         "exp": exp_row,
         "slater": slater,
     }
-    output = opts.out_dir / "exp_reference.json"
+    output = out_dir / "exp_reference.json"
     write_json(output, report)
 
     arrays: dict[str, Any] = dict(
@@ -84,7 +92,7 @@ def run(
         )
     arrays.update(exp.certificate_arrays)
     arrays.update(witness_arrays)
-    write_npz(opts.out_dir / "exp_reference.npz", arrays)
+    write_npz(out_dir / "exp_reference.npz", arrays)
 
     print(f"EXP {exp.status} ({output})")
     if exp.status not in ("infeasible", "optimal") or lp.status not in (
@@ -92,7 +100,3 @@ def run(
         "optimal",
     ):
         raise typer.Exit(code=1)
-
-
-if __name__ == "__main__":
-    run_standalone(run)

@@ -29,6 +29,9 @@ def _solve_ray_slope(
 ) -> FloatArray:
     """Solve y*exp(k) - d*exp(-k) = c via safeguarded Newton on [lo, hi]."""
     k = np.clip(np.zeros_like(a), lo, hi)
+    # Leave slack beyond the largest bracket width so endpoint rounding is
+    # handled by the trial comparison.
+    step_limit = 4.0 * _LOG_RATIO_CAP
     for _ in range(_MAX_NEWTON_ITERS):
         denom = k * (k - 1.0) + 1.0
         y = (b + (k - 1.0) * a) / denom
@@ -44,11 +47,16 @@ def _solve_ray_slope(
 
         lo = np.where(residual < 0, k, lo)
         hi = np.where(residual >= 0, k, hi)
+
+        # Reject oversized steps before dividing by a potentially subnormal derivative.
+        can_try_newton = (derivative > 0) & (
+            np.abs(residual) <= step_limit * derivative
+        )
         step = np.divide(
-            residual, derivative, out=np.zeros_like(k), where=derivative > 0
+            residual, derivative, out=np.zeros_like(k), where=can_try_newton
         )
         trial = k - step
-        use_newton = (derivative > 0) & (trial >= lo) & (trial <= hi)
+        use_newton = can_try_newton & (trial >= lo) & (trial <= hi)
         updated = np.where(use_newton, trial, 0.5 * (lo + hi))
         if np.all(np.abs(updated - k) <= _NEWTON_RTOL * (1.0 + np.abs(k))):
             return updated

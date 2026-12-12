@@ -35,7 +35,7 @@ from .theme import (
     style_axes,
 )
 from .stability import plot_spectrum
-from .trajectory import plot_exp_benchmark
+from .trajectory import plot_exp_benchmark, plot_exp_race
 
 __all__ = [
     "ClinicalTrace",
@@ -57,6 +57,7 @@ __all__ = [
     "plot_benchmark",
     "plot_dual_phase",
     "plot_exp_benchmark",
+    "plot_exp_race",
     "plot_kl_frontier",
     "plot_pareto",
     "plot_spectrum",

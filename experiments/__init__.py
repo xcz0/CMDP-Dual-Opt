@@ -21,7 +21,17 @@ from .common import (
     write_npz,
     write_trace,
 )
-from . import audit, clinical, frontier, pareto, reference, sensitivity, stability, trajectory
+from . import (
+    audit,
+    clinical,
+    exp_race,
+    frontier,
+    pareto,
+    reference,
+    sensitivity,
+    stability,
+    trajectory,
+)
 
 app = create_app(help=__doc__)
 for _name, _module in (
@@ -31,6 +41,7 @@ for _name, _module in (
     ("sensitivity", sensitivity),
     ("reference", reference),
     ("trajectory", trajectory),
+    ("exp-race", exp_race),
     ("stability", stability),
     ("frontier", frontier),
 ):
@@ -53,6 +64,7 @@ __all__ = [
     "app",
     "audit",
     "clinical",
+    "exp_race",
     "frontier",
     "main",
     "pareto",

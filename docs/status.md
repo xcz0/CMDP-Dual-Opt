@@ -14,7 +14,7 @@
 | 数学建模与对偶理论 | 双临床预算 LP（强对偶/KKT/有限随机化）+ 三预算轨迹 KL EXP（Slater 命题/非对称锥对偶/Softmax-Bellman 等价） | 已完成 | [数学建模与对偶理论](theory/math_modeling.md) |
 | 精确参考求解器 | 基于 CVXPY 声明式建模的 HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算、Bellman 价格精修及最小可行/饱和 KL 半径精确求解） | 已完成 | `solvers/lp/exact.py`、`solvers/exp/{cone_exact,certificates,radii}.py` |
 | 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、乐观 NPG-PD（预测–校正）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP；同支撑机制对照：固定/退火弱熵与固定 KL 精确/单步内层 | 已完成 | [求解算法设计](theory/algorithms.md)、`solvers/lp/regularized.py`、`solvers/exp/mirror.py` |
-| 核心数值实验与图表 | 临床双预算基准与双轨计时、九组等评估次数对照及二维价格相图、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、末次迭代 38 组机制对照与平衡点局部谱、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`analysis/stability.py`、`experiments/stability.py`、`docs/figures/` |
+| 核心数值实验与图表 | 临床双预算基准与双轨计时、九组等评估次数对照及二维价格相图、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、六个 KL 半径的五方法统一精度竞速、末次迭代 38 组机制对照与平衡点局部谱、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`analysis/stability.py`、`experiments/stability.py`、`docs/figures/` |
 
 ---
 
@@ -27,11 +27,12 @@
 3. **轨迹 KL 三预算 EXP**：叠加 1 nat/病程预算后得到非对称指数锥规划。正最优温度下，最优策略在可达正先验支撑上唯一且呈全支撑 Softmax 结构（按阈值统计随机化状态 476 个，多余动作 1,525 个）。模型存活率 **82.1631%**（+3.96 个百分点，KL 从 LP 的 12.6788 nat 降至 1.0000 nat），通过数值 Slater、KKT 和独立 Bellman 验证（间隙 $5.57\times10^{-10}$）。
 4. **默认实例的末次迭代稳定性改善**：EXP NPG-PD 5,000 步末次收益为 **82.163057%**，通过 $10^{-8}$ 数值预算容差；末窗剂量峰峰值由 LP 的 $3.77\times10^{-3}$ 降至 $3.39\times10^{-10}$。EXP ADMM 在 1,819 步达到双残差阈值（LP 15,868 步），但两者恢复策略均未通过统一预算验收。在共同支撑上固定 KL 系数为 EXP 平衡温度 0.0171185，双预算单步组已达到 $1.92\times10^{-10}$ 的剂量尾窗峰峰值。该组与学习温度组的联合谱半径均为 0.995748，固定 KL 精确内层组为 0.963011，原 LP 为 1。[机制对照结果](results.md#七固定支撑下的末次迭代机制)
 5. **轨迹 KL 精确边界半径、前沿与局部限幅**：精确求解认证最小可行 KL 半径 $d_{\mathrm{KL}}^{\min} = \mathbf{0.043647}$ nat/病程（对应存活率 78.3534%，锥间隙 $3.29\times10^{-9}$，独立 Bellman 间隙 $-2.83\times10^{-12}$），并在经相对内部 LP 核查的最优面（715 边、713 状态、2 紧预算、0 余自由度）上认证最小收益饱和半径为 $d_{\mathrm{KL}}^{\mathrm{sat}} = \mathbf{12.678761}$ nat/病程（独立最优面 Bellman 间隙 $5.68\times10^{-11}$）。18 点扫描在 3–4 nat/病程附近出现候选肘点。仅限制状态 187 动作 20 和状态 648 动作 1 的概率时，收益相对 LP 降低 0.00198 个百分点（KL 12.57901 nat），全局 1 nat 约束则损失 4.73791 个百分点。前者不足以解释后者；其余损失在状态间的分布尚待归因。
+6. **三维价格对偶的求解效率**：在 0.05、0.1、1、3、4 与 12 nat/病程，两种二阶法都通过三项预算与独立 Bellman 间隙 $10^{-8}$ 的验收。默认 1 nat 下，投影阻尼牛顿 7 步通过，核心时间 0.38 秒，L-BFGS-B 为 18 步、0.99 秒，Clarabel 为 48 步、4.83 秒。时间来自单线程 OpenBLAS 的一次串行运行。[五方法结果与图表](results.md#八exp-三维对偶与五种求解器竞速)
 
 ---
 
 ## 三、交付物与复现状态
 
 - **文档体系**：核心理论、算法设计、架构及实验报告已整理；数值证书是有限精度验收。严格误差认证与全域锥投影核查仍属后续工作，见[未来规划](future_work/README.md)。
-- **图表资产**：全部 11 张最终实验图表快照均已保存在 `docs/figures/`，支持离线查阅，并可通过对应实验子命令完整复现（全部 5 个出图命令 `clinical`、`pareto`、`trajectory`、`frontier`、`stability` 均支持 `--plot-only` 仅重绘）。
+- **图表资产**：全部 12 张最终实验图表快照均已保存在 `docs/figures/`，支持离线查阅，并可通过对应实验子命令完整复现（全部 6 个出图命令 `clinical`、`pareto`、`trajectory`、`frontier`、`stability`、`exp-race` 均支持 `--plot-only` 仅重绘）。
 - **可复现性**：所有实验均提供命令行入口及默认参数，支持单线程 OpenBLAS 确定性复现（命令见 [README.md](../README.md)）。

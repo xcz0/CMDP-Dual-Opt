@@ -299,9 +299,51 @@ def plot_exp_benchmark(
         )
 
 
+def plot_exp_race(summary: pd.DataFrame, out_dir: PathLike) -> Path:
+    """Show core time at the first accepted checkpoint and final numerical error."""
+    with publication_context():
+        fig = Figure(figsize=(9, 3.7), layout="constrained")
+        timing, accuracy = fig.subplots(1, 2)
+        radii = np.unique(summary["radius"].to_numpy(dtype=float))
+        styles = {
+            "Clarabel": (PALETTE["slate"], "s"),
+            "L-BFGS-B": (PALETTE["sky"], "^"),
+            "Newton": (PALETTE["teal"], "o"),
+            "NPG-PD": (_METHOD_COLORS["NPG-PD"], "D"),
+            "ADMM": (_METHOD_COLORS["ADMM"], "v"),
+        }
+        for method, (color, marker) in styles.items():
+            group = summary.loc[summary["method"] == method].sort_values("radius")
+            hit = group.get("first_core_s", pd.Series(np.nan, index=group.index))
+            timing.plot(
+                group["radius"], hit, marker=marker, ms=4, color=color, label=method
+            )
+            error = group[["duality_gap", "max_excess"]].abs().max(axis=1)
+            accuracy.plot(
+                group["radius"],
+                error.clip(lower=1e-16),
+                marker=marker,
+                ms=4,
+                color=color,
+            )
+        for ax in (timing, accuracy):
+            ax.set(xscale="log", yscale="log", xlabel="Trajectory KL radius (nat)")
+            ax.set_xticks(radii, [f"{r:g}" for r in radii])
+            style_axes(ax)
+        set_panel_title(timing, "First accepted checkpoint", panel_index=0)
+        set_panel_title(accuracy, "Last policy", panel_index=1)
+        timing.set_ylabel("Core time (s)")
+        accuracy.set_ylabel("Maximum of budget excess and |gap|")
+        accuracy.axhline(FEASIBILITY_TOL, color="0.4", ls="--", lw=1)
+        handles, labels = timing.get_legend_handles_labels()
+        figure_legend(fig, handles, labels, ncols=5)
+        return save_figure(fig, out_dir, "exp_race.png")
+
+
 __all__ = [
     "_EXP_PANEL_SPECS",
     "_render_exp_benchmark_figure",
     "plot_exp_benchmark",
     "plot_kl_frontier",
+    "plot_exp_race",
 ]

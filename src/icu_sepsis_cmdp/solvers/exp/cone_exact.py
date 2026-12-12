@@ -1,6 +1,7 @@
 """Declarative CVXPY exponential-cone solver (Clarabel backend) and Slater witness."""
 
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Any
 
 import cvxpy as cp
@@ -297,18 +298,23 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
     if kl_budget == 0:
         return _zero_radius_exp_result(model, limits)
 
+    start = perf_counter()
     support = finite_kl_subgraph(model)
     result = _solve_cone(model, support, limits)
+    solve_wall = perf_counter() - start
     diagnostics = _exp_diagnostics(result, support, limits)
+    diagnostics["init_time_s"] = max(
+        0.0, solve_wall - (diagnostics["solve_time_s"] or 0.0)
+    )
     conic = result.conic
-    if result.raw_status != cp.OPTIMAL or conic is None:
+    if result.raw_status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or conic is None:
         status = _CVXPY_STATUS_MAP.get(result.raw_status, "failed")
         return ExpResult(status=status, diagnostics=diagnostics)
 
     policy, evaluation, primal_ok = _recover_and_check_primal(
         model, support, budget_arr, kl_budget, conic.mu, diagnostics
     )
-    if not primal_ok:
+    if not primal_ok or result.raw_status != cp.OPTIMAL:
         return ExpResult(status="inaccurate", diagnostics=diagnostics)
 
     kkt, arrays = kkt_certificate(

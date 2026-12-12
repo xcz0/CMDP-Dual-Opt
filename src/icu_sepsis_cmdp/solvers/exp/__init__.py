@@ -24,6 +24,7 @@ from .radii import (
     solve_min_kl,
     solve_saturation_kl,
 )
+from .dual_second_order import solve as solve_dual_second_order
 from .admm import solve as solve_admm
 from .npg_pd import solve as solve_npg_pd
 
@@ -41,6 +42,7 @@ __all__ = [
     "refine_prices",
     "slater_witness",
     "solve_admm",
+    "solve_dual_second_order",
     "solve_exact",
     "solve_min_kl",
     "solve_npg_pd",

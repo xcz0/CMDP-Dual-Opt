@@ -5,13 +5,28 @@ import pytest
 from hypothesis import given, settings
 from numpy.testing import assert_allclose
 
-from icu_sepsis_cmdp.analysis import clinical_baselines, lp_policy_metrics, solve_lp_budget_point, verify_lp_reference
-from icu_sepsis_cmdp.analysis import chord_knee, solve_kl_frontier_point, solve_local_action_caps
+from icu_sepsis_cmdp.analysis import (
+    clinical_baselines,
+    lp_policy_metrics,
+    solve_lp_budget_point,
+    verify_lp_reference,
+)
+from icu_sepsis_cmdp.analysis import (
+    chord_knee,
+    solve_kl_frontier_point,
+    solve_local_action_caps,
+)
 from icu_sepsis_cmdp.analysis import mixing_state_profiles, state_action_profiles
 from icu_sepsis_cmdp.core import evaluate
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers import TRACE_COLUMNS, archive_label, certify_trace, final_window_summary, verify_checkpoint_policy
+from icu_sepsis_cmdp.solvers import (
+    TRACE_COLUMNS,
+    archive_label,
+    certify_trace,
+    final_window_summary,
+    verify_checkpoint_policy,
+)
 from tests.strategies import feasible_exp_instances, feasible_lp_instances
 
 
@@ -32,7 +47,9 @@ def test_lp_reference_baselines_and_trace_certification(instance):
     assert point["status"] == "optimal"
     assert_allclose(point["reward"], reference["reward"], atol=1e-8)
 
-    run = lp_solvers.solve_npg_pd(model, budgets, max_iter=4, log_every=2, checkpoints=(2, 4))
+    run = lp_solvers.solve_npg_pd(
+        model, budgets, max_iter=4, log_every=2, checkpoints=(2, 4)
+    )
     certified = certify_trace(
         model,
         run,
@@ -71,7 +88,10 @@ def test_exp_trace_certification_and_window_summary(instance):
     optimum = evaluate(model, ref.solutions["last"].policy).reward_return
     limits = np.r_[budgets, kl_budget]
 
-    for name, solver in (("NPG-PD", exp_solvers.solve_npg_pd), ("ADMM", exp_solvers.solve_admm)):
+    for name, solver in (
+        ("NPG-PD", exp_solvers.solve_npg_pd),
+        ("ADMM", exp_solvers.solve_admm),
+    ):
         run = solver(model, budgets, kl_budget=kl_budget, max_iter=4, log_every=2)
         rows = certify_trace(
             model,

@@ -16,10 +16,9 @@
   - 将 Rockafellar-Wets 增广拉格朗日法推广至三预算 EXP（ALM-EXP）；
   - 为 `solvers/exp/admm.py` 引入矩阵缩放预处理（如 Ruiz equilibration）、自适应罚参数与恢复后热启动抛光（Polishing），消除策略恢复带来的微超额。
 
-## 3. 低维对偶空间二阶法（半光滑牛顿 / L-BFGS）
+## 3. EXP 低维对偶二阶法（已完成）
 
-- **动机**：`solvers/exp/certificates.py` 中的 `refine_prices` 已验证在三维乘子空间直接求解互补条件极其精准（$10^{-10}$ 级间隙），且 $\tau > 0$ 时对偶函数 $g(\lambda_1, \lambda_2, \tau)$ 光滑连续可微。
-- **思路**：以带非负边界约束的 L-BFGS-B、投影/阻尼牛顿法等直接最小化 $g(\lambda_1,\lambda_2,\tau)$，每次函数/梯度求值调用 `trajectory_kl_dual`；正温度区间使用光滑性，零温度边界单独处理（可能需要次梯度或活跃集方法）。与 Clarabel、一阶 NPG-PD 和 ADMM 对比统一验收精度下的时间。
+三维 L-BFGS-B 与投影阻尼牛顿法均从独立初值求解。六个 KL 半径的五方法基准记录首次通过统一容差的时间和末次精度。[算法推导](../theory/algorithms.md#3-三维价格对偶上的-l-bfgs-b-与投影阻尼牛顿) · [实测结果](../results.md#八exp-三维对偶与五种求解器竞速)
 
 ## 4. 锥投影全域核查与严格数值认证
 

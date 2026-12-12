@@ -200,7 +200,9 @@ def test_refine_prices_recovers_active_kl_solution(model):
     expected = evaluate(model, policy)
     kl_budget = trajectory_kl(model, expected.edge_occupancy)
     refined = refine_prices(
-        model, [1.0, 1.0], kl_budget=kl_budget,
+        model,
+        [1.0, 1.0],
+        kl_budget=kl_budget,
         initial_prices=[0.0, 0.0, 1.15 * tau],
     )
     assert refined.status == "optimal", refined.diagnostics

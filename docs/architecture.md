@@ -35,7 +35,7 @@ flowchart LR
     CORE --> ANALYSIS["analysis/<br/>clinical_baselines · verify_lp_reference<br/>profiles · chord_knee · frontier · stability"]
     SOLVERS --> ANALYSIS
 
-    SOLVERS --> EXP["experiments/__main__.py<br/>audit · clinical · pareto · sensitivity<br/>reference · trajectory · frontier · stability"]
+    SOLVERS --> EXP["experiments/__main__.py<br/>audit · clinical · pareto · sensitivity<br/>reference · trajectory · exp-race · frontier · stability"]
     ANALYSIS --> EXP
     EXP --> OUT["results/<br/>CSV · JSON · NPZ"]
     OUT --> PLOT["plotting/<br/>clinical · pareto · trajectory · frontier · stability"]
@@ -77,6 +77,7 @@ flowchart LR
 | `solvers/exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
+| `solvers/exp/dual_second_order.py` | 低维价格对偶 L-BFGS-B 与解析 Hessian 投影阻尼牛顿，返回带计时和独立证书的 `SolverResult` |
 | `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个主线手写迭代求解器（均记录双轨计时） |
 | `analysis/clinical.py` | 临床基线、单点预算求解、LP 参考证书核验和等评估次数的尾窗与可行检查点汇总 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |
@@ -93,6 +94,7 @@ flowchart LR
 - `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分层的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
 - `plot_pareto`（`pareto.py`）：百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
 - `plot_exp_benchmark`（`trajectory.py`）：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），基于显式 `GridSpec` 保证 5 面板非对称网格的横纵刻度与对偶价格符号完整呈现。
+- `plot_exp_race`（`trajectory.py`）从竞速汇总表绘制首次通过验收的核心耗时与末次误差。
 - `plot_kl_frontier`（`frontier.py`）：带 `0–1.1 nat` 低 KL 内嵌放大视窗（按精确 `min_feasible_kl` 标出 $[0, d_{\mathrm{KL}}^{\min}]$ 不可行域与边界点，兼容无该字段的历史 `summary.json`）与弦参考线的轨迹 KL 前沿图（`frontier.png`），以及解码 `(IV, VP)` 临床剂量等级的状态 187/648 动作分配与演化图（`state_actions.png`）。
 - `plot_spectrum`（`stability.py`）：接收 `stability` 输出的局部谱数据表，按方法族绘制步长与正则强度的单因素局部谱半径扫描图（`spectrum.png`）；退火面板默认采用末步冻结温度，其余冻结点保留在 `spectrum.csv` 中。
 
@@ -102,7 +104,7 @@ flowchart LR
 
 ### 1. 模块分工
 
-通过 `uv run python -m experiments <command>` 统一分派全部 8 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
+通过 `uv run python -m experiments <command>` 统一分派全部 9 个子命令（各子模块亦支持 `python -m experiments.<name>` 独立调用）：
 
 | 模块 / 子命令 | 类型 | 职责 |
 |---|---|---|
@@ -112,6 +114,7 @@ flowchart LR
 | `pareto.py`（`pareto`） | CLI 子命令 | 基于 Joblib（`loky` 后端，显式限制子进程 BLAS 单线程）多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
 | `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
 | `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
+| `exp_race.py`（`exp-race`） | CLI 子命令 | 五方法统一精度竞速，输出汇总 `summary.csv`、每个半径的 32 列轨迹及首次通过时间图，支持 `--plot-only` |
 | `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |
 | `stability.py`（`stability`） | CLI 子命令 | 在可达正先验支撑上执行 6 类方法（38 组配置）的末次迭代消融与 52 行平衡点局部谱分析，生成 `config.json`、`trace.csv`、`mechanisms.csv`、`tail.csv`、`spectrum.csv` 及 `spectrum.png`（支持 `--jobs` 与 `--plot-only`） |
 | `frontier.py`（`frontier`） | CLI 子命令 | 精确求解最小可行 KL 与最小饱和半径（导出 `kl_radii.npz` 与 `summary.json` 证书）、扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |

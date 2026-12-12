@@ -348,3 +348,29 @@ def test_matched_methods_count_actual_evaluations(sequential_model, monkeypatch)
         result = solve(sequential_model, [0.4, 0.5], **params)
         assert counter.call_count == result.trace[-1].evaluations == 31, name
         assert [point.evaluations for point in result.trace] == [1, 13, 25, 31]
+
+
+def test_exp_race_uses_common_acceptance_and_redraws(data_dir, tmp_path):
+    _run(
+        "exp-race",
+        data_dir,
+        tmp_path,
+        "--radii",
+        "0.1",
+        "1.0",
+        "--iterations",
+        "2",
+        "--admm-iterations",
+        "2",
+        "--log-every",
+        "1",
+    )
+    report = read_csv(tmp_path / "summary.csv")
+    assert len(report) == 10
+    expected = (report.max_excess <= 1e-8) & (report.duality_gap.abs() <= 1e-8)
+    assert (report.accepted == expected).all()
+    for r in (0.1, 1.0):
+        trace = read_csv(tmp_path / f"radius_{r}" / "trace.csv")
+        assert tuple(trace.columns) == TRACE_COLUMNS
+        assert set(trace.method) == {"Clarabel", "L-BFGS-B", "Newton", "NPG-PD", "ADMM"}
+    _check_redraw("exp-race", tmp_path, "exp_race.png")

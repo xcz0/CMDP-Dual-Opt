@@ -17,6 +17,7 @@
 | **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
 | **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/npg_pd.py`、`solvers/exp/mirror.py` |
 | **EXP 手写迭代** | ADMM-EXP | EXP | 锥三元组 $(-t, \mu, z)$ | 消元约化稀疏 LU 仿射投影 + 向量化一维牛顿三维指数锥欧氏投影 | `solvers/exp/admm.py`、`solvers/exp/projection.py` |
+| **EXP 对偶二阶法** | L-BFGS-B / 投影阻尼牛顿 | EXP | 三维价格 | 热启动 Soft-Bellman 精确梯度，拟牛顿近似或解析 Hessian 与 Armijo 回溯 | `solvers/exp/dual_second_order.py` |
 | **机制对照** | Regularized NPG-PD | LP（同支撑正则化） | 策略空间 $\pi$ | 可达正先验支撑上的固定/退火累计熵、固定 KL 单步复合镜面上升与精确 Soft-Bellman 内层 | `solvers/lp/regularized.py`、`solvers/exp/mirror.py` |
 
 ---
@@ -172,6 +173,33 @@ $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}}
 - 极锥 $-K_{\exp}^*$（$a>0, c<0, b \le a(1 + \log(-c/a))$）：投影至原点 $(0,0,0)$；
 - 平坦边界面（$a \le 0, b \le 0$）：投影至 $(a, 0, \max(c, 0))$；
 - 曲面边界区域：以射线参数 $k=x/y$ 表示候选最近点 $y(k,1,e^k)$ 及法向量 $d(1,1-k,-e^{-k})$，由前两维解出 $y(k),d(k)\ge0$，求第三维残差 $y(k)e^k-d(k)e^{-k}-c=0$。当前实现的数值搜索区间为 $[-45,45]$，带二分兜底的一维牛顿法容差 $2\times10^{-14}$、上限 80 步。真实曲面参数域为 $\mathbb R$，输入归一化不限制 $x/y$，故固定区间本身不能证明全局精确投影。当前应视为带数值截断的投影算法；全域边界正确性待核查。建议用自适应括区，并按 Moreau 条件验证 $p\in K_{\exp}$、$v-p\in-K_{\exp}^*$、$\langle p,v-p\rangle=0$（实际计算采用尺度相关容差），见[后续计划](../future_work/algorithms_and_solvers.md)。
+
+### 3. 三维价格对偶上的 L-BFGS-B 与投影阻尼牛顿
+
+记 $x=(\lambda_1,\lambda_2,\tau)$，$d$ 为三项预算。在正先验可达支撑上，$\tau>0$ 时，固定价格的 Soft-Bellman 最优策略 $\pi_x$ 给出
+
+$$
+g(x)=d_0^\top V_x+x^\top d,\qquad
+\nabla g(x)=d-(J_{C_1},J_{C_2},J_{\rm KL})(\pi_x).
+$$
+
+两种方法均从 $(0,0,0.1)$ 出发。每次价格变化后将上一次的价值函数交给内层 Bellman 牛顿迭代，同时取得目标值、梯度与策略。L-BFGS-B 只用目标和一阶导数更新曲率近似。若线搜索因目标差达到浮点精度而停机、策略仍未通过验收，最多重启一次。取重启点 $a$，按下式计算小目标差，其中 KL 按 $\pi_a$ 的状态访问量加权：
+
+$$
+g(x)-g(a)=(x-a)^\top\nabla g(a)
++\tau_x D_{\rm KL}(P_{\pi_a}\|P_{\pi_x}).
+$$
+
+阻尼牛顿法直接构造 $3\times3$ Hessian。令 $A_{C_i}=Q_{C_i}-V_{C_i}$，$A_R=Q_R-V_R$。在软最优策略的正占有边上，正则化优势为零，故 $A_{\rm KL}=(A_R-\lambda^\top A_C)/\tau$。对 Soft-Bellman 方程求导，得到访问量加权的动作优势外积
+
+$$
+H(x)=\frac{1}{\tau}\sum_{s,a}\mu_x(s,a)\,u(s,a)u(s,a)^\top,\qquad
+u=(A_{C_1}, A_{C_2}, A_{\rm KL})^\top.
+$$
+
+对价格为正或梯度为负的自由分量求解 $(H_{FF}+\delta I)p_F=-\nabla_Fg$，其中 $\delta=10^{-10}\max(1,\|H_{FF}\|_\infty)$。对投影后的实际位移做 Armijo 回溯，必要时回退到投影负梯度。每次试探保留至少十分之一的当前温度。平滑搜索采用 $10^{-10}$ 的温度下界。触及下界时用零温度 Bellman 上界检查极限策略，必要时从同支撑临床 LP 恢复并列动作的混合策略。若 LP 顶点超过 KL 半径，则在该最优面上最小化 KL，并单独验证所得混合策略。正温度搜索在接近零温度时停滞也会触发这项检查。半径为零时直接检查安全医生策略。
+
+末点按返回策略重新评估收益和三项代价，从冷启动独立复算对偶上界。最大预算超额与绝对对偶间隙均不超过 $10^{-8}$ 才记为通过。[六半径实测](../results.md#八exp-三维对偶与五种求解器竞速)
 
 ---
 

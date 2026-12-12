@@ -76,9 +76,12 @@ class PolicyRun:
 
         self.record(0, 0, np.zeros(len(budgets)))
 
-    def advantage(self, budget_multipliers: FloatArray) -> FloatArray:
+    def advantage(
+        self, budget_multipliers: FloatArray, evaluation: Evaluation | None = None
+    ) -> FloatArray:
         """Compute Lagrangian advantage A(s, a) = Q_L(s, a) - V_L(s)."""
-        evaluation = self.evaluation
+        if evaluation is None:
+            evaluation = self.evaluation
         lagrangian_q = evaluation.reward_q - budget_multipliers @ evaluation.cost_q
         lagrangian_value = (
             evaluation.reward_value - budget_multipliers @ evaluation.cost_values

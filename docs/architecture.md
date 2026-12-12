@@ -69,7 +69,7 @@ flowchart LR
 | `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、检查点行展开 `checkpoint_rows`、带对偶热启动的全轨迹认证 `certify_trace`、恢复策略复核与末窗振荡统计 |
 | `solvers/lp/exact.py` | 基于 CVXPY（SciPy HiGHS 对偶单纯形后端）的占有测度 LP、独立显式对偶 LP 验证与 `action_caps` 条件概率上限 |
-| `solvers/lp/{pd_pg,npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 4 个主线手写迭代求解器 |
+| `solvers/lp/{pd_pg,npg_pd,optimistic_npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 5 个主线手写迭代求解器 |
 | `solvers/lp/regularized.py` | 同支撑机制对照求解器：可达正先验子模型构造 `support_model`、固定/退火累计熵与固定 KL 单步/精确内层求解 `solve` |
 | `solvers/exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ExpResult`、`ConicSolution`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
 | `solvers/exp/mirror.py` | 公共复合镜面上升 logit 增量算子 `mirror_increment`（由 `exp/npg_pd.py` 与 `lp/regularized.py` 共用） |
@@ -78,7 +78,7 @@ flowchart LR
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `ExpResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
 | `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个主线手写迭代求解器（均记录双轨计时） |
-| `analysis/clinical.py` | 临床基线、单点预算求解和 LP 参考证书核验 |
+| `analysis/clinical.py` | 临床基线、单点预算求解、LP 参考证书核验和等评估次数的尾窗与可行检查点汇总 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |
 | `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、KL 半径扫描、弦距肘点与局部动作限幅求解 |
 | `analysis/stability.py` | 末次迭代机制对照配置生成 `settings`、平衡点求解 `equilibrium`、解析 Jacobian 局部谱半径与精确内层有限差分复核 `equilibrium_spectra` |
@@ -118,7 +118,7 @@ flowchart LR
 
 ### 2. 核心输出文件 Schema
 
-- **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/trajectory_benchmark/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
+- **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/equal_evaluations/trace.csv`、`results/trajectory_benchmark/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
   - 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
   - 指标列：`reward`、`reward_error`（策略收益减参考最优收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（全部适用预算偏差 $\le10^{-8}$，表示数值验收）。
   - 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求固定价格对偶值所用非负投影价格）、`dual_value`、`duality_gap`（有符号数值间隙，不保证严格上界）、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。残差停机与恢复策略预算验收应分别报告。
@@ -126,6 +126,7 @@ flowchart LR
 - **基准摘要 `benchmark.json`**：
   - `clinical`：保存运行配置、单次模型加载与矩阵构造耗时、LP 原/对偶验证证书、各方法三次重复的逐次与中位数耗时，以及 `best_feasible_npg` 最佳可行检查点元数据。
   - `trajectory`：保存 LP/EXP 参考解、各方法 `last`/`avg`/`tail` 终点重评及 `final_window`（最后 10% 已记录检查点的最大超额与峰峰值）。
+- **等评估次数基准 `equal_evaluations/`**：`clinical --evaluation-budget` 写入本次参考解、参数和计时（`benchmark.json`），各方法的统一轨迹（`trace.csv`），末次价格距离、可行性、预算尾窗峰峰值与最高收益可行点证书（`summary.csv`），以及原预算单位的 `dual_phase.png`。
 - **策略归档 `policies.npz`**：始终包含安全边索引 `states`、`actions` 与各方法终点策略；临床基准若存在可行 NPG 检查点则额外写入 `best_feasible_npg`。
 - **EXP 证书 `exp_reference.json` 与 `exp_reference.npz`**：
   - JSON 含 `safe_expert`、`lp`、`exp`（内嵌 `kkt` 与 `bellman` 证书）及 `slater` 严格可行报告；无穷偏离序列化为 `"Infinity"`，零半径乘子与证书为 `null`。

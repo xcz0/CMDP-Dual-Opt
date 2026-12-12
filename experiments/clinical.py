@@ -2,6 +2,7 @@
 
 from collections import deque
 from collections.abc import Callable, Sequence
+from math import lcm
 import os
 import platform
 from statistics import median
@@ -13,8 +14,9 @@ import pandas as pd
 import typer
 
 from icu_sepsis_cmdp.analysis import lp_policy_metrics, verify_lp_reference
+from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
-from icu_sepsis_cmdp.plotting import plot_benchmark
+from icu_sepsis_cmdp.plotting import plot_benchmark, plot_dual_phase
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     METRICS,
@@ -27,6 +29,7 @@ from icu_sepsis_cmdp.solvers import (
     verify_checkpoint_policy,
 )
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
+from icu_sepsis_cmdp.solvers.lp.regularized import support_model
 
 from .common import (
     BudgetFactorOption,
@@ -151,6 +154,66 @@ def benchmark_methods(
                     alpha=alpha,
                     adaptive=adaptive,
                 ),
+            )
+        )
+    return methods
+
+
+def evaluation_methods(
+    budget: int, interval: int, inner_steps: int
+) -> list[tuple[str, Callable[..., SolverResult], dict[str, Any]]]:
+    """Schedule completed iterates at identical cumulative evaluation counts."""
+    unit = lcm(2, inner_steps)
+    steps = budget - 1
+    if steps < unit or steps % unit or interval % unit:
+        raise typer.BadParameter(
+            f"--evaluation-budget must be 1 plus a positive multiple of {unit}; "
+            f"--log-every must be a positive multiple of {unit}."
+        )
+    single = dict(max_iter=steps, log_every=interval)
+    npg = dict(eta=0.5, dual_step=0.02)
+    methods: list[tuple[str, Callable[..., SolverResult], dict[str, Any]]] = [
+        ("PD-PG", lp_solvers.solve_pd_pg, dict(**single, eta=1.0, dual_step=0.02))
+    ]
+    for normalize in (False, True):
+        suffix = " normalized" if normalize else ""
+        methods.extend(
+            [
+                (
+                    "NPG-PD" + suffix,
+                    lp_solvers.solve_npg_pd,
+                    dict(**single, **npg, normalize=normalize),
+                ),
+                (
+                    "ALM-NPG" + suffix,
+                    lp_solvers.solve_alm_npg,
+                    dict(
+                        max_iter=steps // inner_steps,
+                        log_every=interval // inner_steps,
+                        eta=0.5,
+                        rho=0.2,
+                        inner_steps=inner_steps,
+                        normalize=normalize,
+                    ),
+                ),
+                (
+                    "Optimistic NPG-PD" + suffix,
+                    lp_solvers.solve_optimistic_npg_pd,
+                    dict(
+                        max_iter=steps // 2,
+                        log_every=interval // 2,
+                        **npg,
+                        normalize=normalize,
+                    ),
+                ),
+            ]
+        )
+    for name, anneal in (("Fixed entropy NPG", False), ("Annealed entropy NPG", True)):
+        methods.append(
+            (
+                name,
+                lp_solvers.solve_regularized,
+                dict(**single, **npg, tau=0.001, entropy=True, anneal=anneal),
             )
         )
     return methods
@@ -391,7 +454,11 @@ def run(
     inner_steps: PositiveIntOption = 5,
     admm_iterations: PositiveIntOption = 20_000,
     log_every: Annotated[
-        int, typer.Option(min=1, help="Checkpoint interval in outer steps.")
+        int,
+        typer.Option(
+            min=1,
+            help="Checkpoint interval in outer steps, or in evaluations with --evaluation-budget.",
+        ),
     ] = 50,
     admm_log_every: PositiveIntOption = 50,
     repeats: PositiveIntOption = 3,
@@ -404,17 +471,47 @@ def run(
         ),
     ] = False,
     plot_only: PlotOnlyOption = False,
+    evaluation_budget: Annotated[
+        int | None,
+        typer.Option(
+            min=2,
+            help="Run the matched policy-evaluation benchmark, including initialization.",
+        ),
+    ] = None,
 ) -> None:
     """Compare exact and iterative solvers under two clinical cost budgets."""
     out = opts.out_dir
+    if evaluation_budget is not None:
+        out = out / "equal_evaluations"
+    if evaluation_budget is not None and admm_penalty_scan:
+        raise typer.BadParameter(
+            "--evaluation-budget and --admm-penalty-scan select different benchmarks"
+        )
     if plot_only:
-        ref_meta = read_json(out / "benchmark.json")["reference"]
-        plot_benchmark(read_csv(out / "trace.csv"), ref_meta, out)
+        metadata = read_json(out / "benchmark.json")
+        trace = read_csv(out / "trace.csv")
+        if metadata.get("config", {}).get("evaluation_budget") is not None:
+            plot_dual_phase(trace, metadata["reference"], out)
+        else:
+            plot_benchmark(trace, metadata["reference"], out)
         return
+
+    if evaluation_budget is not None:
+        methods = evaluation_methods(evaluation_budget, log_every, inner_steps)
+        if opts.gamma != 1:
+            raise typer.BadParameter("The matched entropy controls require --gamma 1")
+    else:
+        methods = benchmark_methods(
+            iterations=iterations,
+            inner_steps=inner_steps,
+            admm_iterations=admm_iterations,
+        )
 
     start = perf_counter()
     loaded = read_model(opts)
-    model = loaded.model
+    model = (
+        support_model(loaded.model) if evaluation_budget is not None else loaded.model
+    )
     load_s = perf_counter() - start
     budgets = expert_budgets(model, budget_factor)
     if admm_penalty_scan:
@@ -438,18 +535,29 @@ def run(
         methods={},
     )
     rows: list[dict[str, Any]] = []
+    if evaluation_budget is not None:
+        grid = sorted({*range(1, evaluation_budget + 1, log_every), evaluation_budget})
+        ref_prices = [reference["lambda1"], reference["lambda2"]]
+        matched_summary = []
+        for name, solver, params in methods:
+            trace, _, _, stats = _run_repeated(
+                model, budgets, ref, name, solver, params, repeats
+            )
+            audit["methods"][name] = stats
+            rows.extend(trace)
+            matched_summary.append(evaluation_summary(trace, ref_prices, grid))
+        write_trace(out / "trace.csv", rows)
+        write_csv(out / "summary.csv", matched_summary)
+        write_json(out / "benchmark.json", audit)
+        plot_dual_phase(rows, reference, out)
+        return
+
     summary: list[dict[str, Any]] = [lp_summary]
     npg_params: dict[str, dict[str, Any]] = {}
     policies: dict[str, Any] = dict(
         states=model.states, actions=model.actions, lp=ref.solutions["last"].policy
     )
-    pending_methods = deque(
-        benchmark_methods(
-            iterations=iterations,
-            inner_steps=inner_steps,
-            admm_iterations=admm_iterations,
-        )
-    )
+    pending_methods = deque(methods)
     while pending_methods:
         name, solver, params = pending_methods.popleft()
         params["log_every"] = (

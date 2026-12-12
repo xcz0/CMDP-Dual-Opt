@@ -11,6 +11,7 @@
 | **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | CVXPY 声明式建模（HiGHS 对偶单纯形后端）+ 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
 | **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算、价格精修及最小可行/饱和半径精确求解 | `solvers/exp/cone_exact.py`、`certificates.py`、`radii.py` |
 | **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/pd_pg.py` |
+| **LP 手写迭代** | 乐观 NPG-PD | LP | 策略与两项价格 | 策略 KL 镜面步与价格投影的外梯度预测–校正 | `solvers/lp/optimistic_npg_pd.py` |
 | **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
 | **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
 | **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
@@ -40,7 +41,7 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 ### 3. 预算无量纲化
 
-当 `normalize=True`（且 $d_i > 0$）时，LP 线的 NPG-PD 与 ALM-NPG 将代价按预算缩放为 $\tilde c_i = c_i / d_i$（对应单位预算 1），在缩放空间更新内部乘子 $\hat\lambda_i$，而计算复合动作价值和对外记录轨迹时始终换回原预算单位 $\lambda_i = \hat\lambda_i / d_i$。
+当 `normalize=True`（且 $d_i > 0$）时，LP 线的 NPG-PD、乐观 NPG-PD 与 ALM-NPG 将代价按预算缩放为 $\tilde c_i = c_i / d_i$（对应单位预算 1），在缩放空间更新内部乘子 $\hat\lambda_i$，而计算复合动作价值和对外记录轨迹时始终换回原预算单位 $\lambda_i = \hat\lambda_i / d_i$。
 
 ### 4. 固定价格对偶求值
 
@@ -90,6 +91,20 @@ $$\lambda_i^{(k+1)} = \max\!\Big(0,\; \lambda_i^{(k)} + \eta_\lambda\big(J_i^{\p
 $$\pi^{(k+1)}(\cdot \mid s) = \arg\max_{p \in \Delta(\mathcal{A}_{\text{safe}}(s))} \left\{\big\langle p, Q_{\lambda^{(k)}}^{\pi^{(k)}}(s, \cdot) \big\rangle - \frac{1}{\eta_\pi} D_{\mathrm{KL}}\big(p \,\Vert\, \pi^{(k)}(\cdot \mid s)\big)\right\}$$
 
 闭式更新在 logit 空间等价于加上 $\eta_\pi A_{\lambda^{(k)}}^{\pi^{(k)}}(s, a)$，随后执行投影对偶下降（支持可选预算无量纲化及占有测度全程/尾平均恢复）。
+
+#### 乐观 NPG-PD（Extragradient / Mirror-Prox）
+
+以 $z_k$ 表示策略 logits，$\pi_k=\operatorname{softmax}_s(z_k)$。令 $S=I$（原尺度）或 $S=\operatorname{diag}(d)$（预算归一化），内部乘子为 $u_k$，原单位价格为 $\lambda_k=S^{-1}u_k$。从 $(z_k,u_k)$ 同时预测策略和乘子：
+
+$$\tilde z=z_k+\eta_\pi A_{\lambda_k}^{\pi_k},\qquad
+\tilde u=[u_k+\eta_\lambda S^{-1}(J_C^{\pi_k}-d)]_+.$$
+
+在预测策略 $\tilde\pi=\operatorname{softmax}_s(\tilde z)$ 上重新求解价值与占有测度，以预测价格 $\tilde\lambda=S^{-1}\tilde u$ 计算复合优势。校正仍以本轮起点为基准：
+
+$$z_{k+1}=z_k+\eta_\pi A_{\tilde\lambda}^{\tilde\pi},\qquad
+u_{k+1}=[u_k+\eta_\lambda S^{-1}(J_C^{\tilde\pi}-d)]_+.$$
+
+第二次策略评估给出校正策略的占有测度，并供下一轮预测复用。经过 $k$ 轮共需 $1+2k$ 次精确策略评估，其中一次用于初始化。求解器对校正点计算全程平均、尾平均和原单位价格轨迹。预测价格保存在检查点的 `input_prices`。
 
 ### 3. Augmented Lagrangian NPG（`solvers/lp/alm_npg.py`）
 

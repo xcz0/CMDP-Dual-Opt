@@ -166,6 +166,14 @@ _KNOWN_SERIES_STYLES: dict[str, SeriesStyle] = {
         lw=1.4,
         zorder=4,
     ),
+    "Optimistic NPG-PD": SeriesStyle("Optimistic NPG-PD", PALETTE["teal"], zorder=5),
+    "Optimistic NPG-PD normalized": SeriesStyle(
+        "Optimistic NPG-PD normalized", PALETTE["teal"], dashes=(4.2, 1.8), zorder=5
+    ),
+    "Fixed entropy NPG": SeriesStyle("Fixed entropy NPG", PALETTE["magenta"]),
+    "Annealed entropy NPG": SeriesStyle(
+        "Annealed entropy NPG", PALETTE["violet"], dashes=(2, 1.5)
+    ),
     "ADMM": SeriesStyle(
         label=r"ADMM ($\rho=1$)",
         color=PALETTE["blue"],

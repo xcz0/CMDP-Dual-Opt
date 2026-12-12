@@ -47,6 +47,9 @@ uv run python -m experiments audit
 uv run python -m experiments clinical
 uv run python -m experiments clinical --admm-penalty-scan
 
+# 9 组策略空间方法各做 5,001 次精确评估，结果写入 results/equal_evaluations/
+uv run python -m experiments clinical --evaluation-budget 5001 --repeats 1
+
 # 3. 临界状态临床画像、安全阈值与剂量权重敏感性
 uv run python -m experiments sensitivity
 
@@ -76,6 +79,7 @@ OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --iterations 20 --
 
 # 基于已保存 CSV/JSON 重绘图表
 uv run python -m experiments clinical --plot-only
+uv run python -m experiments clinical --evaluation-budget 5001 --plot-only
 uv run python -m experiments pareto --plot-only
 uv run python -m experiments trajectory --plot-only
 uv run python -m experiments frontier --plot-only

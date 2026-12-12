@@ -298,3 +298,64 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
             float(model.r @ ref.solutions["last"].edge_occupancy),
             atol=1e-4,
         )
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+def test_optimistic_npg_prediction_and_correction(
+    sequential_model, normalize, monkeypatch
+):
+    from icu_sepsis_cmdp.solvers import policy_runner
+    from icu_sepsis_cmdp.solvers.lp import optimistic_npg_pd
+
+    model = sequential_model
+    pi = model.expert
+    base = evaluate(model, pi)
+    budgets = base.cost_returns * [0.6, 1.1]
+    scale = budgets if normalize else np.ones(2)
+    eta, dual_step = 0.6, 0.15
+    # Q and advantage differ only by a state-dependent softmax offset.
+    predicted = policy_from_logits(model, np.log(pi) + eta * base.reward_q)
+    pred_ev = evaluate(model, predicted)
+    pred_prices = np.maximum(0, dual_step * (base.cost_returns - budgets) / scale**2)
+    corrected = policy_from_logits(
+        model, np.log(pi) + eta * (pred_ev.reward_q - pred_prices @ pred_ev.cost_q)
+    )
+    corrected_prices = np.maximum(
+        0, dual_step * (pred_ev.cost_returns - budgets) / scale**2
+    )
+    observed = []
+
+    def counted_evaluate(model, policy, **kwargs):
+        observed.append(policy.copy())
+        return evaluate(model, policy, **kwargs)
+
+    monkeypatch.setattr(policy_runner, "evaluate", counted_evaluate)
+    monkeypatch.setattr(optimistic_npg_pd, "evaluate", counted_evaluate)
+    result = lp_solvers.solve_optimistic_npg_pd(
+        model, budgets, max_iter=1, eta=eta, dual_step=dual_step, normalize=normalize
+    )
+    assert_allclose(observed, [pi, predicted, corrected], atol=1e-13, rtol=0)
+    assert [p.evaluations for p in result.trace] == [1, len(observed)]
+    assert_allclose(result.trace[-1].input_prices, pred_prices)
+    assert_allclose(result.budget_multipliers, corrected_prices)
+    for variant in ("last", "avg", "tail"):
+        assert_allclose(result.solutions[variant].policy, corrected)
+        assert_allclose(
+            result.solutions[variant].edge_occupancy,
+            evaluate(model, corrected).edge_occupancy,
+        )
+
+
+def test_optimistic_npg_last_converges_at_two_budget_kink(one_step_model):
+    budgets = np.array([0.25, 0.35])
+    result = lp_solvers.solve_optimistic_npg_pd(
+        one_step_model, budgets, eta=1.0, dual_step=1.0, max_iter=1200, log_every=200
+    )
+    last = result.solutions["last"]
+    assert_allclose(last.edge_occupancy, [0.4, 0.25, 0.35, 0, 0], atol=1e-8, rtol=0)
+    assert_allclose(result.budget_multipliers, [0.6, 0.8], atol=1e-8, rtol=0)
+    ev = evaluate(one_step_model, last.policy)
+    assert np.max(ev.cost_returns - budgets) <= 1e-8
+    upper, _, _ = fixed_price_dual(one_step_model, budgets, result.budget_multipliers)
+    assert abs(upper - ev.reward_return) <= 1e-8
+    assert result.diagnostics["policy_evaluations"] == 2401

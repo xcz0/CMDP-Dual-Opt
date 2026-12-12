@@ -253,41 +253,9 @@ def _budget_figure(trace: ClinicalTrace) -> Figure:
     return fig
 
 
-def _phase_zoom_bounds(
-    last_df: pd.DataFrame,
-    p1: float,
-    p2: float,
-) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Focus the detail phase panel tightly on the non-negative neighborhood of lambda*."""
-    span = max(abs(p1), abs(p2), 1e-3)
-    local_df = last_df.loc[last_df["method"] != "PD-PG"]
-    if local_df.empty:
-        local_df = last_df
-
-    x_vals = local_df["lambda1"].to_numpy(dtype=float)
-    y_vals = local_df["lambda2"].to_numpy(dtype=float)
-    pos_x = x_vals[np.isfinite(x_vals) & (x_vals >= 0.0)]
-    pos_y = y_vals[np.isfinite(y_vals) & (y_vals >= 0.0)]
-
-    x_cap = p1 + 3.0 * span
-    y_cap = p2 + 3.0 * span
-    near_x = pos_x[pos_x <= x_cap]
-    near_y = pos_y[pos_y <= y_cap]
-
-    x_high = max(
-        float(near_x.max()) * 1.08 if near_x.size else 0.0,
-        p1 + 0.65 * span,
-    )
-    y_high = max(
-        float(near_y.max()) * 1.12 if near_y.size else 0.0,
-        p2 + 0.55 * span,
-    )
-    x_low = -0.09 * max(x_high, span)
-    y_low = -0.09 * max(y_high, span)
-    return (x_low, x_high), (y_low, y_high)
-
-
-def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
+def _phase_figure(
+    trace: ClinicalTrace, ref: Mapping[str, Any], *, tail_detail: bool = False
+) -> Figure:
     fig = Figure(figsize=(10.2, 4.7), layout="constrained")
     dual, detail = fig.subplots(1, 2)
     p1, p2 = float(ref["lambda1"]), float(ref["lambda2"])
@@ -295,7 +263,13 @@ def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
     last_df = trace.frame.loc[~trace.frame["averaged"]]
     present = set(last_df["series"].tolist())
     last_order = [name for name in trace.order if name in present]
-    endpoints = last_df.groupby("series", sort=False).tail(1)
+    by_series = last_df.groupby("series", sort=False)
+    endpoints = by_series.tail(1)
+    local = last_df
+    if tail_detail:
+        # Each matched method uses the same evaluation grid and trailing 10% window.
+        n_tail = int(np.ceil(0.1 * by_series.size().iloc[0]))
+        local = by_series.tail(n_tail)
 
     handles: list[Artist] = []
     labels: list[str] = []
@@ -303,7 +277,7 @@ def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
     for idx, ax in enumerate((dual, detail)):
         h_ax, l_ax = _draw_series_lines(
             ax,
-            last_df,
+            last_df if idx == 0 else local,
             last_order,
             trace.styles,
             x="lambda1",
@@ -351,7 +325,16 @@ def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
             ylabel=r"High-dose shadow price $\lambda_{\mathrm{dose}}$",
         )
 
-    xlim_zoom, ylim_zoom = _phase_zoom_bounds(last_df, p1, p2)
+    radius = 0.4 * max(abs(p1), abs(p2), 1e-3)
+    width = height = radius
+    if tail_detail:
+        # PD-PG excursions are visible in full on the global panel.
+        nearby = local.loc[local["method"] != "PD-PG"]
+        if not nearby.empty:
+            width = max(radius * 0.25, 1.1 * (nearby["lambda1"] - p1).abs().max())
+            height = max(radius * 0.25, 1.1 * (nearby["lambda2"] - p2).abs().max())
+    xlim_zoom = (max(0.0, p1 - width), p1 + width)
+    ylim_zoom = (max(0.0, p2 - height), p2 + height)
     detail.axvline(p1, color="#64748B", ls=":", lw=0.75, zorder=1)
     detail.axhline(p2, color="#64748B", ls=":", lw=0.75, zorder=1)
     detail.set_xlim(*xlim_zoom)
@@ -378,7 +361,9 @@ def _phase_figure(trace: ClinicalTrace, ref: Mapping[str, Any]) -> Figure:
     set_panel_title(dual, "Global multiplier trajectory", panel_index=0)
     set_panel_title(
         detail,
-        r"Neighborhood of exact LP prices $\lambda^\star$",
+        r"Final 10% of checkpoints near $\lambda^\star$"
+        if tail_detail
+        else r"Neighborhood of exact LP prices $\lambda^\star$",
         panel_index=1,
     )
 
@@ -502,6 +487,17 @@ def _gap_figure(trace: ClinicalTrace) -> Figure:
     return fig
 
 
+def plot_dual_phase(
+    trace_rows: TableInput,
+    ref: Mapping[str, Any],
+    out_dir: PathLike,
+) -> Path:
+    """Render the matched-evaluation price trajectories using saved LP prices."""
+    with publication_context():
+        fig = _phase_figure(prepare_clinical_trace(trace_rows), ref, tail_detail=True)
+        return save_figure(fig, out_dir, "dual_phase.png")
+
+
 def plot_benchmark(
     trace_rows: TableInput,
     ref: Mapping[str, Any],
@@ -530,5 +526,6 @@ __all__ = [
     "_gap_figure",
     "_phase_figure",
     "plot_benchmark",
+    "plot_dual_phase",
     "plot_pareto",
 ]

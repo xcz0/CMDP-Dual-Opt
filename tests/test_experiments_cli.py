@@ -267,3 +267,84 @@ def test_stability_cli(data_dir, tmp_path):
     spectrum = read_csv(tmp_path / "spectrum.csv")
     assert set(spectrum.loc[spectrum.family == "annealed", "frozen_step"]) == {0, 2, 3}
     _check_redraw("stability", tmp_path, "spectrum.png")
+
+
+def test_matched_clinical_cli(data_dir, tmp_path):
+    args = ("--evaluation-budget", "201", "--log-every", "10", "--repeats", "1")
+    _run("clinical", data_dir, tmp_path, *args)
+    out = tmp_path / "equal_evaluations"
+    summary = read_csv(out / "summary.csv").set_index("method")
+    trace = read_csv(out / "trace.csv")
+    ref = read_json(out / "benchmark.json")["reference"]
+    assert tuple(trace.columns) == TRACE_COLUMNS
+    assert set(summary.index) == {
+        "PD-PG",
+        "NPG-PD",
+        "NPG-PD normalized",
+        "ALM-NPG",
+        "ALM-NPG normalized",
+        "Optimistic NPG-PD",
+        "Optimistic NPG-PD normalized",
+        "Fixed entropy NPG",
+        "Annealed entropy NPG",
+    }
+    for method, rows in trace.groupby("method"):
+        last = rows[rows.variant == "last"]
+        assert last.evaluations.tolist() == list(range(1, 202, 10))
+        final = last.iloc[-1]
+        record = summary.loc[method]
+        assert record.tail_checkpoints == 3
+        np.testing.assert_allclose(
+            [record.ptp1, record.ptp2],
+            np.ptp(last[["violation1", "violation2"]].tail(3).to_numpy(), axis=0),
+            atol=1e-15,
+        )
+        assert record.feasible == (max(final.violation1, final.violation2) <= 1e-8)
+        assert record.price_distance == pytest.approx(
+            np.hypot(final.lambda1 - ref["lambda1"], final.lambda2 - ref["lambda2"])
+        )
+        feasible = rows[rows.feasible]
+        if feasible.empty:
+            assert pd.isna(record.best_duality_gap)
+        else:
+            best = feasible.loc[feasible.reward.idxmax()]
+            assert record.best_variant == best.variant
+            assert record.best_evaluations == best.evaluations
+            assert record.best_duality_gap == pytest.approx(
+                best.dual_value - best.reward
+            )
+    assert summary.loc["Optimistic NPG-PD", "iteration"] == 100
+    assert summary.loc["ALM-NPG", "iteration"] == 40
+    assert summary.loc["PD-PG", "iteration"] == 200
+    _check_redraw("clinical", out, "dual_phase.png")
+    assert not (out / "convergence.png").exists()
+
+
+@pytest.mark.parametrize("budget,interval", [("20", "10"), ("21", "5")])
+def test_matched_clinical_rejects_incomplete_steps(tmp_path, budget, interval):
+    with pytest.raises(SystemExit) as err:
+        _run(
+            "clinical",
+            tmp_path,
+            tmp_path,
+            "--evaluation-budget",
+            budget,
+            "--log-every",
+            interval,
+        )
+    assert err.value.code == 2
+
+
+def test_matched_methods_count_actual_evaluations(sequential_model, monkeypatch):
+    from unittest.mock import Mock
+
+    from icu_sepsis_cmdp.core import evaluation
+
+    # Count one joint value/occupancy solve per exact policy evaluation.
+    counter = Mock(wraps=evaluation._solve_bellman_system)
+    monkeypatch.setattr(evaluation, "_solve_bellman_system", counter)
+    for name, solve, params in clinical.evaluation_methods(31, 12, inner_steps=3):
+        counter.reset_mock()
+        result = solve(sequential_model, [0.4, 0.5], **params)
+        assert counter.call_count == result.trace[-1].evaluations == 31, name
+        assert [point.evaluations for point in result.trace] == [1, 13, 25, 31]

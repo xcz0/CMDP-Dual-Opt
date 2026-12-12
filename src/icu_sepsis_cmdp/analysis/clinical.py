@@ -1,5 +1,6 @@
 """Clinical baselines and LP reference verification."""
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -15,7 +16,7 @@ from ..core import (
 )
 from ..solvers import PolicySolution, SolverResult
 from ..solvers import lp as lp_solvers
-from ..solvers import FEASIBILITY_TOL
+from ..solvers import FEASIBILITY_TOL, final_window_summary
 
 
 def clinical_baselines(
@@ -148,3 +149,41 @@ def verify_lp_reference(
     ):
         raise ValueError("LP policy recovery or support check failed")
     return ref, reference, lp_summary
+
+
+def evaluation_summary(
+    rows: Sequence[Mapping[str, Any]],
+    reference_prices: ArrayLike,
+    grid: Sequence[int],
+) -> dict[str, Any]:
+    """Summarize one certified run on the requested policy-evaluation grid."""
+    last = [row for row in rows if row["variant"] == "last"]
+    if [row["evaluations"] for row in last] != list(grid):
+        raise ValueError("Solver checkpoints disagree with the shared evaluation grid")
+    final = last[-1]
+    tail = final_window_summary(rows, problem="LP")
+    prices = np.array([final["lambda1"], final["lambda2"]])
+    best = max(
+        (row for row in rows if row["feasible"]),
+        key=lambda row: row["reward"],
+        default=None,
+    )
+    return dict(
+        method=final["method"],
+        evaluations=final["evaluations"],
+        iteration=final["iteration"],
+        reward=final["reward"],
+        lambda1=prices[0],
+        lambda2=prices[1],
+        price_distance=float(np.linalg.norm(prices - np.asarray(reference_prices))),
+        violation1=final["violation1"],
+        violation2=final["violation2"],
+        feasible=final["feasible"],
+        tail_checkpoints=tail["checkpoints"],
+        ptp1=tail["peak_to_peak"][0],
+        ptp2=tail["peak_to_peak"][1],
+        best_variant=best["variant"] if best else None,
+        best_evaluations=best["evaluations"] if best else None,
+        best_reward=best["reward"] if best else None,
+        best_duality_gap=best["duality_gap"] if best else None,
+    )

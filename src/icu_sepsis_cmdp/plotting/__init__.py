@@ -1,6 +1,6 @@
 """Publication-grade figure renderers for clinical-LP and trajectory-KL experiments."""
 
-from .clinical import plot_benchmark
+from .clinical import plot_benchmark, plot_dual_phase
 from .data import (
     ClinicalTrace,
     ParetoGrid,
@@ -55,6 +55,7 @@ __all__ = [
     "float_column",
     "format_action_tick",
     "plot_benchmark",
+    "plot_dual_phase",
     "plot_exp_benchmark",
     "plot_kl_frontier",
     "plot_pareto",

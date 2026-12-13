@@ -11,6 +11,9 @@ from ..core import FiniteKLSupport, Model, recover_policy, trajectory_kl
 from ..core.evaluation import _evaluate_normalized
 
 
+REFERENCE_TOL = 1e-8
+
+
 @dataclass(frozen=True)
 class PolicySolution:
     policy: FloatArray

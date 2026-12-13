@@ -23,6 +23,25 @@ class FiniteKLSupport:
     flow: sparse.csc_matrix
     d0: FloatArray
 
+    @classmethod
+    def from_masks(
+        cls, model: Model, reachable: BoolArray, edges: BoolArray
+    ) -> "FiniteKLSupport":
+        """Compact a closed support or face without renormalizing its prior."""
+        state_map = np.cumsum(reachable) - 1
+        state_indices = state_map[model.states[edges]]
+        state_starts = np.flatnonzero(np.r_[True, np.diff(state_indices) != 0])
+        return cls(
+            reachable=reachable,
+            edges=edges,
+            state_indices=state_indices,
+            state_starts=state_starts,
+            prior=model.expert[edges],
+            transition=model.edge_transition[edges][:, reachable],
+            flow=model.B[reachable][:, edges],
+            d0=model.d0[reachable],
+        )
+
     @property
     def n_states(self) -> int:
         return int(self.d0.size)
@@ -53,19 +72,7 @@ def finite_kl_support(model: Model) -> tuple[BoolArray, BoolArray]:
 def finite_kl_subgraph(model: Model) -> FiniteKLSupport:
     """Build compact indices and sparse operators on reachable positive-prior edges."""
     reachable, edges = finite_kl_support(model)
-    state_map = np.cumsum(reachable) - 1
-    state_indices = state_map[model.states[edges]]
-    state_starts = np.flatnonzero(np.r_[True, np.diff(state_indices) != 0])
-    return FiniteKLSupport(
-        reachable=reachable,
-        edges=edges,
-        state_indices=state_indices,
-        state_starts=state_starts,
-        prior=model.expert[edges],
-        transition=model.edge_transition[edges][:, reachable],
-        flow=model.B[reachable][:, edges],
-        d0=model.d0[reachable],
-    )
+    return FiniteKLSupport.from_masks(model, reachable, edges)
 
 
 def trajectory_kl(model: Model, mu: ArrayLike) -> float:

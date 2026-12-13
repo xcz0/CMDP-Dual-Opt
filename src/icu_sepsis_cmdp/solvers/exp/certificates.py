@@ -6,7 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import rel_entr
 
-from ..._types import ArrayLike, FloatArray
+from ..._types import ArrayLike, BoolArray, FloatArray
 from ...core import (
     Evaluation,
     FiniteKLSupport,
@@ -54,7 +54,37 @@ def kkt_certificate(
     evaluation: Evaluation,
     policy_slack: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """Compute full conic primal/dual KKT residuals and export certificate arrays."""
+    """Certify maximum reward on the finite-KL support."""
+    objective = float(support.d0 @ conic.flow_dual + limits @ conic.prices)
+    slack = limits - np.r_[model.C[:, support.edges] @ conic.mu, conic.t.sum()]
+    return cone_kkt(
+        model,
+        support,
+        conic,
+        slack,
+        policy_slack,
+        equality=np.zeros(3, dtype=bool),
+        reward=model.r[support.edges],
+        temperature=conic.prices[2],
+        dual_objective=objective,
+        gap=objective - evaluation.reward_return,
+    )
+
+
+def cone_kkt(
+    model: Model,
+    support: FiniteKLSupport,
+    conic: ConicSolution,
+    cone_slack: FloatArray,
+    policy_slack: FloatArray,
+    *,
+    equality: BoolArray,
+    reward: FloatArray | float,
+    temperature: float,
+    dual_objective: float,
+    gap: float,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Check conic KKT in original units, allowing signed equality prices."""
     mu, t, nu = conic.mu, conic.t, conic.nu
     flow_dual = conic.flow_dual
     marginal_dual = conic.marginal_dual
@@ -67,32 +97,34 @@ def kkt_certificate(
     flow = support.flow
     clinical = model.C[:, support.edges]
     reference = nu[states] * prior
-    cone_slack = limits - np.r_[clinical @ mu, t.sum()]
+    inequality = ~equality
     stationarity = np.r_[
         flow.T @ flow_dual
         + marginal_dual[states]
         + clinical.T @ prices[:2]
-        - model.r[support.edges]
+        - reward
         - v,
-        prices[2] + u,
+        temperature + u,
         -marginal_dual - np.bincount(states, prior * w),
     ]
-    objective = float(support.d0 @ flow_dual + limits @ prices)
 
     report: dict[str, Any] = dict(
         flow_residual=float(np.max(abs(flow @ mu - support.d0))),
         marginal_residual=float(np.max(abs(np.bincount(states, mu) - nu))),
         cone_budget_slack=cone_slack,
-        cone_budget_complementarity=prices * cone_slack,
+        cone_budget_violation=float(
+            np.max(np.where(equality, abs(cone_slack), -cone_slack), initial=0.0)
+        ),
+        cone_budget_complementarity=np.where(inequality, prices * cone_slack, 0.0),
         primal_cone_violation=exp_violation(-t, mu, reference),
-        price_violation=float(max(0.0, -prices.min())),
+        price_violation=float(-prices[inequality].min(initial=0.0)),
         dual_cone_violation=exp_violation(-v, -u, np.e * w),
         stationarity_residual=float(np.max(abs(stationarity))),
         max_edge_complementarity=float(np.max(abs(-t * u + mu * v + reference * w))),
         policy_budget_slack=policy_slack,
-        policy_budget_complementarity=prices * policy_slack,
-        dual_objective=objective,
-        duality_gap=objective - evaluation.reward_return,
+        policy_budget_complementarity=np.where(inequality, prices * policy_slack, 0.0),
+        dual_objective=dual_objective,
+        duality_gap=gap,
     )
     arrays: dict[str, np.ndarray] = dict(
         reachable_states=np.flatnonzero(support.reachable),
@@ -139,12 +171,14 @@ def verify_bellman_dual(
     return report, dual.value, dual.policy
 
 
-def certificates_within_tolerance(kkt: dict[str, Any], bellman_gap: float) -> bool:
+def certificates_within_tolerance(
+    kkt: dict[str, Any], bellman_gap: float, bellman_residual: float = 0.0
+) -> bool:
     """Check conic feasibility, stationarity, complementarity and both objective gaps."""
     errors = [
         kkt["flow_residual"],
         kkt["marginal_residual"],
-        max(0.0, -float(kkt["cone_budget_slack"].min())),
+        kkt["cone_budget_violation"],
         kkt["primal_cone_violation"],
         kkt["price_violation"],
         kkt["dual_cone_violation"],
@@ -154,6 +188,7 @@ def certificates_within_tolerance(kkt: dict[str, Any], bellman_gap: float) -> bo
         float(np.max(np.abs(kkt["policy_budget_complementarity"]))),
         abs(kkt["duality_gap"]),
         abs(bellman_gap),
+        bellman_residual,
     ]
     return within_reference_tol(errors)
 

@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 数据加载与模型审计 | 官方表校验、安全动作集构建、递归吸收性验证、基线评估 | 已完成 | `src/icu_sepsis_cmdp/data/`、`experiments/audit.py` |
 | 数学建模与对偶理论 | 双临床预算 LP（强对偶/KKT/有限随机化）+ 三预算轨迹 KL EXP（Slater 命题/非对称锥对偶/Softmax-Bellman 等价） | 已完成 | [数学建模与对偶理论](theory/math_modeling.md) |
-| 精确参考求解器 | 基于 CVXPY 声明式建模的 HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算、Bellman 价格精修及最小可行/饱和 KL 半径精确求解） | 已完成 | `solvers/lp/exact.py`、`solvers/exp/{cone_exact,certificates,radii}.py` |
+| 精确参考求解器 | SciPy/HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ CVXPY/Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算、Bellman 价格精修及最小可行/饱和 KL 半径精确求解） | 已完成 | `solvers/lp/exact.py`、`solvers/exp/{cone_exact,certificates,radii}.py` |
 | 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、乐观 NPG-PD（预测–校正）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP；同支撑机制对照：固定/退火弱熵与固定 KL 精确/单步内层 | 已完成 | [求解算法设计](theory/algorithms.md)、`solvers/lp/regularized.py`、`solvers/exp/mirror.py` |
 | 核心数值实验与图表 | 临床双预算基准与双轨计时、九组等评估次数对照及二维价格相图、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、六个 KL 半径的五方法统一精度竞速、末次迭代 38 组机制对照与平衡点局部谱、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`analysis/stability.py`、`experiments/stability.py`、`docs/figures/` |
 
@@ -36,3 +36,16 @@
 - **文档体系**：核心理论、算法设计、架构及实验报告已整理；数值证书是有限精度验收。严格误差认证与全域锥投影核查仍属后续工作，见[未来规划](future_work/README.md)。
 - **图表资产**：全部 12 张最终实验图表快照均已保存在 `docs/figures/`，支持离线查阅，并可通过对应实验子命令完整复现（全部 6 个出图命令 `clinical`、`pareto`、`trajectory`、`frontier`、`stability`、`exp-race` 均支持 `--plot-only` 仅重绘）。
 - **可复现性**：所有实验均提供命令行入口及默认参数，支持单线程 OpenBLAS 确定性复现（命令见 [README.md](../README.md)）。
+
+## 四、精确求解器重构复核（#14）
+
+以 `560fdd2` 为基线，使用同一份官方表、默认模型、90% 双临床预算和单线程 OpenBLAS 复算。LP、1 nat EXP 和两个边界半径均通过验收。下表的耗时为模型加载后独立调用求解函数三次的墙钟时间中位数，包含建模、求解和证书检查。LP 开启独立对偶，EXP 的 Phase-I 单独验证。计时仅反映本机本次运行。
+
+| 求解器 | 重构前后策略重评收益 | 重构前耗时（秒） | 重构后耗时（秒） | 独立对偶间隙绝对值（重构前 → 重构后） |
+|---|---:|---:|---:|---:|
+| LP | 0.869009648656 | 6.653 | 6.261 | 9.33e-15 → 9.21e-15 |
+| 1 nat EXP | 0.821630569854 | 4.026 | 4.080 | 5.57e-10 → 5.57e-10 |
+
+- 两组策略的临床代价均为 (0.66068767, 1.75606066)。LP 与 EXP 乘子分别为 (0.00830639, 0.01010624) 与 (0.00536603, 0.00462945, 0.01711851)，最大流残差分别为 2.94e-14 和 1.02e-12。EXP 最大驻点残差为 7.90e-10。LP 的独立对偶间隙与互补残差仅在浮点舍入量级上变化。
+- 最小可行与饱和 KL 半径分别保持在 0.043646875098 和 12.678761456476 nat。状态 187、648 单独和联合限幅的收益、代价、KL 与动作概率同[原始记录](results.md#3-局部限幅-vs-全局轨迹-kl-的收益代价)一致。0.05 nat 时 Clarabel 候选策略超额 2.52e-8，仍返回 `inaccurate` 并保留价格供精修。
+- 按 Git 跟踪的 Python 文件字节数统计，`src/` 从 271,736 减至 262,910 字节。计入 `experiments/` 和 `tests/` 后，从 468,226 减至 462,917 字节。

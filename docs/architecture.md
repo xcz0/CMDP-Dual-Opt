@@ -55,7 +55,7 @@ flowchart LR
 ### 2. MDP 核心算子（`core/`：`evaluation.py`、`kl.py`、`duals.py`）
 - `evaluate(model, policy, *, with_kl=False, with_entropy=False) -> Evaluation`：单次 LU 分解同时求状态价值、伴随访问测度、动作价值及可选未来路径 KL 价值 `kl_value` / 累计策略熵价值 `entropy_value`。外部策略在入口检查逐状态归一化与可选 KL 支撑，迭代器的 softmax 更新直接复用同一 Bellman 求解过程。$N \le 1024$ 用稠密列主序 LU，更大规模切换稀疏 `splu`。
 - `recover_policy(model, mu)`、`uniform_policy(model)`、`expert_budgets(model, factor)`：边占有测度归一化恢复策略（零访问回退 `model.expert`）、安全均匀策略与相对安全医生的临床预算计算。
-- `finite_kl_support(model)` 返回可达状态与正先验边的掩码，供 NPG 更新使用。`finite_kl_subgraph(model)` 进一步构造 `FiniteKLSupport`，供精确 EXP、Bellman 对偶与 ADMM 在相同局部索引上计算。
+- `finite_kl_support(model)` 返回可达状态与正先验边的掩码，供 NPG 更新使用。`finite_kl_subgraph(model)` 进一步构造 `FiniteKLSupport`，供精确 EXP、Bellman 对偶与 ADMM 在相同局部索引上计算。边界半径对约化面的可达性和闭包做完检查后，也用 `FiniteKLSupport.from_masks` 建图，保留原始先验权重。
 - `trajectory_kl(model, mu)` 与 `visit_weighted_kl(model, ref_occupancy, ref_policy, policy)`：基于 `scipy.special.rel_entr` 计算无折扣轨迹 KL（nat/病程）及按状态访问加权的策略条件 KL。
 - `fixed_price_dual(model, budgets, prices, edges=None, *, tol=1e-12)`：带贪心边热启动的 Howard 策略迭代，返回 `(g, warm_edges, residual)`。
 - `trajectory_kl_dual(model, budgets, prices, *, support=None, value=None, tol=1e-12) -> TrajectoryDual`：支持可达子图复用、价值函数热启动与小规模稠密 LU 的正则化牛顿策略迭代。
@@ -65,16 +65,16 @@ flowchart LR
 
 | 模块 | 职责 |
 |---|---|
-| `solvers/base.py` | 公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
+| `solvers/base.py` | 精确求解验收容差 `REFERENCE_TOL`、公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
 | `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、逐检查点计算热启动对偶界并生成各变体长表行的 `certify_trace`、恢复策略复核与末窗振荡统计 |
-| `solvers/lp/exact.py` | 基于 CVXPY（SciPy HiGHS 对偶单纯形后端）的占有测度 LP、独立显式对偶 LP 验证与 `action_caps` 条件概率上限 |
+| `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp` 和 `occupancy_variables` |
 | `solvers/lp/{pd_pg,npg_pd,optimistic_npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 5 个主线手写迭代求解器 |
 | `solvers/lp/regularized.py` | 同支撑机制对照求解器：可达正先验子模型构造 `support_model`、固定/退火累计熵与固定 KL 单步/精确内层求解 `solve` |
-| `solvers/exp/common.py` | 轨迹 KL 公共校验、`REFERENCE_TOL`、`ConicSolution`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
+| `solvers/exp/common.py` | 主问题、Phase-I 与半径问题共用的显式锥模型 `ConeVariables`、原始对偶解 `ConicSolution`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
 | `solvers/exp/mirror.py` | 公共复合镜面上升 logit 增量算子 `mirror_increment`（由 `exp/npg_pd.py` 与 `lp/regularized.py` 共用） |
 | `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
-| `solvers/exp/certificates.py` | 逐边锥 KKT 复算 `kkt_certificate`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
+| `solvers/exp/certificates.py` | 收益与半径问题共用的逐边锥 KKT 复算 `cone_kkt`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `SolverResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
 | `solvers/exp/dual_second_order.py` | 低维价格对偶 L-BFGS-B 与解析 Hessian 投影阻尼牛顿，返回带计时和独立证书的 `SolverResult` |

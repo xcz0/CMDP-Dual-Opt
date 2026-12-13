@@ -80,6 +80,19 @@ def test_min_kl_analytic_binary_zero_and_infeasible():
     assert np.isposinf(infeasible.diagnostics["min_kl"])
 
 
+def test_saturation_keeps_signed_face_prices_in_original_units(binary_model):
+    # The LP maximizes p under 4p <= 3. On the optimal face, 4p = 3
+    # fixes p above the prior, so minimizing KL gives a negative multiplier.
+    binary_model.C[1, 1] = 4
+    result = solve_saturation_kl(binary_model, [1, 3])
+    _assert_certified_radius(result)
+    assert_allclose(result.solutions["last"].policy, [0.25, 0.75], atol=1e-8)
+    assert_allclose(result.certificate_arrays["lp_budget_prices"], [0, 0.25])
+    assert_allclose(result.certificate_arrays["lp_reduced_costs"], [0, 0])
+    assert_allclose(result.budget_multipliers, [0, -np.log(3) / 4], atol=1e-5)
+    assert result.diagnostics["face_certificate"]["tight_budgets"] == [False, True]
+
+
 def test_saturation_kl_multidimensional_lp_optimal_face():
     # Actions 1 and 2 tie at reward=1; KL-minimal optimal-face policy is [0, 3/8, 5/8].
     model = make_model(

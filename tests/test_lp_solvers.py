@@ -129,6 +129,44 @@ def test_lp_exact_action_caps_analytic_and_validation(two_state_model):
             lp_solvers.solve_exact(two_state_model, budgets, action_caps=invalid)
 
 
+def test_lp_caps_without_budgets_and_free_flow_dual(binary_model):
+    # A negative optimal reward requires an unrestricted flow variable.
+    model = replace(binary_model, r=np.array([-2.0, -1.0]))
+    result = lp_solvers.solve_exact(model, action_caps={(0, 1): 0.25})
+    assert result.status == "optimal"
+    assert_allclose(result.solutions["last"].policy, [0.75, 0.25])
+    assert_allclose(result.flow_dual, [-1.75])
+    assert_allclose(result.budget_multipliers, [0, 0])
+    assert_allclose(result.diagnostics["explicit_dual_objective"], -1.75)
+    assert result.diagnostics["reduced_cost_residual"] < 1e-8
+
+
+def test_lp_optional_dual_and_invalid_marginals(one_step_model, monkeypatch):
+    from icu_sepsis_cmdp.solvers.lp import exact
+
+    def unexpected_dual(*args):
+        pytest.fail("independent dual disabled")
+
+    monkeypatch.setattr(exact, "_solve_independent_dual", unexpected_dual)
+    result = lp_solvers.solve_exact(one_step_model, [0.2, 0.3], verify_dual=False)
+    assert result.status == "optimal"
+    assert "explicit_duality_gap" not in result.diagnostics
+    assert_allclose(result.budget_multipliers, [0.6, 0.8])
+
+    solve = exact.solve_occupancy_lp
+
+    def reversed_marginals(*args):
+        raw = solve(*args)
+        raw.ineqlin.marginals *= -1
+        return raw
+
+    monkeypatch.setattr(exact, "solve_occupancy_lp", reversed_marginals)
+    invalid = lp_solvers.solve_exact(one_step_model, [0.2, 0.3], verify_dual=False)
+    assert invalid.status == "inaccurate"
+    assert invalid.diagnostics["dual_violation"] > 0
+    assert not invalid.solutions
+
+
 @given(st.data())
 def test_pd_pg_step_matches_finite_difference(data):
     model = data.draw(absorbing_models(allow_zero_prior=False, gamma=1.0))

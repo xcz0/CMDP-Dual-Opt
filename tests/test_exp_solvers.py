@@ -53,6 +53,36 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert abs(refined.diagnostics["duality_gap"]) <= 1e-8
 
 
+def test_clarabel_errors_propagate(binary_model, monkeypatch):
+    def fail(*args, **kwargs):
+        raise cp.SolverError("Clarabel failed")
+
+    monkeypatch.setattr(cp.Problem, "solve", fail)
+    for solve in (exp_solvers.solve_exact, slater_witness):
+        with pytest.raises(cp.SolverError, match="Clarabel failed"):
+            solve(binary_model, [1, 1], kl_budget=0.1)
+
+
+@pytest.mark.parametrize("status", [cp.OPTIMAL_INACCURATE, cp.INFEASIBLE_INACCURATE])
+def test_uncertain_cone_status_is_not_certified(binary_model, monkeypatch, status):
+    solve = cp.Problem.solve
+
+    def uncertain(problem, **kwargs):
+        solve(problem, **kwargs)
+        problem._status = status
+
+    monkeypatch.setattr(cp.Problem, "solve", uncertain)
+    result = exp_solvers.solve_exact(binary_model, [1, 1], kl_budget=0.1)
+    assert result.status == "inaccurate"
+    assert result.diagnostics["solver_status"] == status
+    assert not result.solutions and not result.certificate_arrays
+    if status == cp.OPTIMAL_INACCURATE:
+        assert "cone_prices" in result.diagnostics
+        assert "budget_violation" in result.diagnostics
+    else:
+        assert "cone_prices" not in result.diagnostics
+
+
 def test_missing_cone_dual_allows_only_slater_witness(binary_model, monkeypatch):
     save_dual_value = cp.ExpCone.save_dual_value
 

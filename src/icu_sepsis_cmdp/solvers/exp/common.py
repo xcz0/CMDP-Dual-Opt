@@ -1,16 +1,16 @@
-"""Shared domain helpers, conic solution container, and analytic zero-radius case for EXP."""
+"""Shared trajectory-KL cone, solution extraction, and policy checks."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import cvxpy as cp
 import numpy as np
+from scipy import sparse
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Evaluation, Model, evaluate, trajectory_kl
-from ..base import PolicySolution, SolverResult, budget_vector
-
-REFERENCE_TOL = 1e-8
+from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
+from ..base import REFERENCE_TOL, PolicySolution, SolverResult, budget_vector
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,80 @@ class ConicSolution:
     marginal_dual: FloatArray
     prices: FloatArray
     cone_dual: FloatArray
+
+
+class ConeVariables:
+    """Explicit trajectory-KL cone shared by reward, Phase I and radius problems."""
+
+    def __init__(self, support: FiniteKLSupport):
+        n, m = support.n_states, support.n_edges
+        states, edges = support.state_indices, np.arange(m)
+        incidence = sparse.csc_matrix((np.ones(m), (states, edges)), shape=(n, m))
+        reference = sparse.csc_matrix((support.prior, (edges, states)), shape=(m, n))
+        self.mu, self.t, self.nu = cp.Variable(m), cp.Variable(m), cp.Variable(n)
+        self.flow = cp.matmul(support.flow, self.mu) == support.d0
+        self.marginal = cp.matmul(incidence, self.mu) - self.nu == 0
+        self.cone = cp.ExpCone(-self.t, self.mu, cp.matmul(reference, self.nu))
+
+    def solve(
+        self,
+        objective: cp.Maximize | cp.Minimize,
+        budgets: list[cp.Constraint],
+        options: dict[str, Any],
+    ) -> cp.Problem:
+        problem = cp.Problem(objective, [self.flow, self.marginal, *budgets, self.cone])
+        problem.solve(solver=cp.CLARABEL, **options)
+        return problem
+
+    def solution(self, prices: FloatArray) -> ConicSolution | None:
+        """Only expose a solution when every certificate component is present."""
+        duals = self.cone.dual_value
+        values = (
+            self.mu.value,
+            self.t.value,
+            self.nu.value,
+            self.flow.dual_value,
+            self.marginal.dual_value,
+        )
+        if duals is None or any(v is None for v in (*values, *duals)):
+            return None
+        return ConicSolution(
+            mu=np.asarray(self.mu.value),
+            t=np.asarray(self.t.value),
+            nu=np.asarray(self.nu.value),
+            flow_dual=np.asarray(self.flow.dual_value),
+            marginal_dual=np.asarray(self.marginal.dual_value),
+            prices=prices,
+            cone_dual=np.column_stack([np.asarray(v) for v in duals]),
+        )
+
+
+def cone_diagnostics(
+    problem: cp.Problem, conic: ConicSolution | None
+) -> dict[str, Any]:
+    stats = problem.solver_stats
+    diagnostics: dict[str, Any] = dict(
+        solver_status=problem.status,
+        iterations=stats.num_iters,
+        setup_time_s=problem.compilation_time,
+        solve_time_s=stats.solve_time,
+    )
+    if conic is not None and np.isfinite(conic.prices).all():
+        diagnostics["cone_prices"] = conic.prices
+    return diagnostics
+
+
+def cone_failure_status(status: str) -> str:
+    """An optimal solver status with missing certificate data is a failure."""
+    if status in (cp.INFEASIBLE, cp.UNBOUNDED):
+        return status
+    if status in (
+        cp.OPTIMAL_INACCURATE,
+        cp.INFEASIBLE_INACCURATE,
+        cp.UNBOUNDED_INACCURATE,
+    ):
+        return "inaccurate"
+    return "iteration_limit" if status == cp.USER_LIMIT else "failed"
 
 
 def within_reference_tol(errors: Sequence[float]) -> bool:

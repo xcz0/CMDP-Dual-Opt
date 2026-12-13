@@ -113,7 +113,7 @@
 | Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
 | Clarabel 最小可行/饱和 KL 半径及有限支撑 LP 容差（`qdldl`） | `1e-10` | `solvers/exp/radii.py` |
 | 相对内部 LP 原对偶见证与 0/1 指示量验收容差 | `FACE_INDICATOR_TOL = 1e-8` | `solvers/exp/radii.py` |
-| EXP 参考解、Slater 与最小可行/饱和半径验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/exp/common.py` |
+| LP 与 EXP 参考解、Slater 与最小可行/饱和半径验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/base.py` |
 | 基准检查点预算可行判定容差（`feasible`） | `FEASIBILITY_TOL = 1e-8` | `solvers/trace.py` |
 | 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |
 | Bellman 互补价格精修 `least_squares` 容差 | `xtol = ftol = gtol = 1e-13`（最多 100 次求值） | `solvers/exp/certificates.py` |
@@ -122,5 +122,7 @@
 | 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical.py` |
 
 **容差解释**：`feasible` 表示数值验收通过，不等同于精确数学可行。ADMM 残差停机、恢复策略预算验收与最优性验收为不同判据。独立中位数之和也不必等于总耗时中位数。
+
+精确 LP 将约束组装记入 `init_s`，原问题的 SciPy `linprog` 调用墙钟时间记入 `core_s`，独立对偶建模与求解、KKT 复算和策略恢复计入 `diagnostic_s`。历史 CVXPY 版将编译时间计入初始化。EXP 继续按 Clarabel 报告的求解耗时计算核心时间。
 
 `clinical` 和 `trajectory` 将求解器初始化记入 `init_s`，将算法更新记入 `core_s`。两者的 `diagnostic_s` 与 `elapsed_s` 均计入检查点后的 Bellman 认证（含有限 KL 支撑构造）和已保存策略的独立重评。#12 之前的 `trajectory` 轨迹只计求解器内部耗时。临床结构指标复用同一次独立重评。运行配置在 `benchmark.json` 中记录软件版本，确定性表格求解的 `random_seed` 为 `null`。

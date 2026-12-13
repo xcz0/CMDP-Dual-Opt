@@ -7,7 +7,11 @@ import pytest
 from hypothesis import given, settings
 from numpy.testing import assert_allclose
 
-from icu_sepsis_cmdp.analysis import solve_kl_frontier_point, solve_kl_radii
+from icu_sepsis_cmdp.analysis import (
+    check_kl_frontier,
+    solve_kl_frontier_point,
+    solve_kl_radii,
+)
 from icu_sepsis_cmdp.core import evaluate, trajectory_kl
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
@@ -78,6 +82,9 @@ def test_min_kl_analytic_binary_zero_and_infeasible():
     assert infeasible.status == "infeasible"
     assert not infeasible.solutions
     assert np.isposinf(infeasible.diagnostics["min_kl"])
+    sat = solve_saturation_kl(model, [-0.1, 1.0])
+    assert sat.status == "infeasible"
+    assert np.isposinf(sat.diagnostics["saturation_kl"])
 
 
 def test_saturation_keeps_signed_face_prices_in_original_units(binary_model):
@@ -147,7 +154,10 @@ def test_saturation_kl_zero_prior_regimes():
         [1.0],
         [1.0, 0.0],
     )
-    no_sat = solve_saturation_kl(no_sat_model, [1.0, 1.0])
+    _, sat_summary, _, no_sat = solve_kl_radii(
+        no_sat_model, [1.0, 1.0], doctor_reward=0.2, lp_reward=0.9, lp_kl=np.inf
+    )
+    assert sat_summary["trajectory_kl"] == "Infinity"
     assert no_sat.status == "no_finite_saturation"
     assert no_sat.diagnostics["reason"] == "support_cannot_attain_lp_optimum"
     assert np.isposinf(no_sat.diagnostics["saturation_kl"])
@@ -368,16 +378,69 @@ def test_saturation_duplicate_budget_rows_preserve_face_dimension():
     assert face["constraint_excess_dof"] == 1
 
 
-def test_uncertain_support_infeasibility_preserves_uncertainty(
-    binary_model, monkeypatch
+@pytest.mark.parametrize("status", ["infeasible_inaccurate", "infeasible"])
+def test_unverified_support_infeasibility_preserves_uncertainty(
+    binary_model, monkeypatch, status
 ):
+    # The full LP witness already uses only positive-prior actions.
     from icu_sepsis_cmdp.solvers.exp import radii
 
     monkeypatch.setattr(
         radii,
         "_solve_support_lp",
-        lambda *args: radii._SupportLpResult(raw_status="infeasible_inaccurate"),
+        lambda *args: radii._SupportLpResult(raw_status=status),
     )
     res = solve_saturation_kl(binary_model, [1, 1])
     assert res.status == "inaccurate"
     assert "saturation_kl" not in res.diagnostics
+
+
+@pytest.mark.parametrize("scale", [1e-6, 1e3])
+def test_binding_budget_units_preserve_both_radii(binary_model, scale):
+    # At p <= 1/4 both minimizing KL and maximizing reward select the boundary.
+    binary_model.C[0, 1] = scale
+    for solve in (solve_min_kl, solve_saturation_kl):
+        result = solve(binary_model, [scale / 4, 1])
+        _assert_certified_radius(result)
+        assert_allclose(result.solutions["last"].policy, [0.75, 0.25], atol=1e-8)
+        assert_allclose(result.budget_multipliers[0] * scale, np.log(3), atol=2e-5)
+
+
+def test_forced_zero_removes_downstream_state_and_preserves_prior_mass():
+    # The budget forbids the only action that reaches state 1.
+    model = make_model(
+        [0, 0, 1, 1],
+        [0, 1, 0, 1],
+        [[0, 1], [0, 0], [0, 0], [0, 0]],
+        [0, 1, 0, 1],
+        [[1, 0, 0, 0], [0, 0, 0, 0]],
+        [1, 0],
+        [0.7, 0.3, 0.2, 0.8],
+    )
+    for solve in (solve_min_kl, solve_saturation_kl):
+        result = solve(model, [0, 1])
+        _assert_certified_radius(result)
+        arrays = result.certificate_arrays
+        assert_allclose(arrays["support_edges"], [1])
+        assert_allclose(arrays["face_witness"][:4], [0, 1, 0, 0])
+        assert_allclose(arrays["bellman_policy"], [0, 1, 0.2, 0.8])
+        assert_allclose(result.diagnostics["trajectory_kl"], -np.log(0.3), atol=1e-8)
+
+
+def test_unverified_face_stops_frontier(binary_model, monkeypatch):
+    from icu_sepsis_cmdp.solvers.exp import radii
+
+    monkeypatch.setattr(radii, "_feasible_face", lambda *args: "inaccurate")
+    with pytest.raises(RuntimeError, match="Unverified saturation KL"):
+        solve_kl_radii(
+            binary_model, [1, 1], doctor_reward=0.5, lp_reward=1, lp_kl=np.log(2)
+        )
+
+
+def test_frontier_rejects_decreasing_reward_and_infeasible_relaxation():
+    first = dict(status="optimal", kl_budget=0.5, trajectory_kl=0.5, reward=0.8)
+    second = dict(status="optimal", kl_budget=1, trajectory_kl=1, reward=0.7)
+    with pytest.raises(ValueError, match="decreased"):
+        check_kl_frontier([first, second], 0.1, 2, 0.9)
+    with pytest.raises(ValueError, match="infeasibility"):
+        check_kl_frontier([first, dict(status="infeasible", kl_budget=1)], 0.1, 2, 0.9)

@@ -78,6 +78,8 @@ uv run python -m experiments --data-dir ./data frontier --out-dir results/fronti
   --radii 0.05 --radii 1 --radii 4 --target-a 187 20 --target-b 648 1
 ```
 
+`frontier` 在临床 LP 最优面上求最小饱和 KL 半径，并用该策略生成饱和段。边界证书见输出目录下的 `summary.json` 和 `kl_radii.npz`。若有限 KL 策略无法达到 LP 最优收益，摘要标记 `no_finite_saturation`。若边界证书或扫描点未通过验收，命令会报错并停止。
+
 **快速冒烟检查与仅重绘图表**：
 
 重绘轨迹图使用当前的 32 列轨迹表。旧实验目录中的轨迹可用对应的实验命令重新生成。

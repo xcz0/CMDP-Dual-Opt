@@ -1,6 +1,6 @@
 """Exact minimum feasible KL radius and LP optimal-face saturation radius solvers."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import cvxpy as cp
@@ -15,19 +15,19 @@ from ...core import (
     Model,
     evaluate,
     finite_kl_subgraph,
-    recover_policy,
-    trajectory_kl,
+    finite_kl_support,
     trajectory_kl_dual,
 )
-from ..base import SolverResult, PolicySolution, budget_vector
+from ..base import SolverResult, budget_vector
 from ..lp import exact as lp_exact
-from .certificates import certificates_within_tolerance, cone_kkt
+from .certificates import certified_cone_result, cone_kkt, primal_within_tolerance
 from .common import (
     ConicSolution,
     ConeVariables,
     REFERENCE_TOL,
     cone_diagnostics,
     cone_failure_status,
+    recover_cone_policy,
     within_reference_tol,
 )
 
@@ -45,45 +45,13 @@ FACE_INDICATOR_TOL = 1e-8
 @dataclass(kw_only=True)
 class _SupportLpResult:
     raw_status: str
-    primal_objective: float | None = None
-    dual_objective: float | None = None
-    primal_ok: bool = False
-    dual_ok: bool = False
+    objectives: tuple[float, float] | None = None
 
 
 def _validate_radius_inputs(model: Model, budgets: ArrayLike) -> FloatArray:
     if model.gamma != 1:
         raise ValueError("trajectory KL requires gamma=1")
     return budget_vector(budgets)
-
-
-def _reduce_face(
-    model: Model, support: FiniteKLSupport, active_edges: BoolArray
-) -> FiniteKLSupport | None:
-    """Keep reachable edges that stay inside the allowed subgraph."""
-    if not active_edges.any():
-        return None
-
-    transition_t = support.transition.astype(bool).T
-    reachable = support.d0 > 0
-    while True:
-        reach_edges = active_edges & reachable[support.state_indices]
-        expanded = reachable | (transition_t @ reach_edges)
-        if np.array_equal(reachable, expanded):
-            break
-        reachable = expanded
-    if not np.array_equal(reach_edges, active_edges):
-        return None
-
-    states = np.zeros(model.n, dtype=bool)
-    states[support.reachable] = reachable
-    edges = np.zeros(model.r.size, dtype=bool)
-    edges[support.edges] = reach_edges
-    if not np.array_equal(
-        np.bincount(model.states[edges], minlength=model.n) > 0, states
-    ):
-        return None
-    return FiniteKLSupport.from_masks(model, states, edges)
 
 
 def _budget_scales(costs: FloatArray, budgets: FloatArray) -> FloatArray:
@@ -95,10 +63,9 @@ def _budget_scales(costs: FloatArray, budgets: FloatArray) -> FloatArray:
 
 @dataclass
 class _FeasibleFace:
-    status: str
-    graph: FiniteKLSupport | None = None
-    tight: BoolArray | None = None
-    arrays: dict[str, np.ndarray] = field(default_factory=dict)
+    graph: FiniteKLSupport
+    tight: BoolArray
+    arrays: dict[str, np.ndarray]
 
 
 def _feasible_face(
@@ -107,7 +74,7 @@ def _feasible_face(
     budgets: FloatArray,
     allowed_edges: BoolArray,
     required_tight: BoolArray,
-) -> _FeasibleFace:
+) -> _FeasibleFace | str:
     """Find all potentially positive edge masses and budget slacks on a face.
 
     Write the flow and scaled budget equations as A x = b, x >= 0.
@@ -129,7 +96,7 @@ def _feasible_face(
     )
     allowed = np.r_[allowed_edges, ~required_tight]
     if not allowed_edges.any():
-        return _FeasibleFace("infeasible")
+        return "infeasible"
     a = matrix[:, allowed]
     b = np.r_[support.d0, budgets / scales]
     n = a.shape[1]
@@ -143,9 +110,9 @@ def _feasible_face(
         options=lp_exact.HIGHS_OPTIONS,
     )
     if solved.status == 2:
-        return _FeasibleFace("infeasible")
+        return "infeasible"
     if not solved.success:
-        return _FeasibleFace("inaccurate")
+        return "inaccurate"
     z, h, t = solved.x[:n], solved.x[n : 2 * n], solved.x[-1]
     positive = z > 0.5
     y = -solved.eqlin.marginals
@@ -166,17 +133,21 @@ def _feasible_face(
         or not np.isfinite(errors).all()
         or max(errors) > FACE_INDICATOR_TOL
     ):
-        return _FeasibleFace("inaccurate")
+        return "inaccurate"
     active = np.zeros_like(allowed)
     active[allowed] = positive
-    graph = _reduce_face(model, support, active[:-2])
-    if graph is None:
-        return _FeasibleFace("inaccurate")
+    edges = np.zeros_like(support.edges)
+    edges[support.edges] = active[:-2]
+    reachable, reached_edges = finite_kl_support(model, allowed=edges)
+    # Every retained edge must be reachable, every reached state must have an action.
+    if not np.array_equal(edges, reached_edges) or not np.array_equal(
+        reachable, np.bincount(model.states[edges], minlength=model.n) > 0
+    ):
+        return "inaccurate"
     witness = np.zeros(allowed.size)
     witness[allowed] = (z + h) / t
     return _FeasibleFace(
-        "optimal",
-        graph,
+        FiniteKLSupport.from_masks(model, reachable, edges),
         ~active[-2:],
         dict(
             finite_support_edges=np.flatnonzero(support.edges),
@@ -222,22 +193,17 @@ def _solve_support_lp(
     reduced_costs = np.asarray(
         support.flow.T @ flow_dual + clinical.T @ prices - r_sup, dtype=float
     )
-    primal_errors = [
-        max(0.0, -float(mu_val.min())),
-        float(np.max(np.abs(support.flow @ mu_val - support.d0))),
-        float(np.max(np.maximum(0.0, clinical @ mu_val - budgets))),
-    ]
-    dual_errors = [
-        max(0.0, -float(prices.min())),
-        max(0.0, -float(reduced_costs.min())),
+    errors = [
+        -mu_val.min(),
+        np.max(np.abs(support.flow @ mu_val - support.d0)),
+        np.max(clinical @ mu_val - budgets),
+        -prices.min(),
+        -reduced_costs.min(),
         abs(dual_obj - primal_obj),
     ]
     return _SupportLpResult(
         raw_status=raw_status,
-        primal_objective=primal_obj,
-        dual_objective=dual_obj,
-        primal_ok=within_reference_tol(primal_errors),
-        dual_ok=within_reference_tol(dual_errors),
+        objectives=(primal_obj, dual_obj) if within_reference_tol(errors) else None,
     )
 
 
@@ -280,7 +246,7 @@ def _verify_kl_min_bellman_dual(
     evaluation: Evaluation,
     kl_value: float,
     prices: FloatArray,
-) -> tuple[dict[str, Any], FloatArray | None, FloatArray | None]:
+) -> tuple[dict[str, Any], FloatArray, FloatArray]:
     """Run independent tau=1 Soft-Bellman dual evaluation on the face subgraph."""
     bellman_prices = np.where(tight_mask, prices, np.maximum(prices, 0.0))
     prior_mass = np.bincount(
@@ -302,13 +268,7 @@ def _verify_kl_min_bellman_dual(
         gamma=1.0,
         expert=prior_tilde,
     )
-    try:
-        dual = trajectory_kl_dual(
-            face_model, np.zeros(3, dtype=float), np.array([0.0, 0.0, 1.0])
-        )
-    except RuntimeError as error:
-        return {"error": str(error)}, None, None
-
+    dual = trajectory_kl_dual(face_model, np.zeros(3), [0.0, 0.0, 1.0])
     lower_bound = -(dual.objective + float(budgets @ bellman_prices))
     full_value = np.zeros(model.n, dtype=float)
     full_value[face.reachable] = dual.value
@@ -330,43 +290,58 @@ def _verify_kl_min_bellman_dual(
     return report, full_value, full_policy
 
 
-def _certify_kl_min_solution(
+def _zero_kl_certificate(support: FiniteKLSupport, expert: Evaluation) -> ConicSolution:
+    """Analytic zero-KL solution when the clinician satisfies both budgets."""
+    return ConicSolution(
+        mu=expert.edge_occupancy[support.edges].copy(),
+        t=np.zeros(support.n_edges, dtype=float),
+        nu=expert.state_occupancy[support.reachable].copy(),
+        flow_dual=np.zeros(support.n_states, dtype=float),
+        marginal_dual=-np.ones(support.n_states, dtype=float),
+        prices=np.zeros(2, dtype=float),
+        cone_dual=np.tile([-1.0, -1.0, 1.0], (support.n_edges, 1)),
+    )
+
+
+def _solve_radius(
     model: Model,
-    face: FiniteKLSupport,
     budgets: FloatArray,
-    tight_mask: BoolArray,
-    conic: ConicSolution,
-    diagnostics: dict[str, Any],
+    reduced: _FeasibleFace,
     *,
-    expected_reward: float | None = None,
+    expert: Evaluation | None = None,
+    face_certificate: dict[str, Any] | None = None,
 ) -> SolverResult:
-    """Recover full-model policy and run primal, conic KKT, and Bellman certification."""
-    mu_full = face.expand_occupancy(conic.mu)
-    negative_mass = max(0.0, -float(mu_full.min()))
-    flow_residual = float(np.max(np.abs(model.B @ mu_full - model.d0)))
-    policy = recover_policy(model, np.maximum(mu_full, 0.0))
-    evaluation = evaluate(model, policy)
-    kl_value = trajectory_kl(model, evaluation.edge_occupancy)
-    policy_deviations = evaluation.cost_returns - budgets
-    policy_slack = -policy_deviations
-    policy_flow_residual = float(
-        np.max(np.abs(model.B @ evaluation.edge_occupancy - model.d0))
-    )
-    scales = _budget_scales(model.C, budgets)
-    scaled_deviations = (
-        np.where(tight_mask, abs(policy_deviations), np.maximum(policy_deviations, 0))
-        / scales
-    )
-    policy_budget_violation = float(
-        max(
-            float(np.max(np.abs(policy_deviations[tight_mask])))
-            if tight_mask.any()
-            else 0.0,
-            float(np.max(np.maximum(0.0, policy_deviations[~tight_mask])))
-            if (~tight_mask).any()
-            else 0.0,
+    """Minimize KL on a verified face and check both independent certificates."""
+    face, tight_mask = reduced.graph, reduced.tight
+    if expert is not None:
+        conic = _zero_kl_certificate(face, expert)
+        diagnostics: dict[str, Any] = dict(
+            method="zero_kl_feasible", solver_status="analytic"
         )
+    else:
+        problem, conic = _solve_kl_min_cone(model, face, budgets, tight_mask)
+        diagnostics = cone_diagnostics(problem, conic)
+        diagnostics["method"] = "clarabel_min_kl"
+        if face_certificate is not None:
+            diagnostics.update(
+                method="clarabel_lp_face_min_kl", face_certificate=face_certificate
+            )
+        if problem.status != cp.OPTIMAL or conic is None:
+            # A cone infeasibility contradicts the relative-interior LP witness.
+            status = (
+                "inaccurate"
+                if problem.status == cp.INFEASIBLE
+                else cone_failure_status(problem.status)
+            )
+            return SolverResult(status=status, diagnostics=diagnostics)
+
+    policy, evaluation = recover_cone_policy(
+        model, face, conic, budgets, diagnostics, equality=tight_mask
     )
+    kl_value = diagnostics["trajectory_kl"]
+    deviations = diagnostics["budget_deviations"]
+    violations = np.where(tight_mask, abs(deviations), np.maximum(deviations, 0))
+    scaled_error = float(np.max(violations / _budget_scales(model.C, budgets)))
     dual_objective = -float(face.d0 @ conic.flow_dual + budgets @ conic.prices)
     primal_objective = float(conic.t.sum())
     solver_gap = abs(primal_objective - dual_objective)
@@ -375,99 +350,37 @@ def _certify_kl_min_solution(
         primal_objective=primal_objective,
         dual_objective=dual_objective,
         solver_gap=solver_gap,
-        reward=evaluation.reward_return,
-        clinical_costs=evaluation.cost_returns,
-        trajectory_kl=kl_value,
-        budget_deviations=policy_deviations,
-        budget_violation=policy_budget_violation,
-        policy_flow_residual=policy_flow_residual,
-        flow_residual=flow_residual,
-        negative_mass=negative_mass,
         duality_gap=kl_value - dual_objective,
     )
-    primal_checks = [
-        negative_mass,
-        flow_residual,
-        policy_flow_residual,
-        policy_budget_violation,
-        float(scaled_deviations.max()),
-        solver_gap,
-        abs(diagnostics["duality_gap"]),
-    ]
-    if expected_reward is not None:
-        reward_error = abs(evaluation.reward_return - expected_reward)
+    reward_error = 0.0
+    if face_certificate is not None:
+        reward_error = abs(evaluation.reward_return - face_certificate["lp_reward"])
         diagnostics["lp_reward_error"] = reward_error
-        primal_checks.append(reward_error)
-
-    if not within_reference_tol(primal_checks):
+    if not primal_within_tolerance(diagnostics, scaled_error, reward_error):
         return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
-    kkt, arrays = cone_kkt(
+    kkt = cone_kkt(
         model,
         face,
         conic,
         budgets - model.C[:, face.edges] @ conic.mu,
-        policy_slack,
+        -deviations,
         equality=tight_mask,
         reward=0.0,
         temperature=1.0,
         dual_objective=dual_objective,
         gap=kl_value - dual_objective,
     )
-    bellman_report, bellman_value, bellman_policy = _verify_kl_min_bellman_dual(
+    bellman = _verify_kl_min_bellman_dual(
         model, face, budgets, tight_mask, policy, evaluation, kl_value, conic.prices
     )
-    diagnostics.update(kkt=kkt, bellman=bellman_report)
-    if (
-        bellman_value is None
-        or bellman_policy is None
-        or not certificates_within_tolerance(
-            kkt, bellman_report["duality_gap"], bellman_report["residual"]
-        )
-    ):
-        return SolverResult(status="inaccurate", diagnostics=diagnostics)
-
-    arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
-    return SolverResult(
-        status="optimal",
-        solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
-        budget_multipliers=conic.prices,
-        flow_dual=bellman_value,
-        diagnostics=diagnostics,
-        certificate_arrays=arrays,
-    )
-
-
-def _analytic_zero_min_kl(
-    model: Model,
-    support: FiniteKLSupport,
-    budgets: FloatArray,
-    expert: Evaluation,
-) -> SolverResult:
-    """Return exact zero-KL primal-dual certificate when safe clinician is feasible."""
-    conic = ConicSolution(
-        mu=expert.edge_occupancy[support.edges].copy(),
-        t=np.zeros(support.n_edges, dtype=float),
-        nu=expert.state_occupancy[support.reachable].copy(),
-        flow_dual=np.zeros(support.n_states, dtype=float),
-        marginal_dual=-np.ones(support.n_states, dtype=float),
-        prices=np.zeros(2, dtype=float),
-        cone_dual=np.column_stack(
-            [
-                -np.ones(support.n_edges, dtype=float),
-                -np.ones(support.n_edges, dtype=float),
-                np.ones(support.n_edges, dtype=float),
-            ]
-        ),
-    )
-    diagnostics: dict[str, Any] = dict(
-        method="zero_kl_feasible", solver_status="analytic"
-    )
-    result = _certify_kl_min_solution(
-        model, support, budgets, np.zeros(2, dtype=bool), conic, diagnostics
+    result = certified_cone_result(
+        policy, evaluation, conic, diagnostics, kkt, bellman, radius=True
     )
     if result.status == "optimal":
-        result.diagnostics["min_kl"] = 0.0
+        key = "min_kl" if face_certificate is None else "saturation_kl"
+        diagnostics[key] = 0.0 if expert is not None else kl_value
+        result.certificate_arrays.update(reduced.arrays)
     return result
 
 
@@ -476,183 +389,107 @@ def solve_min_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     budget_arr = _validate_radius_inputs(model, budgets)
     support = finite_kl_subgraph(model)
     expert = evaluate(model, model.expert)
+    tight = np.zeros(2, dtype=bool)
     if np.all(expert.cost_returns <= budget_arr):
-        return _analytic_zero_min_kl(model, support, budget_arr, expert)
+        return _solve_radius(
+            model, budget_arr, _FeasibleFace(support, tight, {}), expert=expert
+        )
 
     clinical_face = _feasible_face(
         model,
         support,
         budget_arr,
         np.ones(support.n_edges, dtype=bool),
-        np.zeros(2, dtype=bool),
+        tight,
     )
-    face, tight_mask = clinical_face.graph, clinical_face.tight
-    if face is None or tight_mask is None:
-        diagnostics: dict[str, Any] = {
-            "method": "clinical_feasible_face",
-            "reason": clinical_face.status,
-        }
-        if clinical_face.status == "infeasible":
-            diagnostics["min_kl"] = float("inf")
-        return SolverResult(status=clinical_face.status, diagnostics=diagnostics)
-    problem, conic = _solve_kl_min_cone(model, face, budget_arr, tight_mask)
-    diagnostics = dict(cone_diagnostics(problem, conic), method="clarabel_min_kl")
-    if problem.status != cp.OPTIMAL or conic is None:
-        status = cone_failure_status(problem.status)
-        return SolverResult(
-            status="inaccurate" if status == "infeasible" else status,
-            diagnostics=diagnostics,
+    if isinstance(clinical_face, str):
+        diagnostics: dict[str, Any] = dict(
+            method="clinical_feasible_face", reason=clinical_face
         )
-
-    result = _certify_kl_min_solution(
-        model, face, budget_arr, tight_mask, conic, diagnostics
-    )
-    if result.status == "optimal":
-        result.diagnostics["min_kl"] = float(result.diagnostics["trajectory_kl"])
-        result.certificate_arrays.update(clinical_face.arrays)
-    return result
+        if clinical_face == "infeasible":
+            diagnostics["min_kl"] = float("inf")
+        return SolverResult(status=clinical_face, diagnostics=diagnostics)
+    return _solve_radius(model, budget_arr, clinical_face)
 
 
 def solve_saturation_kl(model: Model, budgets: ArrayLike) -> SolverResult:
-    """Minimize trajectory KL on the clinical LP optimal face (minimum saturation radius)."""
+    """Minimize trajectory KL on the original clinical LP optimal face."""
     budget_arr = _validate_radius_inputs(model, budgets)
     scales = _budget_scales(model.C, budget_arr)
     clinical = model.C / scales[:, None]
     limits = budget_arr / scales
     lp = lp_exact.solve_occupancy_lp(model, clinical, limits)
+    diagnostics: dict[str, Any] = dict(method="lp_optimal_face")
+
+    def failure(reason: str, status: str = "inaccurate") -> SolverResult:
+        diagnostics["reason"] = reason
+        if status in ("infeasible", "no_finite_saturation"):
+            diagnostics["saturation_kl"] = float("inf")
+        return SolverResult(status=status, diagnostics=diagnostics)
+
     if not lp.success:
         if lp.status == 2:
-            return SolverResult(
-                status="infeasible",
-                diagnostics=dict(
-                    method="lp_optimal_face",
-                    reason="clinical_lp_infeasible",
-                    saturation_kl=float("inf"),
-                ),
-            )
-        return SolverResult(
-            status="inaccurate",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="clinical_lp_unverified",
-                lp_status=lp.message,
-            ),
-        )
+            return failure("clinical_lp_infeasible", "infeasible")
+        diagnostics["lp_status"] = lp.message
+        return failure("clinical_lp_unverified")
 
     mu_lp, value, prices, rc = lp_exact.occupancy_variables(lp)
-    reconstructed_rc = model.B.T @ value + clinical.T @ prices - model.r
     lp_reward = float(model.r @ mu_lp)
-    lp_slack = limits - clinical @ mu_lp
-    errors = [
-        np.max(np.abs(model.B @ mu_lp - model.d0)),
-        np.max(-lp_slack),
-        np.max(-mu_lp),
-        np.max(-prices),
-        np.max(-rc),
-        np.max(np.abs(reconstructed_rc - rc)),
-        np.max(np.abs(mu_lp * rc)),
-        np.max(np.abs(prices * lp_slack)),
-        abs(model.d0 @ value + limits @ prices - lp_reward),
-    ]
-    if not within_reference_tol(errors):
-        return SolverResult(
-            status="inaccurate",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="clinical_lp_unverified",
-                lp_reward=lp_reward,
-            ),
-        )
+    diagnostics["lp_reward"] = lp_reward
+    residuals, reconstructed_rc = lp_exact.occupancy_residuals(
+        model, clinical, limits, mu_lp, value, prices, rc
+    )
+    residuals["negative_mass"] = float(-mu_lp.min(initial=0.0))
+    residuals["simplex_complementarity"] = float(np.max(abs(mu_lp * rc)))
+    if not within_reference_tol([abs(x) for x in residuals.values()]):
+        return failure("clinical_lp_unverified")
 
     support = finite_kl_subgraph(model)
     support_lp = _solve_support_lp(model, support, budget_arr)
+    diagnostics["support_lp_status"] = support_lp.raw_status
     if support_lp.raw_status == cp.INFEASIBLE:
-        return SolverResult(
-            status="no_finite_saturation",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="support_clinically_infeasible",
-                lp_reward=lp_reward,
-                support_lp_status=support_lp.raw_status,
-                saturation_kl=float("inf"),
-            ),
+        if not np.any(mu_lp[~support.edges] > 0):
+            return failure("support_lp_unverified")
+        return failure("support_clinically_infeasible", "no_finite_saturation")
+    if support_lp.objectives is None:
+        status = support_lp.raw_status
+        return failure(
+            "support_lp_unverified",
+            "inaccurate" if status == cp.OPTIMAL else cone_failure_status(status),
         )
 
-    if (
-        support_lp.raw_status != cp.OPTIMAL
-        or support_lp.primal_objective is None
-        or support_lp.dual_objective is None
-        or not (support_lp.primal_ok and support_lp.dual_ok)
-    ):
-        status = cone_failure_status(support_lp.raw_status)
-        return SolverResult(
-            status="inaccurate" if support_lp.raw_status == cp.OPTIMAL else status,
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="support_lp_unverified",
-                lp_reward=lp_reward,
-                support_lp_status=support_lp.raw_status,
-            ),
-        )
-
-    reward_gap = lp_reward - support_lp.primal_objective
-    dual_reward_gap = lp_reward - support_lp.dual_objective
-    # Complementarity with any optimal dual of the ORIGINAL LP characterizes
-    # its optimal face, including when the finite-KL support is smaller.
+    support_reward, support_bound = support_lp.objectives
+    reward_gap = lp_reward - support_reward
+    dual_reward_gap = lp_reward - support_bound
+    diagnostics.update(
+        support_lp_reward=support_reward, support_lp_dual_objective=support_bound
+    )
+    # Complementarity with the original LP dual, never an epsilon reward band.
     rc_scale = (
         abs(model.B).T @ abs(value) + abs(clinical).T @ abs(prices) + abs(model.r)
     )
     roundoff = 32 * np.finfo(float).eps * rc_scale
     ambiguous = (rc != 0) & (rc <= roundoff)
     if ambiguous[support.edges].any() or np.any(rc < -roundoff) or np.any(prices < 0):
-        return SolverResult(
-            status="inaccurate",
-            diagnostics=dict(method="lp_optimal_face", reason="ambiguous_lp_dual"),
-        )
+        return failure("ambiguous_lp_dual")
     allowed_edges = rc[support.edges] == 0
     optimal_face = _feasible_face(model, support, budget_arr, allowed_edges, prices > 0)
     if (
-        optimal_face.status == "infeasible"
+        optimal_face == "infeasible"
         and np.any(mu_lp[~support.edges] > 0)
         and dual_reward_gap > 0
     ):
-        return SolverResult(
-            status="no_finite_saturation",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="support_cannot_attain_lp_optimum",
-                lp_reward=lp_reward,
-                support_lp_reward=support_lp.primal_objective,
-                support_lp_dual_objective=support_lp.dual_objective,
-                reward_gap_on_support=reward_gap,
-                support_lp_dual_gap=support_lp.dual_objective
-                - support_lp.primal_objective,
-                saturation_kl=float("inf"),
-            ),
+        diagnostics.update(
+            reward_gap_on_support=reward_gap,
+            support_lp_dual_gap=support_bound - support_reward,
         )
-    if abs(reward_gap) > REFERENCE_TOL or abs(dual_reward_gap) > REFERENCE_TOL:
-        return SolverResult(
-            status="inaccurate",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="support_lp_reward_mismatch",
-                lp_reward=lp_reward,
-                support_lp_reward=support_lp.primal_objective,
-                support_lp_dual_objective=support_lp.dual_objective,
-            ),
-        )
+        return failure("support_cannot_attain_lp_optimum", "no_finite_saturation")
+    if max(abs(reward_gap), abs(dual_reward_gap)) > REFERENCE_TOL:
+        return failure("support_lp_reward_mismatch")
+    if isinstance(optimal_face, str):
+        return failure("unverified_optimal_face")
 
     face, tight_mask = optimal_face.graph, optimal_face.tight
-    if face is None or tight_mask is None:
-        return SolverResult(
-            status="inaccurate",
-            diagnostics=dict(
-                method="lp_optimal_face",
-                reason="unverified_optimal_face",
-                lp_reward=lp_reward,
-            ),
-        )
-
     included_local = face.edges[support.edges]
     excluded_by_rc = ~allowed_edges
     support_rc = reconstructed_rc[support.edges]
@@ -666,9 +503,9 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     rank = int(np.linalg.matrix_rank(equations))
     face_certificate: dict[str, Any] = dict(
         lp_reward=lp_reward,
-        support_lp_reward=support_lp.primal_objective,
-        support_lp_dual_objective=support_lp.dual_objective,
-        support_lp_gap=abs(support_lp.dual_objective - support_lp.primal_objective),
+        support_lp_reward=support_reward,
+        support_lp_dual_objective=support_bound,
+        support_lp_gap=abs(support_bound - support_reward),
         lp_multipliers=prices / scales,
         tight_budgets=tight_mask.tolist(),
         face_states=face.n_states,
@@ -683,33 +520,9 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> SolverResult:
         else None,
     )
 
-    problem, conic = _solve_kl_min_cone(model, face, budget_arr, tight_mask)
-    diagnostics = dict(
-        cone_diagnostics(problem, conic), method="clarabel_lp_face_min_kl"
+    optimal_face.arrays.update(
+        lp_flow_dual=value, lp_reduced_costs=rc, lp_budget_prices=prices / scales
     )
-    diagnostics["face_certificate"] = face_certificate
-    if problem.status != cp.OPTIMAL or conic is None:
-        status = cone_failure_status(problem.status)
-        return SolverResult(
-            status="inaccurate" if status == "infeasible" else status,
-            diagnostics=diagnostics,
-        )
-
-    result = _certify_kl_min_solution(
-        model,
-        face,
-        budget_arr,
-        tight_mask,
-        conic,
-        diagnostics,
-        expected_reward=lp_reward,
+    return _solve_radius(
+        model, budget_arr, optimal_face, face_certificate=face_certificate
     )
-    if result.status == "optimal":
-        result.diagnostics["saturation_kl"] = float(result.diagnostics["trajectory_kl"])
-        result.certificate_arrays.update(
-            optimal_face.arrays,
-            lp_flow_dual=value,
-            lp_reduced_costs=rc,
-            lp_budget_prices=prices / scales,
-        )
-    return result

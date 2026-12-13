@@ -68,20 +68,20 @@ flowchart LR
 | `solvers/base.py` | 精确求解验收容差 `REFERENCE_TOL`、公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
 | `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、逐检查点计算热启动对偶界并生成各变体长表行的 `certify_trace`、恢复策略复核与末窗振荡统计 |
-| `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp` 和 `occupancy_variables` |
+| `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp`、`occupancy_variables` 和原对偶残差复算 `occupancy_residuals` |
 | `solvers/lp/{pd_pg,npg_pd,optimistic_npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 5 个主线手写迭代求解器 |
 | `solvers/lp/regularized.py` | 同支撑机制对照求解器：可达正先验子模型构造 `support_model`、固定/退火累计熵与固定 KL 单步/精确内层求解 `solve` |
-| `solvers/exp/common.py` | 主问题、Phase-I 与半径问题共用的显式锥模型 `ConeVariables`、原始对偶解 `ConicSolution`、三预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
+| `solvers/exp/common.py` | 主问题、Phase-I 与半径问题共用的显式锥模型 `ConeVariables`、原始对偶解 `ConicSolution`、策略恢复 `recover_cone_policy`、含恒紧等式的预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
 | `solvers/exp/mirror.py` | 公共复合镜面上升 logit 增量算子 `mirror_increment`（由 `exp/npg_pd.py` 与 `lp/regularized.py` 共用） |
 | `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
-| `solvers/exp/certificates.py` | 收益与半径问题共用的逐边锥 KKT 复算 `cone_kkt`、独立 Bellman 对偶校验 `verify_bellman_dual` 与带热启动的价格精修 `refine_prices` |
+| `solvers/exp/certificates.py` | 收益与半径问题共用 `primal_within_tolerance`、逐边锥 KKT 复算 `cone_kkt` 和双证书验收 `certified_cone_result`。收益问题用 `verify_bellman_dual` 核查上界，前沿可调用 `refine_prices` 精修价格 |
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `SolverResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
 | `solvers/exp/dual_second_order.py` | 低维价格对偶 L-BFGS-B 与解析 Hessian 投影阻尼牛顿，返回带计时和独立证书的 `SolverResult` |
 | `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个主线手写迭代求解器（均记录双轨计时） |
 | `analysis/clinical.py` | 临床基线、单点预算求解、LP 参考证书核验和等评估次数的尾窗与可行检查点汇总 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |
-| `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、KL 半径扫描、弦距肘点与局部动作限幅求解 |
+| `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、前沿边界与单调性核查 `check_kl_frontier`、弦距肘点与局部动作限幅求解 |
 | `analysis/stability.py` | 末次迭代机制对照配置生成 `settings`、平衡点求解 `equilibrium`、解析 Jacobian 局部谱半径与精确内层有限差分复核 `equilibrium_spectra` |
 
 LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificate_arrays` 中。结果的 `solutions` 按 `last`、`avg`、`tail` 索引。每项 `PolicySolution` 配对保存策略和边占有测度。不可行或未通过证书验收的参考解返回空集合，原因见 `status` 与 `diagnostics`。

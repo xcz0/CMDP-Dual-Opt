@@ -74,7 +74,7 @@
 | `audit`（`experiments/audit.py`） | 预算比例探查 `(0.80, 0.85, 0.90, 0.95, 1.00)` |
 | `pareto`（`experiments/pareto.py`） | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
 | `sensitivity`（`experiments/sensitivity.py`） | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
-| `frontier`（`experiments/frontier.py`） | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + LP 实测 KL 与 $1.1 \times$ LP 实测 KL（共 18 点）；局部限幅默认目标 `(187, 20)` 与 `(648, 1)` |
+| `frontier`（`experiments/frontier.py`） | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + 最小饱和半径与其 1.1 倍（默认共 18 点，无有限饱和半径时跳过这两点）；局部限幅默认目标 `(187, 20)` 与 `(648, 1)` |
 | `stability`（`experiments/stability.py`） | 6 类方法族（`lp`、`entropy`、`annealed`、`fixed_kl`、`exact_kl`、`exp`）基准与适用步长/温度单因素 `0.5× / 2×` 扫描（共 38 组配置）；退火族在 `0`、`iterations // 2`、`iterations - 1` 三个冻结点计算局部谱（共 52 行） |
 
 ### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）

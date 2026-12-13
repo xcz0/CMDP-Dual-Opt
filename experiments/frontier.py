@@ -9,6 +9,7 @@ import pandas as pd
 import typer
 
 from icu_sepsis_cmdp.analysis import (
+    check_kl_frontier,
     chord_knee,
     frontier_policy_metrics,
     solve_kl_frontier_point,
@@ -20,7 +21,6 @@ from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers import SolverResult
-from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
 
 from .common import (
     BudgetFactorOption,
@@ -76,7 +76,7 @@ def _radii_certificate_arrays(
         sat_kl_status=sat_res.status,
     )
     for prefix, res in (("min_kl", min_res), ("sat_kl", sat_res)):
-        if res.status == "optimal" and "last" in res.solutions:
+        if res.status == "optimal":
             sol = res.solutions["last"]
             arrays[f"{prefix}_policy"] = sol.policy
             arrays[f"{prefix}_edge_occupancy"] = sol.edge_occupancy
@@ -119,7 +119,7 @@ def _scan_with_certificates(
     doctor = evaluate(model, model.expert)
     budgets = budget_factor * doctor.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
-    if lp.status != "optimal" or "last" not in lp.solutions:
+    if lp.status != "optimal":
         raise RuntimeError(f"Clinical LP: {lp.status}, {lp.diagnostics}")
 
     lp_policy = lp.solutions["last"].policy
@@ -139,15 +139,15 @@ def _scan_with_certificates(
     )
     radii_arrays = _radii_certificate_arrays(model, min_res, sat_res)
 
-    if sat_res.status == "optimal" and "last" in sat_res.solutions:
+    min_kl = min_res.diagnostics["min_kl"]
+    sat_kl = sat_res.diagnostics["saturation_kl"]
+    if sat_res.status == "optimal":
         plateau_policy = sat_res.solutions["last"].policy
         plateau_eval = evaluate(model, plateau_policy)
-        plateau_kl = float(sat_summary["trajectory_kl"])
+        grid.update((sat_kl, 1.1 * sat_kl))
     else:
-        plateau_policy, plateau_eval, plateau_kl = lp_policy, lp_eval, lp_kl
-
-    if np.isfinite(plateau_kl):
-        grid.update((plateau_kl, 1.1 * plateau_kl))
+        # No finite scan radius can take the LP shortcut.
+        plateau_policy, plateau_eval = lp_policy, lp_eval
 
     profiles = state_action_profiles(
         model, states, model.expert, doctor, source="safe_doctor"
@@ -163,7 +163,7 @@ def _scan_with_certificates(
             radius,
             lp_policy=plateau_policy,
             lp_eval=plateau_eval,
-            lp_kl=plateau_kl,
+            lp_kl=sat_kl,
             doctor_reward=doctor_reward,
         )
         if policy is not None and ev is not None:
@@ -183,50 +183,7 @@ def _scan_with_certificates(
                 rows.append(evaluate_radius(radius))
         rows.sort(key=lambda row: float(row["kl_budget"]))
 
-    exact_min_kl = (
-        float(min_summary["trajectory_kl"]) if min_res.status == "optimal" else None
-    )
-    exact_sat_kl = (
-        float(sat_summary["trajectory_kl"]) if sat_res.status == "optimal" else None
-    )
-    previous: dict[str, Any] | None = None
-    for row in rows:
-        radius = float(row["kl_budget"])
-        if row["status"] != "optimal":
-            if previous is not None and row["status"] == "infeasible":
-                raise ValueError("KL relaxation became infeasible")
-            if (
-                exact_min_kl is not None
-                and row["status"] == "infeasible"
-                and radius > exact_min_kl + REFERENCE_TOL
-            ):
-                raise ValueError(
-                    f"Scan point {radius} reported infeasible above min_kl={exact_min_kl}"
-                )
-            continue
-        if exact_min_kl is not None and (
-            radius < exact_min_kl - REFERENCE_TOL
-            or float(row["trajectory_kl"]) < exact_min_kl - REFERENCE_TOL
-        ):
-            raise ValueError(
-                f"Optimal scan point at {radius} violates exact min_kl={exact_min_kl}"
-            )
-        if (
-            exact_sat_kl is not None
-            and radius >= exact_sat_kl - REFERENCE_TOL
-            and abs(float(row["reward"]) - lp_reward) > REFERENCE_TOL
-        ):
-            raise ValueError(
-                f"Scan point at {radius} did not saturate at exact sat_kl={exact_sat_kl}"
-            )
-        if previous is not None:
-            dr = float(row["reward"]) - float(previous["reward"])
-            if dr < -REFERENCE_TOL:
-                raise ValueError("Optimal survival decreased on KL relaxation")
-            row["gain_pp_per_budget_nat"] = float(
-                100.0 * dr / (radius - float(previous["kl_budget"]))
-            )
-        previous = row
+    check_kl_frontier(rows, min_kl, sat_kl, lp_reward)
 
     one_nat = next(row for row in rows if float(row["kl_budget"]) == 1.0)
     local: list[dict[str, Any]] = []
@@ -364,12 +321,3 @@ def run(
     print(
         f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out_dir})"
     )
-    if (
-        any(row["status"] not in ("optimal", "infeasible") for row in rows)
-        or summary["min_feasible_kl"]["status"] not in ("optimal", "infeasible")
-        or summary["saturation_kl"]["status"]
-        not in ("optimal", "infeasible", "no_finite_saturation")
-    ):
-        raise SystemExit(
-            "Unverified scan points or boundary radii are recorded in summary.json"
-        )

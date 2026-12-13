@@ -8,8 +8,15 @@ import cvxpy as cp
 import numpy as np
 from scipy import sparse
 
-from ..._types import ArrayLike, FloatArray
-from ...core import Evaluation, FiniteKLSupport, Model, evaluate, trajectory_kl
+from ..._types import ArrayLike, BoolArray, FloatArray
+from ...core import (
+    Evaluation,
+    FiniteKLSupport,
+    Model,
+    evaluate,
+    recover_policy,
+    trajectory_kl,
+)
 from ..base import REFERENCE_TOL, PolicySolution, SolverResult, budget_vector
 
 
@@ -107,22 +114,58 @@ def within_reference_tol(errors: Sequence[float]) -> bool:
 
 
 def policy_metrics(
-    model: Model, evaluation: Evaluation, budgets: ArrayLike, kl_budget: float
+    model: Model,
+    evaluation: Evaluation,
+    budgets: ArrayLike,
+    kl_budget: float | None,
+    *,
+    equality: BoolArray | None = None,
 ) -> dict[str, Any]:
-    """Evaluate all three budgets in their original units for one policy."""
+    """Evaluate clinical and optional KL budgets in their original units for one policy."""
     budget_arr = np.asarray(budgets, dtype=float)
     kl = trajectory_kl(model, evaluation.edge_occupancy)
-    deviations = np.r_[evaluation.cost_returns - budget_arr, kl - kl_budget]
+    deviations = evaluation.cost_returns - budget_arr
+    if kl_budget is not None:
+        deviations = np.r_[deviations, kl - kl_budget]
+    violations = (
+        deviations
+        if equality is None
+        else np.where(equality, abs(deviations), deviations)
+    )
     return dict(
         reward=evaluation.reward_return,
         clinical_costs=evaluation.cost_returns,
         trajectory_kl=kl,
         budget_deviations=deviations,
-        budget_violation=float(np.maximum(0.0, deviations).max()),
+        budget_violation=float(violations.max(initial=0.0)),
         policy_flow_residual=float(
             np.max(np.abs(model.B @ evaluation.edge_occupancy - model.d0))
         ),
     )
+
+
+def recover_cone_policy(
+    model: Model,
+    support: FiniteKLSupport,
+    conic: ConicSolution,
+    limits: FloatArray,
+    diagnostics: dict[str, Any],
+    *,
+    equality: BoolArray | None = None,
+) -> tuple[FloatArray, Evaluation]:
+    """Reevaluate the lifted policy, retaining residuals of the raw cone mass."""
+    mu = support.expand_occupancy(conic.mu)
+    policy = recover_policy(model, np.maximum(mu, 0.0))
+    evaluation = evaluate(model, policy)
+    kl_budget = float(limits[2]) if limits.size == 3 else None
+    diagnostics.update(
+        policy_metrics(model, evaluation, limits[:2], kl_budget, equality=equality)
+    )
+    diagnostics.update(
+        flow_residual=float(np.max(np.abs(model.B @ mu - model.d0))),
+        negative_mass=float(-mu.min(initial=0.0)),
+    )
+    return policy, evaluation
 
 
 def trajectory_budgets(

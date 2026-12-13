@@ -10,16 +10,16 @@ from scipy.special import rel_entr
 
 from ..._types import ArrayLike, FloatArray
 from ...core import (
-    Evaluation,
     FiniteKLSupport,
     Model,
     evaluate,
     finite_kl_subgraph,
     recover_policy,
 )
-from ..base import SolverResult, PolicySolution
+from ..base import SolverResult
 from .certificates import (
-    certificates_within_tolerance,
+    certified_cone_result,
+    primal_within_tolerance,
     kkt_certificate,
     verify_bellman_dual,
 )
@@ -30,7 +30,7 @@ from .common import (
     REFERENCE_TOL,
     policy_metrics,
     trajectory_budgets,
-    within_reference_tol,
+    recover_cone_policy,
     zero_radius,
 )
 
@@ -143,42 +143,9 @@ def slater_witness(
     return report, arrays
 
 
-def _recover_and_check_primal(
-    model: Model,
-    support: FiniteKLSupport,
-    budgets: FloatArray,
-    kl_budget: float,
-    compact_mu: FloatArray,
-    diagnostics: dict[str, Any],
-) -> tuple[FloatArray, Evaluation, bool]:
-    mu = support.expand_occupancy(compact_mu)
-    negative_mass = max(0.0, -float(mu.min()))
-    flow_residual = float(np.max(np.abs(model.B @ mu - model.d0)))
-    policy = recover_policy(model, np.maximum(mu, 0.0))
-    evaluation = evaluate(model, policy)
-    diagnostics.update(policy_metrics(model, evaluation, budgets, kl_budget))
-    diagnostics.update(
-        flow_residual=flow_residual,
-        negative_mass=negative_mass,
-        duality_gap=diagnostics["dual_objective"] - evaluation.reward_return,
-    )
-    ok = within_reference_tol(
-        [
-            negative_mass,
-            flow_residual,
-            diagnostics["policy_flow_residual"],
-            diagnostics["budget_violation"],
-            diagnostics["solver_gap"],
-            abs(diagnostics["duality_gap"]),
-        ]
-    )
-    return policy, evaluation, ok
-
-
 def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> SolverResult:
     """Maximize survival under SOFA, dose and path KL budgets (in this order)."""
     limits = trajectory_budgets(model, budgets, kl_budget)
-    budget_arr = limits[:2]
     if kl_budget == 0:
         result = zero_radius(model, limits)
         result.diagnostics.update(method="zero_kl", kkt=None, bellman=None)
@@ -210,13 +177,12 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> SolverResult
         dual_objective=dual_obj,
         solver_gap=abs(primal_obj - dual_obj),
     )
-    policy, evaluation, primal_ok = _recover_and_check_primal(
-        model, support, budget_arr, kl_budget, conic.mu, diagnostics
-    )
-    if not primal_ok or problem.status != cp.OPTIMAL:
+    policy, evaluation = recover_cone_policy(model, support, conic, limits, diagnostics)
+    diagnostics["duality_gap"] = dual_obj - evaluation.reward_return
+    if problem.status != cp.OPTIMAL or not primal_within_tolerance(diagnostics):
         return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
-    kkt, arrays = kkt_certificate(
+    kkt = kkt_certificate(
         model,
         support,
         limits,
@@ -224,24 +190,7 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> SolverResult
         evaluation,
         -diagnostics["budget_deviations"],
     )
-    bellman_report, bellman_value, bellman_policy = verify_bellman_dual(
+    bellman = verify_bellman_dual(
         model, limits, policy, evaluation, conic.prices, support=support
     )
-    diagnostics.update(kkt=kkt, bellman=bellman_report)
-    if (
-        bellman_value is None
-        or bellman_policy is None
-        or not certificates_within_tolerance(
-            kkt, bellman_report["duality_gap"], bellman_report["residual"]
-        )
-    ):
-        return SolverResult(status="inaccurate", diagnostics=diagnostics)
-
-    arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
-    return SolverResult(
-        status="optimal",
-        solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
-        budget_multipliers=conic.prices,
-        diagnostics=diagnostics,
-        certificate_arrays=arrays,
-    )
+    return certified_cone_result(policy, evaluation, conic, diagnostics, kkt, bellman)

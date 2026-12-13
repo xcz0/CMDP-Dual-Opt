@@ -193,6 +193,55 @@ def certificates_within_tolerance(
     return within_reference_tol(errors)
 
 
+def primal_within_tolerance(diagnostics: dict[str, Any], *extra: float) -> bool:
+    """Check raw flow, policy recovery and both primal-dual gaps."""
+    return within_reference_tol(
+        [
+            diagnostics["negative_mass"],
+            diagnostics["flow_residual"],
+            diagnostics["policy_flow_residual"],
+            diagnostics["budget_violation"],
+            diagnostics["solver_gap"],
+            abs(diagnostics["duality_gap"]),
+            *extra,
+        ]
+    )
+
+
+def certified_cone_result(
+    policy: FloatArray,
+    evaluation: Evaluation,
+    conic: ConicSolution,
+    diagnostics: dict[str, Any],
+    cone_certificate: tuple[dict[str, Any], dict[str, np.ndarray]],
+    bellman: tuple[dict[str, Any], FloatArray | None, FloatArray | None],
+    *,
+    radius: bool = False,
+) -> SolverResult:
+    """Expose the policy and certificate arrays only after both checks pass."""
+    kkt, arrays = cone_certificate
+    bellman_report, bellman_value, bellman_policy = bellman
+    diagnostics.update(kkt=kkt, bellman=bellman_report)
+    if (
+        bellman_value is None
+        or bellman_policy is None
+        or not certificates_within_tolerance(
+            kkt, bellman_report["duality_gap"], bellman_report["residual"]
+        )
+    ):
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
+
+    arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
+    return SolverResult(
+        status="optimal",
+        solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
+        budget_multipliers=conic.prices,
+        flow_dual=bellman_value if radius else None,
+        diagnostics=diagnostics,
+        certificate_arrays=arrays,
+    )
+
+
 def refine_prices(
     model: Model,
     budgets: ArrayLike,

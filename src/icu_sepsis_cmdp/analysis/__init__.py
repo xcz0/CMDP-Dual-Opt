@@ -7,6 +7,7 @@ from .clinical import (
     verify_lp_reference,
 )
 from .frontier import (
+    check_kl_frontier,
     chord_knee,
     frontier_policy_metrics,
     solve_kl_frontier_point,
@@ -16,6 +17,7 @@ from .frontier import (
 from .profiles import mixing_state_profiles, state_action_profiles
 
 __all__ = [
+    "check_kl_frontier",
     "chord_knee",
     "clinical_baselines",
     "frontier_policy_metrics",

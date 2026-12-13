@@ -90,20 +90,20 @@ def _solve_frontier_cone(
         row["cone_status"] = result.status
         row["cone_budget_violation"] = result.diagnostics["budget_violation"]
         row["method"] = "bellman_refinement"
-        try:
-            result = refine_prices(
-                model,
-                budgets,
-                kl_budget=radius,
-                initial_prices=result.diagnostics["cone_prices"],
-            )
-        except RuntimeError as error:
-            row["refinement_error"] = str(error)
-            return row, None
+        result = refine_prices(
+            model,
+            budgets,
+            kl_budget=radius,
+            initial_prices=result.diagnostics["cone_prices"],
+        )
         row["status"] = result.status
     row["duality_gap"] = result.diagnostics.get("duality_gap")
-    if result.status != "optimal" or "last" not in result.solutions:
+    if result.status == "infeasible":
         return row, None
+    if result.status != "optimal":
+        raise RuntimeError(
+            f"Unverified frontier at {radius} nat: {row}, {result.diagnostics}"
+        )
     if result.budget_multipliers is not None:
         row["kl_price"] = float(result.budget_multipliers[2])
     return row, result.solutions["last"].policy
@@ -161,7 +161,7 @@ def _solve_local_action_cap(
         if target_edges[pair] is not None
     }
     result = lp_solvers.solve_exact(model, budgets, action_caps=caps)
-    if result.status != "optimal" or "last" not in result.solutions:
+    if result.status != "optimal":
         raise RuntimeError(f"Local LP {group}: {result.status}, {result.diagnostics}")
     policy = result.solutions["last"].policy
     ev = evaluate(model, policy)
@@ -241,51 +241,20 @@ def _summarize_radius_result(
     lp_reward: float,
 ) -> dict[str, Any]:
     """Build a JSON-ready summary block from a certified KL-radius solver result."""
-    diag = result.diagnostics
-    summary: dict[str, Any] = dict(
-        status=result.status,
-        method=diag.get("method"),
-        solver_status=diag.get("solver_status"),
-    )
-    for key in (
-        "reason",
-        "iterations",
-        "solve_time_s",
-        "lp_reward",
-        "support_lp_reward",
-        "support_lp_dual_objective",
-        "reward_gap_on_support",
-        "support_lp_dual_gap",
-        "lp_reward_error",
-        "face_certificate",
-    ):
-        if key in diag and diag[key] is not None:
-            summary[key] = diag[key]
-
-    if result.status == "optimal" and "last" in result.solutions:
-        solution = result.solutions["last"]
-        ev = evaluate(model, solution.policy)
-        summary.update(frontier_policy_metrics(model, ev, doctor_reward, lp_reward))
-        summary["budget_multipliers"] = result.budget_multipliers
-        for key in (
-            "primal_objective",
-            "dual_objective",
-            "solver_gap",
-            "duality_gap",
-            "flow_residual",
-            "policy_flow_residual",
-            "budget_violation",
-            "negative_mass",
-            "kkt",
-            "bellman",
-        ):
-            if key in diag:
-                summary[key] = diag[key]
-        summary["structure"] = policy_structure(model, solution.edge_occupancy)
-    elif np.isposinf(float(diag.get("min_kl", np.nan))) or np.isposinf(
-        float(diag.get("saturation_kl", np.nan))
-    ):
+    summary = dict(result.diagnostics, status=result.status)
+    if result.status != "optimal":
+        # Keep IEEE infinity inside the solvers and encode it only for strict JSON.
+        summary.pop("min_kl", None)
+        summary.pop("saturation_kl", None)
         summary["trajectory_kl"] = "Infinity"
+        return summary
+    solution = result.solutions["last"]
+    ev = evaluate(model, solution.policy)
+    summary.update(frontier_policy_metrics(model, ev, doctor_reward, lp_reward))
+    summary.update(
+        budget_multipliers=result.budget_multipliers,
+        structure=policy_structure(model, solution.edge_occupancy),
+    )
     return summary
 
 
@@ -299,25 +268,57 @@ def solve_kl_radii(
 ) -> tuple[dict[str, Any], dict[str, Any], SolverResult, SolverResult]:
     """Solve exact minimum feasible KL and LP-face saturation radii and verify ordering."""
     min_res = solve_min_kl(model, budgets)
+    if min_res.status not in ("optimal", "infeasible"):
+        raise RuntimeError(
+            f"Unverified minimum KL: {min_res.status}, {min_res.diagnostics}"
+        )
     sat_res = solve_saturation_kl(model, budgets)
-    min_summary = _summarize_radius_result(
-        model, min_res, doctor_reward=doctor_reward, lp_reward=lp_reward
-    )
-    sat_summary = _summarize_radius_result(
-        model, sat_res, doctor_reward=doctor_reward, lp_reward=lp_reward
-    )
+    if sat_res.status not in ("optimal", "no_finite_saturation", "infeasible"):
+        raise RuntimeError(
+            f"Unverified saturation KL: {sat_res.status}, {sat_res.diagnostics}"
+        )
 
-    if min_res.status == "optimal" and sat_res.status == "optimal":
-        min_kl = float(min_summary["trajectory_kl"])
-        sat_kl = float(sat_summary["trajectory_kl"])
-        if min_kl > sat_kl + REFERENCE_TOL:
-            raise ValueError(
-                f"Minimum feasible KL ({min_kl}) exceeds saturation KL ({sat_kl})"
-            )
-    if sat_res.status == "optimal" and np.isfinite(lp_kl):
-        sat_kl = float(sat_summary["trajectory_kl"])
-        if sat_kl > lp_kl + REFERENCE_TOL:
-            raise ValueError(
-                f"Minimum saturation KL ({sat_kl}) exceeds LP solution KL ({lp_kl})"
-            )
+    min_kl = min_res.diagnostics["min_kl"]
+    sat_kl = sat_res.diagnostics["saturation_kl"]
+    if min_kl > sat_kl + REFERENCE_TOL or sat_kl > lp_kl + REFERENCE_TOL:
+        raise ValueError(f"Inconsistent KL radii: {min_kl=}, {sat_kl=}, {lp_kl=}")
+    if (
+        sat_res.status == "optimal"
+        and abs(sat_res.diagnostics["reward"] - lp_reward) > REFERENCE_TOL
+    ):
+        raise ValueError("Saturation policy does not attain the clinical LP reward")
+    min_summary, sat_summary = (
+        _summarize_radius_result(
+            model, result, doctor_reward=doctor_reward, lp_reward=lp_reward
+        )
+        for result in (min_res, sat_res)
+    )
     return min_summary, sat_summary, min_res, sat_res
+
+
+def check_kl_frontier(
+    rows: Sequence[dict[str, Any]],
+    min_kl: float,
+    sat_kl: float,
+    lp_reward: float,
+) -> None:
+    """Check the ordered scan against both boundaries and record reward slopes."""
+    previous = None
+    for row in rows:
+        radius = row["kl_budget"]
+        if row["status"] == "infeasible":
+            if previous is not None or radius > min_kl + REFERENCE_TOL:
+                raise ValueError(f"Unexpected infeasibility at {radius} nat")
+            continue
+        if min(radius, row["trajectory_kl"]) < min_kl - REFERENCE_TOL:
+            raise ValueError(f"Frontier point at {radius} nat violates min_kl={min_kl}")
+        if radius >= sat_kl and abs(row["reward"] - lp_reward) > REFERENCE_TOL:
+            raise ValueError(f"Frontier point at {radius} nat violates sat_kl={sat_kl}")
+        if previous is not None:
+            gain = row["reward"] - previous["reward"]
+            if gain < -REFERENCE_TOL:
+                raise ValueError("Optimal survival decreased on KL relaxation")
+            row["gain_pp_per_budget_nat"] = (
+                100.0 * gain / (radius - previous["kl_budget"])
+            )
+        previous = row

@@ -57,12 +57,17 @@ class FiniteKLSupport:
         return full
 
 
-def finite_kl_support(model: Model) -> tuple[BoolArray, BoolArray]:
+def finite_kl_support(
+    model: Model, *, allowed: BoolArray | None = None
+) -> tuple[BoolArray, BoolArray]:
     """Finite path KL permits only trajectories supported by the clinician."""
+    positive = model.expert > 0
+    if allowed is not None:
+        positive &= allowed
     reachable = model.d0 > 0
     transition = model.edge_transition.astype(bool).T
     while True:
-        edges = reachable[model.states] & (model.expert > 0)
+        edges = reachable[model.states] & positive
         expanded = reachable | (transition @ edges)
         if np.array_equal(reachable, expanded):
             return reachable, edges

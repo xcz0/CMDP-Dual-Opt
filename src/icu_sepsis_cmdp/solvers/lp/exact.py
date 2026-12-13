@@ -70,6 +70,31 @@ def occupancy_variables(
     )
 
 
+def occupancy_residuals(
+    model: Model,
+    matrix: sparse.csr_matrix | FloatArray,
+    limits: FloatArray,
+    mu: FloatArray,
+    value: FloatArray,
+    prices: FloatArray,
+    rc: FloatArray,
+) -> tuple[dict[str, float], FloatArray]:
+    """Check primal/dual feasibility, complementarity and simplex reduced costs."""
+    slack = limits - matrix @ mu
+    dual_slack = model.B.T @ value + matrix.T @ prices - model.r
+    residuals = dict(
+        flow_residual=float(np.max(np.abs(model.B @ mu - model.d0))),
+        budget_violation=float(-slack.min(initial=0.0)),
+        dual_violation=float(
+            -min(0.0, dual_slack.min(), prices.min(initial=0.0), rc.min())
+        ),
+        reduced_cost_residual=float(np.max(np.abs(dual_slack - rc))),
+        complementarity=float(np.max(np.abs(np.r_[mu * dual_slack, prices * slack]))),
+        duality_gap=float(model.d0 @ value + limits @ prices - model.r @ mu),
+    )
+    return residuals, dual_slack
+
+
 def _solve_independent_dual(
     model: Model, matrix: sparse.csr_matrix, limits: FloatArray
 ) -> tuple[float, float, float]:
@@ -127,19 +152,8 @@ def solve(
     mu = np.maximum(mass, 0.0)
     reward = float(model.r @ mu)
     dual_objective = float(model.d0 @ value + limits @ prices)
-    slack = limits - matrix @ mu
-    dual_slack = model.B.T @ value + matrix.T @ prices - model.r
-    residuals = dict(
-        negative_mass=float(-mass.min(initial=0.0)),
-        flow_residual=float(np.max(np.abs(model.B @ mu - model.d0))),
-        budget_violation=float(-slack.min(initial=0.0)),
-        dual_violation=float(
-            -min(0.0, dual_slack.min(), prices.min(initial=0.0), rc.min())
-        ),
-        reduced_cost_residual=float(np.max(np.abs(dual_slack - rc))),
-        complementarity=float(np.max(np.abs(np.r_[mu * dual_slack, prices * slack]))),
-        duality_gap=dual_objective - reward,
-    )
+    residuals, _ = occupancy_residuals(model, matrix, limits, mu, value, prices, rc)
+    residuals["negative_mass"] = float(-mass.min(initial=0.0))
     dual_setup_s = dual_s = 0.0
     diagnostics = dict(
         primal_objective=reward,

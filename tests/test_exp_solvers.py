@@ -1,6 +1,7 @@
 """Property-based and analytic tests for trajectory-KL exponential-cone solvers."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import cvxpy as cp
 import numpy as np
@@ -328,18 +329,29 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
     [(lp_solvers.solve_admm, {}), (exp_solvers.solve_admm, {"kl_budget": 0.75})],
 )
 @pytest.mark.parametrize(
-    ("tol", "expected_status", "final_step"),
-    [(1e-6, "iteration_limit", 7), (10.0, "converged", 1)],
+    ("tol", "expected_status", "steps"),
+    [
+        (1e-6, "iteration_limit", [1, 3, 6, 7]),
+        (0.2, "converged", [1, 3, 4]),
+        (10.0, "converged", [1]),
+    ],
 )
 def test_admm_final_checkpoint_matches_returned_policy(
-    one_step_model, solver, options, tol, expected_status, final_step
+    one_step_model, solver, options, tol, expected_status, steps
 ):
     run = solver(
         one_step_model, [0.2, 0.3], max_iter=7, tol=tol, log_every=3, **options
     )
     assert run.status == expected_status
+    assert [point.iteration for point in run.trace] == steps
+    assert run.diagnostics["policy_evaluations"] == len(steps)
+    for count, point in enumerate(run.trace, 1):
+        assert point.evaluations == count
+        assert point.updates == point.iteration
+        assert bool(point.solutions) == (count == len(steps))
     last = run.trace[-1]
-    assert last.iteration == final_step
+    for key in ("primal_residual", "dual_residual"):
+        assert run.diagnostics[key] == last.variants["last"][key]
     max_residual = max(
         last.variants["last"]["primal_residual"], last.variants["last"]["dual_residual"]
     )
@@ -357,6 +369,37 @@ def test_admm_final_checkpoint_matches_returned_policy(
         assert last.variants["last"]["trajectory_kl"] == pytest.approx(kl)
     else:
         assert "trajectory_kl" not in last.variants["last"]
+
+
+def test_admm_caches_factors_and_projects_all_reachable_edges(one_step_model):
+    from icu_sepsis_cmdp.solvers.exp import admm as cone
+    from icu_sepsis_cmdp.solvers.lp import admm as linear
+
+    with patch.object(linear, "cho_factor", wraps=linear.cho_factor) as factor:
+        lp_solvers.solve_admm(one_step_model, [0.2, 0.3], max_iter=5)
+        factor.assert_called_once()
+    with (
+        patch.object(cone, "splu", wraps=cone.splu) as factor,
+        patch.object(cone, "project_exp_cone", wraps=cone.project_exp_cone) as project,
+    ):
+        exp_solvers.solve_admm(one_step_model, [0.2, 0.3], kl_budget=0.75, max_iter=5)
+        factor.assert_called_once()
+        assert [call.args[0].shape for call in project.call_args_list] == [(3, 3)] * 5
+
+
+def test_admm_exp_rejects_nonfinite_slack_residual(one_step_model, monkeypatch):
+    from icu_sepsis_cmdp.solvers.exp.admm import _AffineProjection
+
+    project = _AffineProjection.project
+
+    def corrupt_slack(self, w, slack):
+        x, projected_slack, prices = project(self, w, slack)
+        projected_slack[2] = np.nan
+        return x, projected_slack, prices
+
+    monkeypatch.setattr(_AffineProjection, "project", corrupt_slack)
+    with pytest.raises(ArithmeticError, match="nonfinite ADMM residual"):
+        exp_solvers.solve_admm(one_step_model, [0.2, 0.3], kl_budget=0.75, tol=10.0)
 
 
 @pytest.mark.parametrize("solver", [exp_solvers.solve_npg_pd, exp_solvers.solve_admm])

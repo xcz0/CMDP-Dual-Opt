@@ -14,7 +14,7 @@ from icu_sepsis_cmdp.core import (
     trajectory_kl_dual,
 )
 from icu_sepsis_cmdp.solvers import SolverResult, lp
-from icu_sepsis_cmdp.solvers.exp.mirror import mirror_increment
+from icu_sepsis_cmdp.solvers.policy_runner import mirror_increment
 from icu_sepsis_cmdp.solvers.lp.regularized import soft_model, solve, support_model
 from tests.strategies import make_model
 

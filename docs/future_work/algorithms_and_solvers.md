@@ -10,9 +10,9 @@
 
 ## 2. EXP 线的自适应步长、ALM-EXP 与预处理 ADMM
 
-- **动机**：当前 `solvers/exp/npg_pd.py` 与 `solvers/exp/admm.py` 均使用固定步长/固定 $\rho = 1$；且 `solvers/exp/admm.py` 达到 $10^{-9}$ 双残差后，恢复策略仍有 $5.78\times10^{-8}$ nat 的微小 KL 超额。
+- **动机**：当前 `solvers/exp/policy.py` 与 `solvers/exp/admm.py` 均使用固定步长/固定 $\rho = 1$；且 `solvers/exp/admm.py` 达到 $10^{-9}$ 双残差后，恢复策略仍有 $5.78\times10^{-8}$ nat 的微小 KL 超额。
 - **思路**：
-  - 为 `solvers/exp/npg_pd.py` 增加预算无量纲化与自适应/乐观乘子更新；
+  - 为 `solvers/exp/policy.py` 增加预算无量纲化与自适应/乐观乘子更新；
   - 将 Rockafellar-Wets 增广拉格朗日法推广至三预算 EXP（ALM-EXP）；
   - 为 `solvers/exp/admm.py` 引入矩阵缩放预处理（如 Ruiz equilibration）、自适应罚参数与恢复后热启动抛光（Polishing），消除策略恢复带来的微超额。
 

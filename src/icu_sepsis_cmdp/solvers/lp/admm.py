@@ -6,16 +6,8 @@ from scipy.linalg import cho_factor, cho_solve
 
 from ..._types import ArrayLike, FloatArray
 from ...core import Model
-from ..base import (
-    Checkpoint,
-    RunTimer,
-    SolverResult,
-    _admm_checkpoint_status,
-    budget_vector,
-    record_admm_checkpoint,
-    validate_iterations,
-    validate_relaxation,
-)
+from ..admm_runner import ADMMRun
+from ..base import SolverResult, budget_vector
 
 _ADAPTIVE_INTERVAL = 50
 _ADAPTIVE_RATIO = 10.0
@@ -70,22 +62,14 @@ def solve(
 ) -> SolverResult:
     """Stop when infinity norms of consensus and dual residuals both reach tol."""
     budget_arr = budget_vector(budgets)
-    validate_iterations(max_iter, log_every, rho=rho, tol=tol)
-    validate_relaxation(alpha)
+    run = ADMMRun(model, max_iter, log_every, rho, tol, alpha)
 
-    timer = RunTimer()
     projection = _AffineProjection(model, budget_arr)
     c = np.r_[-model.r, 0.0, 0.0]
     z = np.zeros_like(c)
     u = np.zeros_like(c)
-    trace: list[Checkpoint] = []
-    status = "iteration_limit"
-    timer.finish_init()
     rho_updates = 0
-
-    primal_residual = float("inf")
-    dual_residual = float("inf")
-    projection_dual = np.zeros(len(projection.b))
+    run.timer.finish_init()
 
     for k in range(1, max_iter + 1):
         w = z - u - c / rho
@@ -96,43 +80,17 @@ def solve(
         u += relaxed - z
         primal_residual = float(np.max(np.abs(x - z)))
         dual_residual = float(rho * np.max(np.abs(z - previous)))
-        stop_status, should_record = _admm_checkpoint_status(
-            k, max_iter, log_every, primal_residual <= tol and dual_residual <= tol
-        )
-        if should_record:
-            record_admm_checkpoint(
-                model,
-                timer,
-                trace,
-                z[:-2],
-                rho * projection_dual[-2:],
-                iteration=k,
-                residuals=dict(
-                    rho=rho,
-                    primal_residual=primal_residual,
-                    dual_residual=dual_residual,
-                ),
-                save_solution=stop_status is not None,
-            )
-        if stop_status is not None:
-            status = stop_status
+        if run.record(
+            k, rho, primal_residual, dual_residual, z[:-2], projection_dual[-2:]
+        ):
             break
         if adaptive and k % _ADAPTIVE_INTERVAL == 0:
             rho, changed = _adapt_rho(rho, u, primal_residual, dual_residual)
-            if changed:
-                rho_updates += 1
+            rho_updates += changed
 
-    diagnostics = dict(
-        primal_residual=primal_residual,
-        dual_residual=dual_residual,
+    return run.result(
+        rho * projection_dual[:-2],
         affine_residual=float(np.max(np.abs(projection.A @ z - projection.b))),
-        policy_evaluations=len(trace),
         rho_updates=rho_updates,
         final_rho=rho,
-    )
-    return SolverResult.from_trace(
-        status,
-        trace,
-        diagnostics,
-        flow_dual=rho * projection_dual[:-2],
     )

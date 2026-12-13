@@ -7,8 +7,6 @@ from typing import Any
 import numpy as np
 
 from .._types import ArrayLike, FloatArray
-from ..core import FiniteKLSupport, Model, recover_policy, trajectory_kl
-from ..core.evaluation import _evaluate_normalized
 
 
 REFERENCE_TOL = 1e-8
@@ -126,77 +124,3 @@ def validate_iterations(max_iter: int, log_every: int, **steps: float) -> None:
     for name, value in steps.items():
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
-
-
-def validate_relaxation(alpha: float) -> None:
-    """Validate the ADMM over-relaxation parameter alpha in (0, 2)."""
-    if not np.isfinite(alpha) or not 0 < alpha < 2:
-        raise ValueError("alpha must lie in (0, 2)")
-
-
-def _admm_checkpoint_status(
-    iteration: int,
-    max_iter: int,
-    log_every: int,
-    converged: bool,
-) -> tuple[str | None, bool]:
-    """Return the terminal status, if any, and whether to record this iterate."""
-    if converged:
-        return "converged", True
-    if iteration == max_iter:
-        return "iteration_limit", True
-    return None, iteration == 1 or iteration % log_every == 0
-
-
-def record_admm_checkpoint(
-    model: Model,
-    timer: RunTimer,
-    trace: list[Checkpoint],
-    edge_mass: FloatArray,
-    prices: FloatArray,
-    *,
-    iteration: int,
-    residuals: dict[str, float],
-    save_solution: bool,
-    support: FiniteKLSupport | None = None,
-) -> None:
-    """Evaluate the recovered full-model policy at a logged ADMM iterate."""
-    tick, core_s = timer.begin_diagnostic()
-    if support is not None:
-        edge_mass = support.expand_occupancy(edge_mass)
-    policy = recover_policy(model, edge_mass)
-    evaluation = _evaluate_normalized(model, policy)
-    occupancy = evaluation.edge_occupancy
-    kl = trajectory_kl(model, occupancy) if support is not None else None
-    trace.append(
-        Checkpoint(
-            iteration=iteration,
-            updates=iteration,
-            evaluations=len(trace) + 1,
-            prices=prices,
-            variants={"last": iterate_metrics(evaluation.returns, kl) | residuals},
-            solutions={"last": PolicySolution(policy, occupancy)}
-            if save_solution
-            else {},
-            timing=timer.end_diagnostic(tick, core_s),
-        )
-    )
-
-
-def project_multipliers(
-    multipliers: FloatArray,
-    step: float | FloatArray,
-    costs: FloatArray,
-    budgets: FloatArray,
-    scale: float | FloatArray,
-) -> FloatArray:
-    """Perform one projected dual ascent step on nonnegative budget multipliers."""
-    scaled_violation = (costs - budgets) / scale
-    return np.maximum(0.0, multipliers + step * scaled_violation)
-
-
-def budget_scale(budgets: FloatArray, normalize: bool) -> FloatArray:
-    """Return budget scaling factors or ones when normalization is disabled."""
-    if normalize and (budgets <= 0).any():
-        raise ValueError("normalization requires positive budgets")
-    return budgets if normalize else np.ones(2)

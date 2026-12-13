@@ -14,7 +14,7 @@ CMDP-Dual-Opt/
 │   ├── data/                   # tables.py 读表校验，model.py 构建 LoadedSepsisModel
 │   ├── analysis/               # 临床基线、LP 证书核验、状态画像、轨迹 KL 前沿与平衡点局部谱分析
 │   ├── plotting/               # 五套科研图表渲染（theme / data / clinical / pareto / trajectory / frontier / stability）
-│   └── solvers/                # 公共底座（base / policy_runner / trace）与 LP/EXP 双研究线求解器
+│   └── solvers/                # 公共底座（base / policy_runner / admm_runner / trace）与 LP/EXP 双研究线求解器
 ├── experiments/                # 基于 Typer 的统一 CLI（python -m experiments <cmd>）与实验批处理/归档（含静态类型标注）
 ├── tests/                      # 面向核心库与 CLI 的 pytest + Hypothesis 测试（无需真实数据）
 ├── data/                       # 本地官方 ICU-Sepsis CSV 表（Git 忽略；含 extras/）
@@ -63,22 +63,26 @@ flowchart LR
 
 ### 3. 求解器子包与分析模块（`solvers/` & `analysis/`）
 
+实验代码从 `solvers.lp` 和 `solvers.exp` 调用 `solve_*` 函数。#16 保留这些入口，移除了按单个策略算法命名的子模块。若需要直接使用内部工具，计时器与通用校验从 `solvers.base` 导入，策略更新算子从 `solvers.policy_runner` 导入。
+
 | 模块 | 职责 |
 |---|---|
-| `solvers/base.py` | 精确求解验收容差 `REFERENCE_TOL`、公共输出类 `SolverResult`、`RunTimer` 双轨计时器、参数/松弛因子校验、投影乘子、轨迹行构造 |
-| `solvers/policy_runner.py` | `PolicyRun` 状态机：统一管理策略空间迭代器的 logit 推进、精确评估、前缀和占有测度平均（`avg`/`tail`）、里程碑策略快照与双轨计时 |
+| `solvers/base.py` | 精确求解验收容差 `REFERENCE_TOL`、公共输出 `PolicySolution`、`Checkpoint` 和 `SolverResult`、`RunTimer` 双轨计时器、预算和迭代参数校验 |
+| `solvers/policy_runner.py` | `PolicyRun` 管理 logit 推进、精确评估、占有测度前缀和与检查点。各方法共用价格投影 `project_multipliers`。EXP 和同支撑对照共用复合镜面增量 `mirror_increment` |
+| `solvers/admm_runner.py` | `ADMMRun` 检查双残差与迭代上限，在首步、定期和终止步重评恢复策略，按当步罚参数还原价格。仅终点保存策略和真实边占有测度 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、逐检查点计算热启动对偶界并生成各变体长表行的 `certify_trace`、恢复策略复核与末窗振荡统计 |
 | `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp`、`occupancy_variables` 和原对偶残差复算 `occupancy_residuals` |
-| `solvers/lp/{pd_pg,npg_pd,optimistic_npg_pd,alm_npg,admm}.py` | 双临床预算 LP 线的 5 个主线手写迭代求解器 |
+| `solvers/lp/policy.py` | PD-PG、NPG-PD、乐观 NPG-PD 和 ALM-NPG 各自的更新循环及预算缩放 |
+| `solvers/lp/admm.py` | 缓存 Cholesky 分解，执行仿射投影、非负投影、超松弛及可选自适应罚参数更新 |
 | `solvers/lp/regularized.py` | 同支撑机制对照求解器：可达正先验子模型构造 `support_model`、固定/退火累计熵与固定 KL 单步/精确内层求解 `solve` |
 | `solvers/exp/common.py` | 主问题、Phase-I 与半径问题共用的显式锥模型 `ConeVariables`、原始对偶解 `ConicSolution`、策略恢复 `recover_cone_policy`、含恒紧等式的预算重评 `policy_metrics` 与零半径解析分支 `zero_radius` |
-| `solvers/exp/mirror.py` | 公共复合镜面上升 logit 增量算子 `mirror_increment`（由 `exp/npg_pd.py` 与 `lp/regularized.py` 共用） |
+| `solvers/exp/policy.py` | 在正先验可达支撑上执行 NPG-PD-EXP，更新两项临床价格和 KL 温度 |
+| `solvers/exp/admm.py` | 消去先验边缘等式后缓存稀疏 LU 分解，对锥三元组及预算松弛量更新并计算残差 |
 | `solvers/exp/projection.py` | 批量向量化三维指数锥欧氏投影 `project_exp_cone`（分区解析 + 一维牛顿法） |
 | `solvers/exp/certificates.py` | 收益与半径问题共用 `primal_within_tolerance`、逐边锥 KKT 复算 `cone_kkt` 和双证书验收 `certified_cone_result`。收益问题用 `verify_bellman_dual` 核查上界，前沿可调用 `refine_prices` 精修价格 |
 | `solvers/exp/cone_exact.py` | 基于 CVXPY 向量化 `ExpCone`（Clarabel 后端）的指数锥主求解器 `solve`（返回 `SolverResult`）与 Phase-I 严格可行见证 `slater_witness` |
 | `solvers/exp/radii.py` | 最小可行 KL 半径 `solve_min_kl` 与 LP 最优面最小收益饱和半径 `solve_saturation_kl`（含 HiGHS 相对内部 LP 面约化、KKT 与独立最优面 Soft-Bellman 证书） |
 | `solvers/exp/dual_second_order.py` | 低维价格对偶 L-BFGS-B 与解析 Hessian 投影阻尼牛顿，返回带计时和独立证书的 `SolverResult` |
-| `solvers/exp/{npg_pd,admm}.py` | 轨迹 KL 三预算 EXP 线的 2 个主线手写迭代求解器（均记录双轨计时） |
 | `analysis/clinical.py` | 临床基线、单点预算求解、LP 参考证书核验和等评估次数的尾窗与可行检查点汇总 |
 | `analysis/profiles.py` | 状态–动作及混合态画像 |
 | `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、前沿边界与单调性核查 `check_kl_frontier`、弦距肘点与局部动作限幅求解 |

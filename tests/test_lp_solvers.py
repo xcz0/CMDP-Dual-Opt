@@ -345,7 +345,7 @@ def test_optimistic_npg_prediction_and_correction(
     sequential_model, normalize, monkeypatch
 ):
     from icu_sepsis_cmdp.solvers import policy_runner
-    from icu_sepsis_cmdp.solvers.lp import optimistic_npg_pd
+    from icu_sepsis_cmdp.solvers.lp import policy
 
     model = sequential_model
     pi = model.expert
@@ -371,7 +371,7 @@ def test_optimistic_npg_prediction_and_correction(
 
     monkeypatch.setattr(policy_runner, "evaluate", counted_evaluate)
     monkeypatch.setattr(policy_runner, "_evaluate_normalized", counted_evaluate)
-    monkeypatch.setattr(optimistic_npg_pd, "_evaluate_normalized", counted_evaluate)
+    monkeypatch.setattr(policy, "_evaluate_normalized", counted_evaluate)
     result = lp_solvers.solve_optimistic_npg_pd(
         model, budgets, max_iter=1, eta=eta, dual_step=dual_step, normalize=normalize
     )

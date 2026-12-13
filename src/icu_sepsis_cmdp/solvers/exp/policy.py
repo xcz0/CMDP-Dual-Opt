@@ -6,13 +6,12 @@ import numpy as np
 
 from ..._types import ArrayLike
 from ...core import Model, finite_kl_support, trajectory_kl
-from ..base import SolverResult, project_multipliers, validate_iterations
-from ..policy_runner import PolicyRun
+from ..base import SolverResult, validate_iterations
+from ..policy_runner import PolicyRun, mirror_increment, project_multipliers
 from .common import trajectory_budgets, zero_radius
-from .mirror import mirror_increment
 
 
-def solve(
+def solve_npg_pd(
     model: Model,
     budgets: ArrayLike,
     *,
@@ -55,6 +54,6 @@ def solve(
         )
         path_kl = trajectory_kl(model, run.evaluation.edge_occupancy)
         costs = np.r_[run.evaluation.cost_returns, path_kl]
-        prices = project_multipliers(prices, steps, costs, limits, 1.0)
+        prices = project_multipliers(prices, steps, costs, limits)
         run.record(k, k, prices, path_kl=path_kl, input_prices=input_prices)
     return run.result()

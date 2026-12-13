@@ -10,15 +10,15 @@
 |---|---|---|---|---|---|
 | **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | SciPy `linprog`（HiGHS 对偶单纯形）+ 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
 | **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算、价格精修及最小可行/饱和半径精确求解 | `solvers/exp/cone_exact.py`、`certificates.py`、`radii.py` |
-| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/pd_pg.py` |
-| **LP 手写迭代** | 乐观 NPG-PD | LP | 策略与两项价格 | 策略 KL 镜面步与价格投影的外梯度预测–校正 | `solvers/lp/optimistic_npg_pd.py` |
-| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/npg_pd.py` |
-| **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/alm_npg.py` |
+| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/policy.py` 的 `solve_pd_pg` |
+| **LP 手写迭代** | 乐观 NPG-PD | LP | 策略与两项价格 | 策略 KL 镜面步与价格投影的外梯度预测–校正 | `solvers/lp/policy.py` 的 `solve_optimistic_npg_pd` |
+| **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/policy.py` 的 `solve_npg_pd` |
+| **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/policy.py` 的 `solve_alm_npg` |
 | **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
-| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/npg_pd.py`、`solvers/exp/mirror.py` |
+| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/policy.py`、`solvers/policy_runner.py` |
 | **EXP 手写迭代** | ADMM-EXP | EXP | 锥三元组 $(-t, \mu, z)$ | 消元约化稀疏 LU 仿射投影 + 向量化一维牛顿三维指数锥欧氏投影 | `solvers/exp/admm.py`、`solvers/exp/projection.py` |
 | **EXP 对偶二阶法** | L-BFGS-B / 投影阻尼牛顿 | EXP | 三维价格 | 热启动 Soft-Bellman 精确梯度，拟牛顿近似或解析 Hessian 与 Armijo 回溯 | `solvers/exp/dual_second_order.py` |
-| **机制对照** | Regularized NPG-PD | LP（同支撑正则化） | 策略空间 $\pi$ | 可达正先验支撑上的固定/退火累计熵、固定 KL 单步复合镜面上升与精确 Soft-Bellman 内层 | `solvers/lp/regularized.py`、`solvers/exp/mirror.py` |
+| **机制对照** | Regularized NPG-PD | LP（同支撑正则化） | 策略空间 $\pi$ | 可达正先验支撑上的固定/退火累计熵、固定 KL 单步复合镜面上升与精确 Soft-Bellman 内层 | `solvers/lp/regularized.py`、`solvers/policy_runner.py` |
 
 ---
 
@@ -77,7 +77,7 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 所有策略空间算法均从安全医生 $\pi_0$（零先验边在 LP 模式下用 $\log 10^{-12}$ 初始化以允许探索）与零乘子 $\lambda^{(0)} = 0$ 启动。记复合优势函数 $A_\lambda^\pi(s, a) = Q_\lambda^\pi(s, a) - V_\lambda^\pi(s)$。
 
-### 1. Vanilla Primal-Dual PG（`solvers/lp/pd_pg.py`）
+### 1. Vanilla Primal-Dual PG（`solvers/lp/policy.py` 的 `solve_pd_pg`）
 
 采用逐状态 Softmax 参数化 $\pi_\theta(a \mid s) \propto \exp(\theta_{s,a})$：
 
@@ -87,7 +87,7 @@ $$\lambda_i^{(k+1)} = \max\!\Big(0,\; \lambda_i^{(k)} + \eta_\lambda\big(J_i^{\p
 
 当状态访问测度 $\nu(s)$ 极小或策略靠近边界时，因子 $\nu(s)\pi(a \mid s)$ 导致梯度严重病态，用作收敛速度的反面基准。
 
-### 2. Natural Policy Gradient Primal-Dual（`solvers/lp/npg_pd.py`）
+### 2. Natural Policy Gradient Primal-Dual（`solvers/lp/policy.py` 的 `solve_npg_pd`）
 
 以逐状态 KL 散度作为 Bregman 邻近正则（Fisher 信息矩阵预条件），消去 $\nu(s)\pi(a \mid s)$ 畸变：
 
@@ -109,7 +109,7 @@ u_{k+1}=[u_k+\eta_\lambda S^{-1}(J_C^{\tilde\pi}-d)]_+.$$
 
 第二次策略评估给出校正策略的占有测度，并供下一轮预测复用。经过 $k$ 轮共需 $1+2k$ 次精确策略评估，其中一次用于初始化。求解器对校正点计算全程平均、尾平均和原单位价格轨迹。预测价格保存在检查点的 `input_prices`。
 
-### 3. Augmented Lagrangian NPG（`solvers/lp/alm_npg.py`）
+### 3. Augmented Lagrangian NPG（`solvers/lp/policy.py` 的 `solve_alm_npg`）
 
 针对不等式约束 $J_i^\pi - d_i \le 0$，采用 Rockafellar-Wets 精确增广拉格朗日函数（惩罚参数 $\rho > 0$）：
 
@@ -137,7 +137,7 @@ $$A = \begin{bmatrix} B & 0 \\ C & I_2 \end{bmatrix}, \qquad b = \begin{bmatrix}
 
 ## 五、轨迹 KL 三预算手写迭代求解器（EXP 主线）
 
-### 1. 复合镜面上升 NPG-PD-EXP（`solvers/exp/npg_pd.py`）
+### 1. 复合镜面上升 NPG-PD-EXP（`solvers/exp/policy.py`）
 
 记未来正则动作价值（**不含当步 KL 项**，仅含转移后的未来累计路径 KL 价值 $V_{\mathrm{KL}}^\pi$）：
 

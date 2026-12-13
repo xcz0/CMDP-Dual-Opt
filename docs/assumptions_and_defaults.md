@@ -79,16 +79,16 @@
 
 ### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）
 
-| 求解器 | 库函数 `solve()` 默认值 | `clinical` 基准配置 | `trajectory` 基准配置 |
+| 求解器 | 库函数默认值 | `clinical` 基准配置 | `trajectory` 基准配置 |
 |---|---|---|---|
-| `lp/pd_pg` | `max_iter=500, log_every=1, eta=1.0, dual_step=0.02` | `max_iter=min(600, iterations), eta=1.0, dual_step=0.02, log_every=50` | — |
-| `lp/npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
-| `lp/optimistic_npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 等评估模式：2,500 轮预测–校正，原尺度与归一化各一组 | — |
-| `lp/alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
-| `lp/admm` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
-| `lp/regularized` | `tau` 必填；`entropy=False, anneal=False, exact_inner=False, eta=0.5, dual_step=0.02, max_iter=5000, log_every=50` | 等评估模式：固定/退火弱熵；机制对照见 §3.4 | — |
-| `exp/npg_pd` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
-| `exp/admm` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `lp.solve_pd_pg` | `max_iter=500, log_every=1, eta=1.0, dual_step=0.02` | `max_iter=min(600, iterations), eta=1.0, dual_step=0.02, log_every=50` | — |
+| `lp.solve_npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 原尺度与归一化两组：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` | 原尺度：`max_iter=5000, eta=0.5, dual_step=0.02, log_every=50` |
+| `lp.solve_optimistic_npg_pd` | `max_iter=500, log_every=1, eta=0.5, dual_step=0.02, normalize=False` | 等评估模式：2,500 轮预测–校正，原尺度与归一化各一组 | — |
+| `lp.solve_alm_npg` | `max_iter=100, log_every=1, eta=0.5, rho=0.2, inner_steps=5, normalize=False` | 原尺度与归一化两组：`outer=ceil(5000/5)=1000, inner_steps=5, eta=0.5, rho=0.2` | — |
+| `lp.solve_admm` | `max_iter=5000, log_every=50, rho=1.0, tol=1e-6, alpha=1.0, adaptive=False` | 四组对照：`max_iter=20000, tol=1e-9, log_every=50`，分别取 `(\rho,\alpha,\text{adaptive})=(1,1,\text{F}), (1,1.6,\text{F}), (1,1.6,\text{T}), (4,1,\text{F})` | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
+| `lp.solve_regularized` | `tau` 必填；`entropy=False, anneal=False, exact_inner=False, eta=0.5, dual_step=0.02, max_iter=5000, log_every=50` | 等评估模式：固定/退火弱熵；机制对照见 §3.4 | — |
+| `exp.solve_npg_pd` | `max_iter=5000, log_every=50, eta=0.5, dual_step=0.02, kl_step=0.02` | — | `max_iter=5000, eta=0.5, dual_step=0.02, kl_step=0.02, log_every=50` |
+| `exp.solve_admm` | `max_iter=20000, log_every=50, rho=1.0, tol=1e-9, alpha=1.0` | — | `max_iter=20000, rho=1.0, alpha=1.0, tol=1e-9, log_every=50` |
 
 > `clinical` 基准中，若归一化 NPG-PD 或 ALM-NPG 在 5,000 步与 LP 的收益差仍大于 0.1 个百分点且后 2,000 步进展小于 0.1 个百分点，会自动触发 `plateau_controls` 做步长/罚参数 $\times 0.5$、$\times 2.0$ 对照（默认数据上未触发）。
 

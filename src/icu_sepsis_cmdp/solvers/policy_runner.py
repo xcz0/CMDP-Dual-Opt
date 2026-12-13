@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from .._types import FloatArray
+from .._types import BoolArray, FloatArray
 from ..core import (
     Evaluation,
     Model,
@@ -17,6 +17,42 @@ from ..core.evaluation import _evaluate_normalized
 from .base import Checkpoint, iterate_metrics, PolicySolution, RunTimer, SolverResult
 
 _LP_ZERO_PRIOR_EPS = 1e-12
+
+
+def project_multipliers(
+    multipliers: FloatArray,
+    step: float | FloatArray,
+    costs: FloatArray,
+    budgets: FloatArray,
+    scale: float | FloatArray = 1.0,
+) -> FloatArray:
+    """Perform one projected dual ascent step on nonnegative budget multipliers."""
+    scaled_violation = (costs - budgets) / scale
+    return np.maximum(0.0, multipliers + step * scaled_violation)
+
+
+def mirror_increment(
+    model: Model,
+    ev: Evaluation,
+    logits: FloatArray,
+    prices: FloatArray,
+    eta: float,
+    tau: float,
+    active: BoolArray,
+    log_reference: FloatArray,
+    *,
+    entropy: bool = False,
+) -> FloatArray:
+    """Put the current action penalty in the prox and future penalty in Q."""
+    future = ev.entropy_value if entropy else ev.kl_value
+    assert future is not None
+    q = ev.reward_q - prices[:2] @ ev.cost_q
+    q += (tau if entropy else -tau) * (model.edge_transition @ future)
+    delta = np.zeros_like(q)
+    delta[active] = (
+        eta / (1 + eta * tau) * (q[active] + tau * (log_reference - logits[active]))
+    )
+    return delta
 
 
 def _initial_logits(model: Model, *, with_kl: bool) -> FloatArray:

@@ -25,7 +25,7 @@ from .radii import (
 )
 from .dual_second_order import solve as solve_dual_second_order
 from .admm import solve as solve_admm
-from .npg_pd import solve as solve_npg_pd
+from .policy import solve_npg_pd
 
 __all__ = [
     "CLARABEL_RADIUS_OPTIONS",

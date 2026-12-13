@@ -13,7 +13,7 @@
 | 数据加载与模型审计 | 官方表校验、安全动作集构建、递归吸收性验证、基线评估 | 已完成 | `src/icu_sepsis_cmdp/data/`、`experiments/audit.py` |
 | 数学建模与对偶理论 | 双临床预算 LP（强对偶/KKT/有限随机化）+ 三预算轨迹 KL EXP（Slater 命题/非对称锥对偶/Softmax-Bellman 等价） | 已完成 | [数学建模与对偶理论](theory/math_modeling.md) |
 | 精确参考求解器 | SciPy/HiGHS 对偶单纯形 LP（含独立显式对偶验证与局部动作限幅）+ CVXPY/Clarabel 指数锥 EXP（含 Phase-I Slater 见证、KKT 复算、Bellman 价格精修及最小可行/饱和 KL 半径精确求解） | 已完成 | `solvers/lp/exact.py`、`solvers/exp/{cone_exact,certificates,radii}.py` |
-| 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、乐观 NPG-PD（预测–校正）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP；同支撑机制对照：固定/退火弱熵与固定 KL 精确/单步内层 | 已完成 | [求解算法设计](theory/algorithms.md)、`solvers/lp/regularized.py`、`solvers/exp/mirror.py` |
+| 手写迭代求解器 | LP 线：PD-PG、NPG-PD（含归一化/均匀平均/尾平均）、乐观 NPG-PD（预测–校正）、ALM-NPG、ADMM-LP（含超松弛/自适应 $\rho$）；EXP 线：复合镜面上升 NPG-PD-EXP、指数锥投影 ADMM-EXP；同支撑机制对照：固定/退火弱熵与固定 KL 精确/单步内层 | 已完成 | [求解算法设计](theory/algorithms.md)、`solvers/lp/regularized.py`、`solvers/policy_runner.py` |
 | 核心数值实验与图表 | 临床双预算基准与双轨计时、九组等评估次数对照及二维价格相图、Pareto 49 点前沿、安全阈值与剂量权重敏感性、1 nat EXP 对偶证书、六个 KL 半径的五方法统一精度竞速、末次迭代 38 组机制对照与平衡点局部谱、KL 18 半径前沿与临界状态局部限幅定价 | 已完成 | [最终实验结果汇总](results.md)、`analysis/stability.py`、`experiments/stability.py`、`docs/figures/` |
 
 ---
@@ -62,3 +62,13 @@
 - 两版运行 `python -m experiments frontier`。18 点前沿、102 行状态动作记录与 3 行局部限幅结果的 CSV 逐字节相同，`kl_radii.npz` 的 45 个数组逐元素相同。排除输出目录和耗时后，原摘要各项保持一致。0.05、0.1 nat 仍需 Bellman 价格精修。饱和半径仍由原 LP 互补条件、独立有限支撑 LP 和相对内部见证共同核查。
 - 合成实例覆盖恒紧预算、强制零质量及不可达状态、重复约束、零先验、近并列收益与前沿单调性。单状态二动作模型中，约束 $p\le 1/4$ 的代价与预算同比缩放至 $10^{-6}$ 或 $10^3$ 倍时，两个半径均保持 0.130812036 nat。放大至 $10^6$ 倍时，两版饱和策略的原单位预算等式残差均为 3.42e-8，超过 1e-8 验收容差，均返回 `inaccurate`。
 - 按 Git 跟踪的 Python 文件统计，`solvers/exp/radii.py`、`analysis/frontier.py` 和 `experiments/frontier.py` 合计从 1,413 行减至 1,175 行。计入共享函数后，`src/` 与 `experiments/` 合计从 338,780 减至 332,901 字节，净减 176 行。再计入 `tests/` 后从 462,917 减至 459,722 字节。
+
+## 六、手写求解器重构复核（#16）
+
+以 `6165618` 为基线，使用同一份官方表、默认模型、安全医生代价的 90% 双预算和 1 nat/病程的 KL 预算。两版分别调用 `experiments.common.run_benchmark_method`，运行 `clinical` 的 9 组配置和 `trajectory` 的 2 组 EXP 配置。每 50 个外层步记录一次，另保留各算法的起点、里程碑与终点。各配置并行运行一次，每个进程设置 `OPENBLAS_NUM_THREADS=1`。初始化、核心计算、诊断和总耗时受并发负载影响，均从一致性比较中排除。
+
+- 两版的 1,804 个检查点、2,410 行认证轨迹与 33 份策略快照逐项相等。核对内容包括末次与平均策略、边占有测度、原单位收益与代价、EXP 轨迹 KL、预算验收、输入与输出价格、独立 Bellman 对偶值与间隙、双残差、更新和评估次数。
+- 默认 ADMM-LP 和 ADMM-EXP 分别在第 15,868 和 1,819 步达到双残差阈值。恢复策略仍分别有约 1.70e-7 的剂量超额和 5.78e-8 nat 的 KL 超额，均未通过 1e-8 预算验收。两组超松弛 LP 配置均在 20,000 步达到迭代上限，恢复策略通过预算验收。
+- 在单步、二元动作和多步合成模型上，以 101 个外层步为上限逐步记录。含归一化、乐观更新、自适应罚参数和正则化对照在内的 30 组运行共 3,054 个检查点，去除计时后逐项相等。回归测试还核查每次 ADMM 求解只分解一次矩阵、EXP 每步批量投影所有可达边、非有限残差立即报错。
+- 保留 `lp/` 与 `exp/`，两边按 `policy.py` 和 `admm.py` 对齐。策略更新共用 `policy_runner.py`，ADMM 共用 `admm_runner.py`。LP 的 Cholesky 投影和 EXP 的消元、稀疏 LU 与锥投影依赖不同的变量布局，各自保留。精确求解、锥投影、半径与证书模块已有独立职责，继续分开维护。
+- 按 Python 源文件统计，`solvers/` 从 22 个文件、3,242 行减至 19 个文件、3,106 行，`import` 与 `from … import` 语句从 157 条减至 136 条。`src/` 与 `experiments/` 总计从 332,901 减至 329,508 字节，计入 `tests/` 后从 459,722 减至 458,172 字节。

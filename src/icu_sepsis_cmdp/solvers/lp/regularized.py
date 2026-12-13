@@ -7,9 +7,8 @@ import numpy as np
 
 from ..._types import ArrayLike, FloatArray
 from ...core import Model, finite_kl_subgraph, uniform_policy, trajectory_kl_dual
-from ..base import SolverResult, budget_vector, validate_iterations, project_multipliers
-from ..exp.mirror import mirror_increment
-from ..policy_runner import PolicyRun
+from ..base import SolverResult, budget_vector, validate_iterations
+from ..policy_runner import PolicyRun, mirror_increment, project_multipliers
 
 
 ANNEAL_STEPS = 500
@@ -111,7 +110,7 @@ def solve(
             )
             evaluations += 1
         prices = project_multipliers(
-            prices, dual_step, run.evaluation.cost_returns, limits, 1.0
+            prices, dual_step, run.evaluation.cost_returns, limits
         )
         run.record(k, k, prices, input_prices=input_prices, evaluations=evaluations)
     return run.result()

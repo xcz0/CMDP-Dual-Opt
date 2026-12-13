@@ -6,15 +6,8 @@ from scipy.sparse.linalg import splu
 
 from ..._types import ArrayLike, FloatArray
 from ...core import FiniteKLSupport, Model, finite_kl_subgraph
-from ..base import (
-    Checkpoint,
-    RunTimer,
-    SolverResult,
-    _admm_checkpoint_status,
-    record_admm_checkpoint,
-    validate_iterations,
-    validate_relaxation,
-)
+from ..admm_runner import ADMMRun
+from ..base import SolverResult
 from .common import trajectory_budgets, zero_radius
 from .projection import project_exp_cone
 
@@ -88,12 +81,10 @@ def solve(
 ) -> SolverResult:
     """Stop on the consensus residuals and re-evaluate every logged policy."""
     limits = trajectory_budgets(model, budgets, kl_budget)
-    validate_iterations(max_iter, log_every, rho=rho, tol=tol)
-    validate_relaxation(alpha)
+    run = ADMMRun(model, max_iter, log_every, rho, tol, alpha)
     if kl_budget == 0:
         return zero_radius(model, limits)
 
-    timer = RunTimer()
     support = finite_kl_subgraph(model)
     projection = _AffineProjection(model, limits, support)
     z = np.zeros((support.n_edges, 3))
@@ -101,13 +92,7 @@ def solve(
     slack = np.zeros(3)
     u_slack = np.zeros(3)
     reward_step = model.r[support.edges] / rho
-    trace: list[Checkpoint] = []
-    status = "iteration_limit"
-    timer.finish_init()
-
-    primal_residual = float("inf")
-    dual_residual = float("inf")
-    dual = np.zeros(support.n_states + 3)
+    run.timer.finish_init()
 
     for k in range(1, max_iter + 1):
         w = z - u
@@ -121,43 +106,17 @@ def solve(
         u, u_slack = v - z, v_slack - slack
 
         primal_residual = float(
-            max(np.max(np.abs(x - z)), np.max(np.abs(x_slack - slack)))
+            np.maximum(np.max(np.abs(x - z)), np.max(np.abs(x_slack - slack)))
         )
         dual_residual = float(
-            rho * max(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
+            rho
+            * np.maximum(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
         )
-        stop_status, should_record = _admm_checkpoint_status(
-            k, max_iter, log_every, primal_residual <= tol and dual_residual <= tol
-        )
-        if should_record:
-            record_admm_checkpoint(
-                model,
-                timer,
-                trace,
-                z[:, 1],
-                rho * dual[-3:],
-                iteration=k,
-                residuals=dict(
-                    rho=rho,
-                    primal_residual=primal_residual,
-                    dual_residual=dual_residual,
-                ),
-                save_solution=stop_status is not None,
-                support=support,
-            )
-        if stop_status is not None:
-            status = stop_status
+        if run.record(
+            k, rho, primal_residual, dual_residual, z[:, 1], dual[-3:], support
+        ):
             break
 
     flow_dual = np.zeros(model.n)
     flow_dual[support.reachable] = rho * dual[:-3]
-    return SolverResult.from_trace(
-        status,
-        trace,
-        dict(
-            primal_residual=primal_residual,
-            dual_residual=dual_residual,
-            policy_evaluations=len(trace),
-        ),
-        flow_dual=flow_dual,
-    )
+    return run.result(flow_dual)

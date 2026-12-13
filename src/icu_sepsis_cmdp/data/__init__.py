@@ -5,7 +5,7 @@ from .tables import (
     CLUSTER_MBP_COLUMN,
     FEATURE_SOURCE,
     SepsisTables,
-    clinical_features,
+    cluster_features,
     load_tables,
 )
 from .model import LoadedSepsisModel, build_model, load_model
@@ -17,7 +17,7 @@ __all__ = [
     "LoadedSepsisModel",
     "SepsisTables",
     "build_model",
-    "clinical_features",
+    "cluster_features",
     "load_model",
     "load_tables",
 ]

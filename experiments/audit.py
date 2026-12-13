@@ -26,7 +26,7 @@ def run(
 ) -> None:
     """Audit the tabular model, clinical baselines, and joint budget feasibility."""
     opts: ModelOptions = ctx.obj
-    loaded = read_model(opts)
+    loaded = read_model(opts, with_audit=True)
     model = loaded.model
     baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
     expert_costs = evaluate(model, model.expert).cost_returns

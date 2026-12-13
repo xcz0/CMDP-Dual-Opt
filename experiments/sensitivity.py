@@ -7,14 +7,13 @@ import numpy as np
 import typer
 
 from icu_sepsis_cmdp.analysis import mixing_state_profiles
-from icu_sepsis_cmdp.core import evaluate
+from icu_sepsis_cmdp.core import Model, evaluate
 from icu_sepsis_cmdp.data import (
     CLUSTER_LACTATE_COLUMN,
     CLUSTER_MBP_COLUMN,
     FEATURE_SOURCE,
-    LoadedSepsisModel,
     build_model,
-    clinical_features,
+    cluster_features,
     load_tables,
 )
 from icu_sepsis_cmdp.solvers import SolverResult
@@ -33,7 +32,8 @@ DEFAULT_WEIGHTS = ((1.0, 0.0), (1.0, 0.5), (1.0, 1.0))
 
 
 def _sensitivity_row(
-    loaded: LoadedSepsisModel,
+    model: Model,
+    parameters: dict[str, float],
     doctor: np.ndarray,
     budgets: np.ndarray,
     result: SolverResult,
@@ -43,10 +43,8 @@ def _sensitivity_row(
     row: dict[str, Any] = dict(
         scan=scan,
         budget_mode=mode,
-        tau_hard=loaded.audit["tau_hard"],
-        w_vp=loaded.audit["w_vp"],
-        w_iv=loaded.audit["w_iv"],
-        safe_pairs=len(loaded.model.r),
+        **parameters,
+        safe_pairs=len(model.r),
         doctor_reward=float(doctor[0]),
         doctor_cost1=float(doctor[1]),
         doctor_cost2=float(doctor[2]),
@@ -56,7 +54,7 @@ def _sensitivity_row(
     )
     if result.status == "optimal":
         assert "last" in result.solutions
-        j, c1, c2 = evaluate(loaded.model, result.solutions["last"].policy).returns
+        j, c1, c2 = evaluate(model, result.solutions["last"].policy).returns
         if max(c1 - budgets[0], c2 - budgets[1]) > 1e-8:
             raise ValueError("LP policy violates a sensitivity budget")
         row.update(
@@ -78,42 +76,36 @@ def run(
     """Profile LP mixing states and compare safety thresholds and exposure weights."""
     opts: ModelOptions = ctx.obj
     tables = load_tables(opts.data_dir)
-    base_kwargs = dict(gamma=opts.gamma, tau_sofa=opts.tau_sofa)
-    loaded = build_model(
-        tables,
-        tau_hard=opts.tau_hard,
-        w_vp=opts.w_vp,
-        w_iv=opts.w_iv,
-        **base_kwargs,
-    )
-    model = loaded.model
+
+    def build_variant(tau_hard: float, w_vp: float, w_iv: float) -> Model:
+        return build_model(
+            tables,
+            gamma=opts.gamma,
+            tau_sofa=opts.tau_sofa,
+            tau_hard=tau_hard,
+            w_vp=w_vp,
+            w_iv=w_iv,
+        ).model
+
+    base = dict(tau_hard=opts.tau_hard, w_vp=opts.w_vp, w_iv=opts.w_iv)
+    model = build_variant(**base)
     doctor = evaluate(model, model.expert).returns
     main_budget = budget_factor * doctor[1:]
     ref = lp_solvers.solve_exact(model, main_budget)
     if ref.status != "optimal":
         raise RuntimeError(f"Cannot profile the reference policy: {ref.status}")
 
-    sofa, mean_bp, lactate = clinical_features(opts.data_dir, model.n)
+    mean_bp, lactate = cluster_features(opts.data_dir, model.n)
     write_csv(
         out_dir / "state_profiles.csv",
-        mixing_state_profiles(model, ref, sofa, mean_bp, lactate),
+        mixing_state_profiles(model, ref, tables.sofa, mean_bp, lactate),
     )
 
     rows: list[dict[str, Any]] = []
     last_fixed = float("inf")
     for tau in sorted({*DEFAULT_THRESHOLDS, opts.tau_hard}):
-        variant = (
-            loaded
-            if tau == opts.tau_hard
-            else build_model(
-                tables,
-                tau_hard=tau,
-                w_vp=opts.w_vp,
-                w_iv=opts.w_iv,
-                **base_kwargs,
-            )
-        )
-        m = variant.model
+        params = base | dict(tau_hard=tau)
+        m = model if params == base else build_variant(**params)
         expert = evaluate(m, m.expert).returns
         solved: dict[tuple[float, float], SolverResult] = {}
         for mode, budgets in (
@@ -128,7 +120,7 @@ def run(
                     else lp_solvers.solve_exact(m, budgets, verify_dual=False)
                 )
             row = _sensitivity_row(
-                variant, expert, budgets, solved[key], "threshold", mode
+                m, params, expert, budgets, solved[key], "threshold", mode
             )
             rows.append(row)
             if mode == "fixed":
@@ -140,25 +132,15 @@ def run(
                 last_fixed = value
 
     for vp, iv in sorted({*DEFAULT_WEIGHTS, (opts.w_vp, opts.w_iv)}):
-        variant = (
-            loaded
-            if (vp, iv) == (opts.w_vp, opts.w_iv)
-            else build_model(
-                tables,
-                tau_hard=opts.tau_hard,
-                w_vp=vp,
-                w_iv=iv,
-                **base_kwargs,
-            )
-        )
-        m = variant.model
+        params = base | dict(w_vp=vp, w_iv=iv)
+        m = model if params == base else build_variant(**params)
         expert = evaluate(m, m.expert).returns
         budgets = budget_factor * expert[1:]
         result = (
             ref if m is model else lp_solvers.solve_exact(m, budgets, verify_dual=False)
         )
         rows.append(
-            _sensitivity_row(variant, expert, budgets, result, "weight", "relative")
+            _sensitivity_row(m, params, expert, budgets, result, "weight", "relative")
         )
 
     write_csv(out_dir / "sensitivity.csv", rows)

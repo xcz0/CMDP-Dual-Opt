@@ -487,7 +487,7 @@ def run(
         budgets=budgets,
         reference=reference,
         model_load_s=load_s,
-        model_matrix_s=loaded.audit["model_matrix_s"],
+        model_matrix_s=loaded.matrix_s,
         platform=platform.platform(),
         blas_threads=os.getenv("OPENBLAS_NUM_THREADS"),
         lp_diagnostics=ref.diagnostics,

@@ -7,7 +7,8 @@ from typing import Any
 import numpy as np
 
 from .._types import ArrayLike, FloatArray
-from ..core import FiniteKLSupport, Model, evaluate, recover_policy, trajectory_kl
+from ..core import FiniteKLSupport, Model, recover_policy, trajectory_kl
+from ..core.evaluation import _evaluate_normalized
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ def record_admm_checkpoint(
     if support is not None:
         edge_mass = support.expand_occupancy(edge_mass)
     policy = recover_policy(model, edge_mass)
-    evaluation = evaluate(model, policy)
+    evaluation = _evaluate_normalized(model, policy)
     occupancy = evaluation.edge_occupancy
     kl = trajectory_kl(model, occupancy) if support is not None else None
     trace.append(

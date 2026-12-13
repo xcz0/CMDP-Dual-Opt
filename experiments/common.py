@@ -103,7 +103,7 @@ class ModelOptions:
     w_iv: float
 
 
-def read_model(opts: ModelOptions) -> LoadedSepsisModel:
+def read_model(opts: ModelOptions, *, with_audit: bool = False) -> LoadedSepsisModel:
     """Load the validated ICU-Sepsis model configured by parsed CLI options."""
     return load_model(
         opts.data_dir,
@@ -112,6 +112,7 @@ def read_model(opts: ModelOptions) -> LoadedSepsisModel:
         tau_sofa=opts.tau_sofa,
         w_vp=opts.w_vp,
         w_iv=opts.w_iv,
+        with_audit=with_audit,
     )
 
 

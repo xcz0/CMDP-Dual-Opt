@@ -186,12 +186,7 @@ def slater_witness(
     model: Model, budgets: ArrayLike, *, kl_budget: float
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """Verify strict feasibility on the reachable positive-prior face."""
-    try:
-        limits = trajectory_budgets(model, budgets, kl_budget)
-    except ValueError as error:
-        raise ValueError(
-            "Slater verification requires gamma=1 and a finite nonnegative KL budget"
-        ) from error
+    limits = trajectory_budgets(model, budgets, kl_budget)
     if kl_budget == 0:
         return {"status": "no_strict_witness", "reason": "zero_kl_radius"}, {}
 

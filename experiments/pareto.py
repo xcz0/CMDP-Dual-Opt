@@ -74,7 +74,7 @@ def run(
         plot_pareto(pd.read_csv(path), pd.read_csv(base_path), out_dir)
         return
 
-    loaded = read_model(opts)
+    loaded = read_model(opts, with_audit=True)
     model = loaded.model
     baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
     expert = next(x for x in baselines if x["name"] == "Safe expert")

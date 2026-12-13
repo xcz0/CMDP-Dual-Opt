@@ -31,19 +31,15 @@ def _read_table(path: Path, shape: tuple[int] | tuple[int, int]) -> FloatArray:
     return np.asarray(table, dtype=float)
 
 
-def clinical_features(
-    data_dir: PathLike, n: int
-) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Read the official average SOFA and normalized cluster-center coordinates."""
+def cluster_features(data_dir: PathLike, n: int) -> tuple[FloatArray, FloatArray]:
+    """Read normalized blood pressure and lactate coordinates for transient states."""
     extras = Path(data_dir) / "extras"
     centers = _read_table(
         extras / "stateClusterCenters.csv",
         (n + N_TERMINAL_STATES, CLUSTER_FEATURE_COUNT),
     )
-    sofa = _read_table(extras / "sofaScores.csv", (n + N_TERMINAL_STATES,))
     # The official RL table orders four binary, 32 normal, and 11 log features.
     return (
-        sofa[:n],
         centers[:n, CLUSTER_MBP_COLUMN],
         centers[:n, CLUSTER_LACTATE_COLUMN],
     )

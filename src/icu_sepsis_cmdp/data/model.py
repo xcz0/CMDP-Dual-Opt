@@ -15,11 +15,12 @@ from .tables import SepsisTables, load_tables
 
 @dataclass(frozen=True)
 class LoadedSepsisModel:
-    """The solver model alongside returns of the raw clinician and the loader audit."""
+    """Solver input and matrix timing, with optional ICU audit results."""
 
     model: Model
-    raw_metrics: FloatArray
-    audit: dict[str, Any]
+    matrix_s: float
+    raw_metrics: FloatArray | None = None
+    audit: dict[str, Any] | None = None
 
 
 HIGH_DOSE_LEVEL = 3
@@ -51,35 +52,21 @@ def _absorption_layers(
     return layers, 0
 
 
-@dataclass(frozen=True)
-class _SafeClinicianPolicy:
-    action_mask: BoolArray
-    edge_probabilities: FloatArray
-    retained_mass: FloatArray
-    argmax_fallback_states: int
-
-
 def _safe_clinician_policy(
     admissible: BoolArray, clinician: FloatArray, tau_hard: float
-) -> _SafeClinicianPolicy:
-    """Select safe actions and condition the clinician policy on their support."""
+) -> tuple[BoolArray, FloatArray, FloatArray]:
+    """Return the safe mask, conditioned edge policy and original mass per state."""
     safe = admissible & (clinician >= tau_hard)
     best = np.argmax(np.where(admissible, clinician, -np.inf), axis=1)
-    fallback_states = int(np.count_nonzero(~safe.any(axis=1)))
     safe[np.arange(len(clinician)), best] = True
 
     weights = np.where(safe, clinician, 0.0)
     safe_mass = weights.sum(axis=1)
-    # Keep original mass for audit; zero-mass rows fall back to safe argmax.
+    # Zero-mass rows fall back to the first admissible argmax.
     no_mass = safe_mass == 0
     weights[no_mass, best[no_mass]] = 1.0
     weights /= np.where(no_mass, 1.0, safe_mass)[:, None]
-    return _SafeClinicianPolicy(
-        action_mask=safe,
-        edge_probabilities=weights[safe],
-        retained_mass=safe_mass,
-        argmax_fallback_states=fallback_states,
-    )
+    return safe, weights[safe], safe_mass
 
 
 def _raw_clinician_metrics(
@@ -107,14 +94,15 @@ def _raw_clinician_metrics(
 
 def _build_safe_model(
     tables: SepsisTables,
-    safe_policy: _SafeClinicianPolicy,
+    safe: BoolArray,
+    expert: FloatArray,
     gamma: float,
     high_sofa: FloatArray,
     dose: FloatArray,
 ) -> tuple[Model, FloatArray]:
     """Build P_E, B, r and C with identical edge ordering."""
     n = len(tables.d0)
-    states, actions = np.nonzero(safe_policy.action_mask)
+    states, actions = np.nonzero(safe)
     selected = tables.transition[states, actions]
     edge_transition = sparse.csr_matrix(selected[:, :n])
     incidence = sparse.csc_matrix(
@@ -130,7 +118,7 @@ def _build_safe_model(
         C=np.stack([high_sofa[states], dose[actions]]),
         d0=tables.d0.copy(),
         gamma=gamma,
-        expert=safe_policy.edge_probabilities,
+        expert=expert,
     )
     return model, selected[:, n : n + 2].sum(axis=1)
 
@@ -151,13 +139,6 @@ def _dose_exposures(
 ) -> tuple[IntArray, IntArray, FloatArray]:
     """Decode the 5x5 action grid and compute weighted high-dose exposure per action."""
     levels_iv, levels_vp = action_levels(np.arange(n_actions))
-    if (levels_iv[3], levels_vp[3]) != (0, 3) or (levels_iv[15], levels_vp[15]) != (
-        3,
-        0,
-    ):
-        raise ValueError(
-            "dose grid axes disagree with the official ICU-Sepsis encoding"
-        )
     dose = w_iv * (levels_iv >= HIGH_DOSE_LEVEL) + w_vp * (levels_vp >= HIGH_DOSE_LEVEL)
     return levels_iv, levels_vp, np.asarray(dose, dtype=float)
 
@@ -203,17 +184,20 @@ def build_model(
     tau_sofa: float = 10.0,
     w_vp: float = 1.0,
     w_iv: float = 0.5,
+    with_audit: bool = False,
 ) -> LoadedSepsisModel:
     """Construct a safe, absorbing CMDP from pre-loaded ICU-Sepsis tables."""
     _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
     n, n_actions = tables.clinician.shape
-    safe_policy = _safe_clinician_policy(tables.admissible, tables.clinician, tau_hard)
+    safe, expert, retained_mass = _safe_clinician_policy(
+        tables.admissible, tables.clinician, tau_hard
+    )
 
     matrix_start = perf_counter()
     levels_iv, levels_vp, dose = _dose_exposures(n_actions, w_vp, w_iv)
     high_sofa = (tables.sofa >= tau_sofa).astype(float)
     model, terminal_probability = _build_safe_model(
-        tables, safe_policy, gamma, high_sofa, dose
+        tables, safe, expert, gamma, high_sofa, dose
     )
     matrix_s = perf_counter() - matrix_start
 
@@ -225,14 +209,18 @@ def build_model(
             f"undiscounted model admits nonabsorbing policies on {closed_states} states"
         )
 
+    if not with_audit:
+        return LoadedSepsisModel(model, matrix_s)
+
     raw_metrics, unsafe_fraction = _raw_clinician_metrics(
-        tables, gamma, high_sofa, dose, safe_policy.retained_mass
+        tables, gamma, high_sofa, dose, retained_mass
     )
     audit = {
         "metadata": tables.metadata,
         "model_matrix_s": matrix_s,
         **_model_counts(tables, model, high_sofa),
-        "argmax_fallback_states": safe_policy.argmax_fallback_states,
+        # Below threshold only the admissible argmax contributed retained mass.
+        "argmax_fallback_states": int(np.count_nonzero(retained_mass < tau_hard)),
         "max_transition_sum_error": tables.transition_error,
         "closed_safe_states": closed_states,
         "absorption_layers": layers,
@@ -246,7 +234,7 @@ def build_model(
         "w_vp": w_vp,
         "w_iv": w_iv,
     }
-    return LoadedSepsisModel(model, raw_metrics, audit)
+    return LoadedSepsisModel(model, matrix_s, raw_metrics, audit)
 
 
 def load_model(
@@ -256,9 +244,10 @@ def load_model(
     tau_sofa: float = 10.0,
     w_vp: float = 1.0,
     w_iv: float = 0.5,
+    *,
+    with_audit: bool = False,
 ) -> LoadedSepsisModel:
-    """Load ICU-Sepsis, audit the inputs, and discard terminal decision rows."""
-    _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
+    """Load validated ICU-Sepsis tables and build the safe transient model."""
     return build_model(
         load_tables(data_dir),
         gamma=gamma,
@@ -266,4 +255,5 @@ def load_model(
         tau_sofa=tau_sofa,
         w_vp=w_vp,
         w_iv=w_iv,
+        with_audit=with_audit,
     )

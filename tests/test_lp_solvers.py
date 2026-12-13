@@ -332,7 +332,8 @@ def test_optimistic_npg_prediction_and_correction(
         return evaluate(model, policy, **kwargs)
 
     monkeypatch.setattr(policy_runner, "evaluate", counted_evaluate)
-    monkeypatch.setattr(optimistic_npg_pd, "evaluate", counted_evaluate)
+    monkeypatch.setattr(policy_runner, "_evaluate_normalized", counted_evaluate)
+    monkeypatch.setattr(optimistic_npg_pd, "_evaluate_normalized", counted_evaluate)
     result = lp_solvers.solve_optimistic_npg_pd(
         model, budgets, max_iter=1, eta=eta, dual_step=dual_step, normalize=normalize
     )

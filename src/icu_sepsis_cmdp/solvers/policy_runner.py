@@ -13,6 +13,7 @@ from ..core import (
     state_softmax,
     trajectory_kl,
 )
+from ..core.evaluation import _evaluate_normalized
 from .base import Checkpoint, iterate_metrics, PolicySolution, RunTimer, SolverResult
 
 _LP_ZERO_PRIOR_EPS = 1e-12
@@ -92,7 +93,7 @@ class PolicyRun:
         """Apply a logit increment and re-evaluate the resulting softmax policy."""
         self.logits += logit_step
         self.policy = state_softmax(self.model, self.logits)
-        self.evaluation = evaluate(
+        self.evaluation = _evaluate_normalized(
             self.model,
             self.policy,
             with_kl=self.with_kl,

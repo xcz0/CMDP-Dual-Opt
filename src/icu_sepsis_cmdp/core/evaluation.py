@@ -49,18 +49,12 @@ class Evaluation:
 def state_softmax(model: Model, logits: ArrayLike) -> FloatArray:
     """Normalize edge logits over each state's safe actions, stably."""
     logit_arr = np.asarray(logits, dtype=float)
-    if (
-        logit_arr.shape != model.r.shape
-        or np.isnan(logit_arr).any()
-        or np.isposinf(logit_arr).any()
-    ):
-        raise ValueError(
-            "one finite or minus-infinity logit is required per safe action"
-        )
+    if logit_arr.shape != model.r.shape:
+        raise ValueError("one logit is required per safe action")
     maxima = np.full(model.n, -np.inf)
     np.maximum.at(maxima, model.states, logit_arr)
     if not np.isfinite(maxima).all():
-        raise ValueError("each state must have at least one finite logit")
+        raise ValueError("each state must have a finite maximum logit")
     weights = np.exp(logit_arr - maxima[model.states])
     totals = np.bincount(model.states, weights, minlength=model.n)
     return weights / totals[model.states]
@@ -102,7 +96,10 @@ def recover_policy(model: Model, mu: ArrayLike) -> FloatArray:
     ):
         raise ValueError("expected finite, nonnegative edge occupancy")
     mu_arr = np.maximum(mu_arr, 0.0)
-    marginal = np.bincount(model.states, mu_arr, minlength=model.n)[model.states]
+    marginal = np.bincount(model.states, mu_arr, minlength=model.n)
+    if not np.isfinite(marginal).all():
+        raise ValueError("state occupancy must be finite")
+    marginal = marginal[model.states]
     return np.divide(
         mu_arr,
         marginal,
@@ -111,7 +108,14 @@ def recover_policy(model: Model, mu: ArrayLike) -> FloatArray:
     )
 
 
-def _validate_policy(model: Model, policy: ArrayLike) -> FloatArray:
+def evaluate(
+    model: Model,
+    policy: ArrayLike,
+    *,
+    with_kl: bool = False,
+    with_entropy: bool = False,
+) -> Evaluation:
+    """Validate an external policy and evaluate its values and occupancy."""
     policy_arr = np.asarray(policy, dtype=float)
     if (
         policy_arr.shape != model.r.shape
@@ -124,7 +128,13 @@ def _validate_policy(model: Model, policy: ArrayLike) -> FloatArray:
     sums = np.bincount(model.states, policy_arr, minlength=model.n)
     if not np.allclose(sums, 1.0, atol=POLICY_SUM_TOL, rtol=0):
         raise ValueError("policy must sum to one in each state")
-    return policy_arr
+    if with_kl and (model.gamma != 1 or np.any((policy_arr > 0) & (model.expert == 0))):
+        raise ValueError(
+            "KL evaluation requires gamma=1 and positive prior on policy support"
+        )
+    return _evaluate_normalized(
+        model, policy_arr, with_kl=with_kl, with_entropy=with_entropy
+    )
 
 
 def _factor_dense_bellman(
@@ -160,15 +170,14 @@ def _solve_bellman_system(
     return values, nu
 
 
-def evaluate(
+def _evaluate_normalized(
     model: Model,
-    policy: ArrayLike,
+    policy_arr: FloatArray,
     *,
     with_kl: bool = False,
     with_entropy: bool = False,
 ) -> Evaluation:
-    """Solve values for reward, costs, optional KL and entropy, and adjoint visits with one LU."""
-    policy_arr = _validate_policy(model, policy)
+    """Solve values and visits for a normalized policy on the chosen LP or KL support."""
     weights = sparse.csr_matrix(
         (policy_arr, (model.states, np.arange(len(policy_arr)))),
         shape=(model.n, len(policy_arr)),
@@ -177,10 +186,6 @@ def evaluate(
     signals = np.column_stack((model.r, model.C.T))
     rhs = np.asarray(weights @ signals, dtype=float)
     if with_kl:
-        if model.gamma != 1 or np.any((policy_arr > 0) & (model.expert == 0)):
-            raise ValueError(
-                "KL evaluation requires gamma=1 and positive prior on policy support"
-            )
         local_kl = np.bincount(
             model.states, rel_entr(policy_arr, model.expert), minlength=model.n
         )
@@ -191,6 +196,8 @@ def evaluate(
         rhs = np.column_stack((rhs, local_entropy))
 
     values, nu = _solve_bellman_system(model, policy_transition, rhs)
+    if not np.isfinite(values).all():
+        raise ValueError("Bellman evaluation produced nonfinite values")
     if not np.isfinite(nu).all() or np.any(nu < -NEGATIVE_OCCUPANCY_TOL):
         raise ValueError("Bellman evaluation produced invalid state occupancy")
     # LU roundoff can give an unreachable state a slightly negative visit count.

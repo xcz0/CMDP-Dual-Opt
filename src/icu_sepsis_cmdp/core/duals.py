@@ -13,7 +13,7 @@ from .evaluation import (
     DENSE_SOLVE_MAX_STATES,
     Evaluation,
     _factor_dense_bellman,
-    evaluate,
+    _evaluate_normalized,
 )
 from .kl import FiniteKLSupport, finite_kl_subgraph, trajectory_kl
 from .model import Model
@@ -201,7 +201,7 @@ def trajectory_kl_dual(
             full_value[kl_support.reachable] = val
             full_policy = model.expert.copy()
             full_policy[kl_support.edges] = greedy
-            evaluation = evaluate(model, full_policy)
+            evaluation = _evaluate_normalized(model, full_policy)
             costs = np.r_[
                 evaluation.cost_returns, trajectory_kl(model, evaluation.edge_occupancy)
             ]

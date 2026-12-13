@@ -24,7 +24,7 @@ def test_action_levels_bijection(action):
 
 def test_loader_masks_forbidden_actions_and_decodes_doses(make_loader_dir):
     root, tx = make_loader_dir()
-    loaded = load_model(root)
+    loaded = load_model(root, with_audit=True)
     model = loaded.model
     assert_allclose(model.states, [0, 0, 1])
     assert_allclose(model.actions, [3, 15, 15])
@@ -37,16 +37,34 @@ def test_loader_masks_forbidden_actions_and_decodes_doses(make_loader_dir):
     # A safe self-loop without an exit invalidates the undiscounted model.
     tx[0, 3, [0, 3]] = [1.0, 0.0]
     np.savetxt(root / "transitionFunction.csv", tx.reshape(-1, 5), delimiter=",")
+    tables = load_tables(root)
+    build_model(tables, tau_hard=0.25)  # Excludes the self-loop.
     with pytest.raises(ValueError, match="nonabsorbing"):
-        load_model(root)
+        build_model(tables, tau_hard=0.01)
     assert load_model(root, gamma=0.9).model.gamma == 0.9
+
+
+def test_safe_model_build_skips_a_singular_raw_clinician(make_loader_dir):
+    root, tx = make_loader_dir()
+    # The clinician always chooses a forbidden self-loop in state 0.
+    clinician = np.loadtxt(root / "expertPolicy.csv", delimiter=",")
+    clinician[0] = 0.0
+    clinician[0, 24] = 1.0
+    tx[0, 24, [0, 2]] = [1.0, 0.0]
+    np.savetxt(root / "expertPolicy.csv", clinician, delimiter=",")
+    np.savetxt(root / "transitionFunction.csv", tx.reshape(-1, 5), delimiter=",")
+
+    loaded = load_model(root)
+    assert_allclose(loaded.model.actions, [0, 15])
+    assert_allclose(loaded.model.expert, [1.0, 1.0])
+    assert loaded.raw_metrics is loaded.audit is None
 
 
 def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(
     make_loader_dir,
 ):
     root, _ = make_loader_dir(second_state_probabilities=(1.0, 0.0, 0.0))
-    loaded = load_model(root, tau_hard=0.0)
+    loaded = load_model(root, tau_hard=0.0, with_audit=True)
     model = loaded.model
 
     # Both actions pass the zero threshold; only the first admissible argmax gets mass.
@@ -61,7 +79,7 @@ def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(
 
 def test_loader_audits_safe_edges_and_weighted_dose_grid(make_loader_dir):
     root, _ = make_loader_dir()
-    audit = load_model(root, w_iv=0.8, w_vp=1.5).audit
+    audit = load_model(root, w_iv=0.8, w_vp=1.5, with_audit=True).audit
     assert audit["safe_pairs"] == 3
     assert audit["admissible_pairs"] == 5
     assert (audit["safe_actions_min"], audit["safe_actions_max"]) == (1, 2)
@@ -106,5 +124,5 @@ def test_load_tables_and_build_model_reuse_matches_load_model(make_loader_dir):
         assert_allclose(reused.model.C, direct.model.C)
         assert_allclose(reused.model.d0, direct.model.d0)
         assert_allclose(reused.model.expert, direct.model.expert)
-        assert reused.raw_metrics is not None and direct.raw_metrics is not None
-        assert_allclose(reused.raw_metrics, direct.raw_metrics)
+        assert reused.audit is direct.audit is None
+        assert reused.raw_metrics is direct.raw_metrics is None

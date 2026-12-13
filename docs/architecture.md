@@ -48,12 +48,12 @@ flowchart LR
 ## 三、核心包 `src/icu_sepsis_cmdp/` 详解
 
 ### 1. 环境加载与模型对象（`core/model.py` & `data/model.py`）
-- `load_tables(data_dir) -> SepsisTables` 与 `build_model(tables, *, gamma, tau_hard, tau_sofa, w_vp, w_iv) -> LoadedSepsisModel`：将官方 `metadata.json` 与 6 张 CSV/TXT 表的读取校验与安全模型构造解耦，支持参数敏感性扫描一次读盘、多次内存建模；`load_model(...)` 为两步合并入口。
-- `Model` 数据类字段（位于 `core/model.py`）：`n`、`states`、`actions`、`edge_transition`（CSR $M\times N$）、`B`（CSC $N\times M$）、`r`、`C`（$2\times M$）、`d0`、`gamma`、`expert`。加载结果 `LoadedSepsisModel` 将数学模型保存在 `model`，另附原始医生指标 `raw_metrics` 与审计报告 `audit`。
-- 辅助函数：`action_levels(actions)`（`core/model.py`）解码 `(IV, VP)` 剂量等级；`clinical_features(data_dir, n)`（`data/tables.py`）读取 SOFA 与聚类中心血压/乳酸 z 值。
+- `load_tables(data_dir) -> SepsisTables` 与 `build_model(tables, *, gamma, tau_hard, tau_sofa, w_vp, w_iv, with_audit=False) -> LoadedSepsisModel`：将官方 `metadata.json` 与 6 张 CSV/TXT 表的读取校验与安全模型构造解耦，支持参数敏感性扫描一次读盘、多次内存建模；`load_model(...)` 为两步合并入口。
+- `Model` 数据类字段（位于 `core/model.py`）：`n`、`states`、`actions`、`edge_transition`（CSR $M\times N$）、`B`（CSC $N\times M$）、`r`、`C`（$2\times M$）、`d0`、`gamma`、`expert`。`LoadedSepsisModel.model` 保存数学模型，`matrix_s` 记录剂量、临床代价与稀疏矩阵的构造时间。所有配置都运行吸收性检查。仅当 `with_audit=True` 时计算原始医生指标 `raw_metrics` 并生成报告 `audit`，默认两者均为 `None`。
+- 辅助函数：`action_levels(actions)`（`core/model.py`）解码 `(IV, VP)` 剂量等级；`cluster_features(data_dir, n)`（`data/tables.py`）读取聚类中心血压与乳酸 z 值，SOFA 直接取自已校验的 `SepsisTables.sofa`。
 
 ### 2. MDP 核心算子（`core/`：`evaluation.py`、`kl.py`、`duals.py`）
-- `evaluate(model, policy, *, with_kl=False, with_entropy=False) -> Evaluation`：单次 LU 分解同时求状态价值、伴随访问测度、动作价值及可选未来路径 KL 价值 `kl_value` / 累计策略熵价值 `entropy_value`；$N \le 1024$ 用稠密列主序 LU，更大规模切换稀疏 `splu`。
+- `evaluate(model, policy, *, with_kl=False, with_entropy=False) -> Evaluation`：单次 LU 分解同时求状态价值、伴随访问测度、动作价值及可选未来路径 KL 价值 `kl_value` / 累计策略熵价值 `entropy_value`。外部策略在入口检查逐状态归一化与可选 KL 支撑，迭代器的 softmax 更新直接复用同一 Bellman 求解过程。$N \le 1024$ 用稠密列主序 LU，更大规模切换稀疏 `splu`。
 - `recover_policy(model, mu)`、`uniform_policy(model)`、`expert_budgets(model, factor)`：边占有测度归一化恢复策略（零访问回退 `model.expert`）、安全均匀策略与相对安全医生的临床预算计算。
 - `finite_kl_support(model)` 返回可达状态与正先验边的掩码，供 NPG 更新使用。`finite_kl_subgraph(model)` 进一步构造 `FiniteKLSupport`，供精确 EXP、Bellman 对偶与 ADMM 在相同局部索引上计算。
 - `trajectory_kl(model, mu)` 与 `visit_weighted_kl(model, ref_occupancy, ref_policy, policy)`：基于 `scipy.special.rel_entr` 计算无折扣轨迹 KL（nat/病程）及按状态访问加权的策略条件 KL。
@@ -89,6 +89,8 @@ LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificat
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 按长表列名保存各变体的收益、临床代价、可选 KL 和 ADMM 残差，`solutions` 在指定里程碑及末步保存解；可选字段 `input_prices` 记录生成该步策略所用的更新前价格，供机制内层误差诊断使用。轨迹认证按变体生成 32 列实验表。
 
 **#12 轨迹复核。** 以 `44bf9a8` 为基线，在官方 ICU 表上运行 `clinical` 和 `trajectory`。两者均设 `--iterations 15 --admm-iterations 15 --log-every 3`，临床基准另设 `--admm-log-every 3 --repeats 2`，其余参数取默认值，OpenBLAS 使用单线程。临床轨迹 70 行、LP/EXP 对照轨迹 48 行及临床结构汇总 14 行的全部非计时列逐项相等，两份策略归档中的 16 和 12 个数组也分别完全相等。合成单步模型的最小可行与饱和 KL 半径、策略、占有测度及返回的证书数组在两版间一致。本次 `src/` 和 `experiments/` 下 Python 源码合计净减 72 行。
+
+**#13 模型与评估复核。** 以 `be78897` 为基线，在官方表上用单线程 OpenBLAS 运行默认 `audit`、`sensitivity` 和 `frontier --radii 1`。另运行 `clinical`、`trajectory`，两者均设 `--iterations 15 --admm-iterations 15 --log-every 3`，临床基准另设 `--admm-log-every 3 --repeats 1`。逐项比较得到相同的审计指标、11 行敏感性结果、70 行临床轨迹和 48 行 LP/EXP 对照轨迹。两份策略归档的 28 个数组与 KL 边界归档的 45 个数组逐元素相等。最小可行与饱和半径分别为 0.0436468751 和 12.6787614565 nat/病程。比较时排除了耗时和输出目录。`clinical` 的 `model_load_s` 现只含求解所需的加载和建模工作，`model_matrix_s` 仍单独记录矩阵构造。`src/` 与 `experiments/` 的 Python 源码合计净减 26 行。
 
 ### 4. 绘图层（`plotting/`：`theme.py`、`data.py`、`clinical.py`、`pareto.py`、`trajectory.py`、`frontier.py`、`stability.py`）
 通过 `plotting/__init__.py` 导出科研图表渲染入口，基于 Seaborn（`relplot`、`lineplot`、`barplot`）与 Pandas long-form DataFrame 消费当前格式实验表，对重复实验行采用 fail-fast 校验并关闭统计平均（`estimator=None, sort=False`）。图表在隔离式 `publication_context()`（`mpl.rc_context()` + `sns.set_theme`）下默认输出 300 DPI 白底 PNG，支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF。

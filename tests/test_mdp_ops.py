@@ -313,6 +313,12 @@ def test_trajectory_kl_dual_reduced_support(one_step_model, tau):
         assert np.all(dual.policy[:2] > 0.0)
 
 
+@pytest.mark.parametrize("weights", [[0.5, 0.4], [-0.1, 1.1], [np.nan, 0.0]])
+def test_evaluate_rejects_invalid_external_policy(binary_model, weights):
+    with pytest.raises(ValueError, match="policy"):
+        evaluate(binary_model, weights)
+
+
 def test_mdp_ops_input_validation(one_step_model):
     with pytest.raises(ValueError):
         fixed_price_dual(one_step_model, [0.2, 0.3], [-0.1, 0.0])

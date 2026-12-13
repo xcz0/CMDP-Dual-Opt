@@ -5,7 +5,8 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..._types import ArrayLike
-from ...core import Model, evaluate, state_softmax
+from ...core import Model, state_softmax
+from ...core.evaluation import _evaluate_normalized
 from ..base import (
     SolverResult,
     budget_scale,
@@ -41,7 +42,7 @@ def solve(
             )
             / scale
         )
-        prediction = evaluate(model, state_softmax(model, predicted_logits))
+        prediction = _evaluate_normalized(model, state_softmax(model, predicted_logits))
 
         run.advance(eta * run.advantage(predicted_prices, prediction))
         scaled_prices = project_multipliers(

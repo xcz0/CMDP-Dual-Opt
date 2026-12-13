@@ -2,87 +2,118 @@
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-from matplotlib.ticker import MaxNLocator, ScalarFormatter
 import pandas as pd
+import seaborn as sns
+from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
-from .theme import PALETTE, publication_context, save_figure
+from .data import assert_unique_keys
+from .theme import PALETTE, finalize_grid_legend, publication_context, save_figure
+
+_PANELS: dict[str, str] = {
+    "lp": "Unregularized LP",
+    "entropy": "Fixed entropy",
+    "annealed": "Annealed entropy (final frozen step)",
+    "exact_kl": "Fixed KL, exact inner solve",
+    "fixed_kl": "Fixed KL, one mirror step",
+    "exp": "Learned KL price, one mirror step",
+}
+
+_SWEEPS: tuple[tuple[str, str, str, str, tuple[float, ...]], ...] = (
+    ("eta", r"Policy step $\eta_\pi$", PALETTE["blue"], "o", ()),
+    (
+        "dual_step",
+        r"Clinical step $\eta_\lambda$",
+        PALETTE["vermilion"],
+        "s",
+        (4.2, 1.8),
+    ),
+    ("kl_step", r"KL step $\eta_\tau$", PALETTE["teal"], "^", (1.4, 1.6)),
+    ("tau", r"Temperature $\tau_0$", PALETTE["magenta"], "D", (4.5, 1.6, 1.2, 1.6)),
+)
 
 
 def plot_spectrum(table: pd.DataFrame, out: Path) -> None:
     """Show the final frozen-temperature slice for the annealed experiment."""
-    panels = {
-        "lp": "Unregularized LP",
-        "entropy": "Fixed entropy",
-        "annealed": "Annealed entropy (final frozen step)",
-        "exact_kl": "Fixed KL, exact inner solve",
-        "fixed_kl": "Fixed KL, one mirror step",
-        "exp": "Learned KL price, one mirror step",
-    }
-    styles = (
-        ("eta", r"Policy step $\eta_\pi$", PALETTE["blue"], "o", "-"),
-        ("dual_step", r"Clinical step $\eta_\lambda$", PALETTE["vermilion"], "s", "--"),
-        ("kl_step", r"KL step $\eta_\tau$", PALETTE["teal"], "x", ":"),
-        ("tau", r"Temperature $\tau_0$", PALETTE["magenta"], "+", "-."),
-    )
+    annealed_max = table.loc[table["family"] == "annealed", "frozen_step"].max()
+    sliced = table.loc[
+        (table["family"] != "annealed") | (table["frozen_step"] == annealed_max)
+    ]
+    label_map = {key: label for key, label, *_ in _SWEEPS}
+    frames = [
+        pd.concat(
+            [fam.loc[fam["sweep"] == "baseline"].assign(sweep=key), sweep_df],
+            ignore_index=True,
+        ).sort_values("factor", kind="mergesort")
+        for family in _PANELS
+        for fam in (sliced.loc[sliced["family"] == family],)
+        for key in label_map
+        if not (sweep_df := fam.loc[fam["sweep"] == key]).empty
+    ]
+    plot_df = pd.concat(frames, ignore_index=True)
+    assert_unique_keys(plot_df, ("family", "sweep", "factor"), "spectrum table")
+    plot_df["sweep_label"] = plot_df["sweep"].replace(label_map)
+
+    hue_order = [label for _, label, *_ in _SWEEPS]
+    palette = {label: color for _, label, color, _, _ in _SWEEPS}
+    markers = {label: marker for _, label, _, marker, _ in _SWEEPS}
+    dashes = {label: dash for _, label, _, _, dash in _SWEEPS}
+    color_by_key = {key: color for key, _, color, _, _ in _SWEEPS}
+
     with publication_context():
-        fig, axes = plt.subplots(2, 3, figsize=(10.3, 5.7), layout="constrained")
-        legend = {}
-        for ax, (family, title) in zip(axes.flat, panels.items(), strict=True):
-            data = table.query("family == @family")
-            if family == "annealed":
-                data = data.query("frozen_step == frozen_step.max()")
-            baseline = data.query("sweep == 'baseline'")
-            ax.axhline(1, color="0.55", lw=0.8)
-            for key, label, color, marker, ls in styles:
-                sweep = data.query("sweep == @key")
-                if sweep.empty:
-                    continue
-                rows = pd.DataFrame(pd.concat([baseline, sweep])).sort_values("factor")
-                (line,) = ax.plot(
-                    rows.factor,
-                    rows.spectral_radius,
-                    color=color,
-                    marker=marker,
-                    fillstyle="none",
-                    ls=ls,
-                    lw=1.45,
-                    ms=5,
+        g = sns.relplot(
+            data=plot_df,
+            x="factor",
+            y="spectral_radius",
+            hue="sweep_label",
+            style="sweep_label",
+            hue_order=hue_order,
+            style_order=hue_order,
+            palette=palette,
+            markers=markers,
+            dashes=dashes,
+            col="family",
+            col_order=list(_PANELS),
+            col_wrap=3,
+            kind="line",
+            estimator=None,
+            sort=False,
+            lw=1.45,
+            markersize=5.5,
+            height=2.8,
+            aspect=1.2,
+            facet_kws={"sharey": False},
+        )
+        for family, ax in g.axes_dict.items():
+            sub = plot_df.loc[plot_df["family"] == family]
+            ax.axhline(1.0, color="0.55", lw=0.8)
+            for key, factor, low, high in sub.loc[
+                sub["projection"] == "directional",
+                ["sweep", "factor", "branch_radius_min", "branch_radius_max"],
+            ].itertuples(index=False, name=None):
+                ax.plot(
+                    [factor, factor],
+                    [low, high],
+                    color=color_by_key[key],
+                    marker="_",
+                    lw=1.0,
                 )
-                legend[label] = line
-                branches = rows.query("projection == 'directional'")[
-                    ["factor", "branch_radius_min", "branch_radius_max"]
-                ]
-                for factor, low, high in branches.itertuples(index=False, name=None):
-                    ax.plot(
-                        [factor] * 2,
-                        [low, high],
-                        color=color,
-                        marker="_",
-                        lw=1.0,
-                    )
             ax.set_xscale("log", base=2)
             ax.set_xticks([0.5, 1.0, 2.0], ["0.5×", "1×", "2×"])
-            if (data.projection == "differentiable").all() and max(
-                abs(data.spectral_radius.dropna() - 1), default=0.0
+            if (sub["projection"] == "differentiable").all() and max(
+                abs(sub["spectral_radius"].dropna() - 1.0), default=0.0
             ) < 1e-10:
                 ax.set_ylim(0.999, 1.001)
             fmt = ScalarFormatter(useOffset=False)
             fmt.set_scientific(False)
             ax.yaxis.set_major_formatter(fmt)
             ax.yaxis.set_major_locator(MaxNLocator(5))
-            ax.set_title(title)
-            ax.grid(axis="y", alpha=0.2)
-        for ax in axes[:, 0]:
-            ax.set_ylabel(r"Local spectral radius $\rho(J)$")
-        for ax in axes[1]:
-            ax.set_xlabel("Multiplier of baseline parameter")
-        fig.legend(
-            list(legend.values()),
-            list(legend),
-            loc="outside lower center",
-            ncol=4,
-            frameon=False,
+            ax.set_title(_PANELS[family], loc="center")
+            ax.grid(False, axis="x")
+
+        g.set_axis_labels(
+            "Multiplier of baseline parameter", r"Local spectral radius $\rho(J)$"
         )
-        save_figure(fig, out, "spectrum.png")
-        plt.close(fig)
+        save_figure(finalize_grid_legend(g, ncols=4), out, "spectrum.png")
+
+
+__all__ = ["plot_spectrum"]

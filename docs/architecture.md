@@ -89,15 +89,15 @@ flowchart LR
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 保存各变体的收益、临床代价和可选 KL，`solutions` 在指定里程碑及末步保存解；可选字段 `input_prices` 记录生成该步策略所用的更新前价格，供机制内层误差诊断使用。轨迹认证按变体生成 32 列实验表。
 
 ### 4. 绘图层（`plotting/`：`theme.py`、`data.py`、`clinical.py`、`pareto.py`、`trajectory.py`、`frontier.py`、`stability.py`）
-通过 `plotting/__init__.py` 导出科研图表渲染入口，接收符合当前实验输出结构的 `pandas.DataFrame`。图表在隔离式 `publication_context()` 下默认输出 300 DPI 白底 PNG，支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF。
+通过 `plotting/__init__.py` 导出科研图表渲染入口，基于 Seaborn（`relplot`、`lineplot`、`barplot`）与 Pandas long-form DataFrame 消费当前格式实验表，对重复实验行采用 fail-fast 校验并关闭统计平均（`estimator=None, sort=False`）。图表在隔离式 `publication_context()`（`mpl.rc_context()` + `sns.set_theme`）下默认输出 300 DPI 白底 PNG，支持通过 `formats=("png", "pdf")` 同步导出内嵌 TrueType 字体的矢量 PDF。
 
-- `theme.py` 与 `data.py` 提供期刊排版上下文、语义序列样式表 `SeriesStyle`、稀疏对数刻度 `symlog` 坐标器、可行域着色带，以及绘图所用的数据筛选和分组。
-- `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分层的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
-- `plot_pareto`（`pareto.py`）：百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
-- `plot_exp_benchmark`（`trajectory.py`）：LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），基于显式 `GridSpec` 保证 5 面板非对称网格的横纵刻度与对偶价格符号完整呈现。
+- `theme.py` 与 `data.py` 提供 STIX Seaborn 主题上下文、颜色/线型映射表、稀疏对数刻度 `symlog` 坐标器、可行域着色带、唯一键校验及当前格式 DataFrame 预处理。
+- `plot_benchmark`（`clinical.py`）：临床基准四图——按策略空间与占有测度分裂（ADMM）分面的双轴收敛图（`convergence.png`）和带 $\le 10^{-8}$ 可行域标注的 `symlog` 预算偏差图（`budget_deviations.png`）、跨尺度视窗联动的乘子相图（`dual_phase.png`）及可行检查点原始–对偶间隙图（`duality_gap.png`）。
+- `plot_pareto`（`pareto.py`）：保留 Matplotlib 渲染百分比存活率口径下的双预算 3D 曲面（含基线垂直投影杆）与紧致 2D 等值线图（含 90% 主实验工作点与网格外无约束最优解箭头标注，`pareto.png`）。
+- `plot_exp_benchmark`（`trajectory.py`）：基于 `melt` 与 `relplot` 的 LP vs EXP 末次迭代对照三图（`budget_deviations.png`、`duality_gap.png`、`multipliers.png`），保留非对称 5 面板横纵刻度与对偶参考价格标注。
 - `plot_exp_race`（`trajectory.py`）从竞速汇总表绘制首次通过验收的核心耗时与末次误差。
-- `plot_kl_frontier`（`frontier.py`）绘制轨迹 KL 前沿及 0–1.1 nat 放大视窗（`frontier.png`），并按 `(IV, VP)` 临床剂量等级绘制状态 187/648 的动作分配与演化（`state_actions.png`）。放大视窗使用精确 `min_feasible_kl` 标出可行性边界。
-- `plot_spectrum`（`stability.py`）：接收 `stability` 输出的局部谱数据表，按方法族绘制步长与正则强度的单因素局部谱半径扫描图（`spectrum.png`）；退火面板默认采用末步冻结温度，其余冻结点保留在 `spectrum.csv` 中。
+- `plot_kl_frontier`（`frontier.py`）绘制轨迹 KL 前沿及 Matplotlib 0–1.1 nat 放大视窗（`frontier.png`），并以 Seaborn 分组柱状图与折线图按 `(IV, VP)` 临床剂量等级展示状态 187/648 的动作分配与演化（`state_actions.png`）。放大视窗使用精确 `min_feasible_kl` 标出可行性边界。
+- `plot_spectrum`（`stability.py`）：基于 long-form DataFrame 与 `relplot` 按方法族绘制步长与正则强度的单因素局部谱半径扫描图（`spectrum.png`）；退火面板默认采用末步冻结温度，其余冻结点保留在 `spectrum.csv` 中。
 
 ---
 

@@ -12,6 +12,7 @@ dependencies = [
     "numpy",
     "pandas>=2.0",
     "scipy",
+    "seaborn>=0.13.2",
     "typer>=0.29.3",
 ]
 

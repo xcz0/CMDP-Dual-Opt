@@ -9,9 +9,12 @@ from experiments.common import read_csv, read_trace, trace_frame, write_csv, wri
 from experiments.pareto import check_monotonicity
 from icu_sepsis_cmdp.plotting import (
     plot_benchmark,
+    plot_exp_race,
     plot_pareto,
+    prepare_clinical_trace,
+    prepare_exp_trace,
     prepare_frontier_frame,
-    prepare_pareto_grid,
+    prepare_pareto_table,
 )
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
@@ -94,14 +97,58 @@ def _empty_baselines():
     return pd.DataFrame(columns=["name", "cost1", "cost2", "reward"])
 
 
-def test_pareto_grid_uses_percentage_survival():
+def test_pareto_table_uses_percentage_survival():
     rows = [
         dict(d1=0.5, d2=1.5, status="infeasible"),
         dict(d1=0.7, d2=1.5, factor1=0.9, factor2=0.9, status="optimal", reward=0.869),
     ]
-    grid = prepare_pareto_grid(pd.DataFrame(rows), _empty_baselines())
-    np.testing.assert_allclose(grid.survival_pct, [[np.nan, 86.9]])
-    assert grid.primary_point == pytest.approx((0.7, 1.5, 86.9))
+    table = prepare_pareto_table(pd.DataFrame(rows))
+    assert list(table.index) == [1.5]
+    assert list(table.columns) == [0.5, 0.7]
+    np.testing.assert_allclose(table.to_numpy(dtype=float), [[np.nan, 86.9]])
+
+
+def test_plotting_rejects_duplicate_run_rows(tmp_path):
+    dup_trace = pd.DataFrame(
+        [
+            dict(problem="LP", method="NPG-PD", variant="last", iteration=0),
+            dict(problem="LP", method="NPG-PD", variant="last", iteration=0),
+        ]
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        prepare_clinical_trace(dup_trace)
+    with pytest.raises(ValueError, match="Duplicate"):
+        prepare_exp_trace(dup_trace)
+
+    dup_pareto = pd.DataFrame(
+        [
+            dict(d1=0.5, d2=1.0, status="optimal", reward=0.8),
+            dict(d1=0.5, d2=1.0, status="optimal", reward=0.82),
+        ]
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        prepare_pareto_table(dup_pareto)
+
+    dup_race = pd.DataFrame(
+        [
+            dict(
+                radius=1.0,
+                method="Newton",
+                first_core_s=0.4,
+                duality_gap=1e-9,
+                max_excess=0.0,
+            ),
+            dict(
+                radius=1.0,
+                method="Newton",
+                first_core_s=0.5,
+                duality_gap=1e-9,
+                max_excess=0.0,
+            ),
+        ]
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        plot_exp_race(dup_race, tmp_path)
 
 
 def test_infeasible_pareto_grid_exports_both_formats_and_restores_rc(tmp_path):

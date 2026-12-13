@@ -16,27 +16,13 @@ class PolicySolution:
     edge_occupancy: FloatArray
 
 
-@dataclass(frozen=True)
-class IterateMetrics:
-    """Reward, two clinical costs and optional trajectory KL in original units."""
-
-    returns: FloatArray
-    trajectory_kl: float | None = None
-
-
-@dataclass(frozen=True)
-class Timing:
-    init_s: float
-    core_s: float
-    diagnostic_s: float
-    elapsed_s: float
-
-
-@dataclass(frozen=True)
-class AdmmResiduals:
-    rho: float
-    primal_residual: float
-    dual_residual: float
+def iterate_metrics(returns: FloatArray, kl: float | None = None) -> dict[str, float]:
+    """Record one iterate in the same units and columns used by the trace table."""
+    reward, cost1, cost2 = returns
+    metrics = dict(reward=float(reward), cost1=float(cost1), cost2=float(cost2))
+    if kl is not None:
+        metrics["trajectory_kl"] = kl
+    return metrics
 
 
 @dataclass(kw_only=True)
@@ -47,10 +33,9 @@ class Checkpoint:
     updates: int
     evaluations: int
     prices: FloatArray
-    timing: Timing
-    variants: dict[str, IterateMetrics]
+    timing: dict[str, float]
+    variants: dict[str, dict[str, float]]
     solutions: dict[str, PolicySolution] = field(default_factory=dict)
-    admm: AdmmResiduals | None = None
     input_prices: FloatArray | None = None
 
 
@@ -62,6 +47,7 @@ class SolverResult:
     flow_dual: FloatArray | None = None
     trace: list[Checkpoint] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    certificate_arrays: dict[str, np.ndarray] = field(default_factory=dict)
 
     @classmethod
     def from_trace(
@@ -103,11 +89,16 @@ class RunTimer:
         core_s = tick - self.start - self.diagnostic_s - self.init_s
         return tick, core_s
 
-    def end_diagnostic(self, tick: float, core_s: float) -> Timing:
+    def end_diagnostic(self, tick: float, core_s: float) -> dict[str, float]:
         """Accumulate diagnostic time and snapshot the three phases."""
         now = perf_counter()
         self.diagnostic_s += now - tick
-        return Timing(self.init_s, core_s, self.diagnostic_s, now - self.start)
+        return dict(
+            init_s=self.init_s,
+            core_s=core_s,
+            diagnostic_s=self.diagnostic_s,
+            elapsed_s=now - self.start,
+        )
 
 
 def budget_vector(budgets: ArrayLike) -> FloatArray:
@@ -143,11 +134,10 @@ def _admm_checkpoint_status(
     iteration: int,
     max_iter: int,
     log_every: int,
-    residuals: AdmmResiduals,
-    tol: float,
+    converged: bool,
 ) -> tuple[str | None, bool]:
     """Return the terminal status, if any, and whether to record this iterate."""
-    if residuals.primal_residual <= tol and residuals.dual_residual <= tol:
+    if converged:
         return "converged", True
     if iteration == max_iter:
         return "iteration_limit", True
@@ -162,7 +152,7 @@ def record_admm_checkpoint(
     prices: FloatArray,
     *,
     iteration: int,
-    residuals: AdmmResiduals,
+    residuals: dict[str, float],
     save_solution: bool,
     support: FiniteKLSupport | None = None,
 ) -> None:
@@ -180,11 +170,10 @@ def record_admm_checkpoint(
             updates=iteration,
             evaluations=len(trace) + 1,
             prices=prices,
-            variants={"last": IterateMetrics(evaluation.returns, kl)},
+            variants={"last": iterate_metrics(evaluation.returns, kl) | residuals},
             solutions={"last": PolicySolution(policy, occupancy)}
             if save_solution
             else {},
-            admm=residuals,
             timing=timer.end_diagnostic(tick, core_s),
         )
     )

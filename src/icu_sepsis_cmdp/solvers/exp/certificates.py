@@ -15,10 +15,9 @@ from ...core import (
     finite_kl_subgraph,
     trajectory_kl_dual,
 )
-from ..base import PolicySolution
+from ..base import SolverResult, PolicySolution
 from .common import (
     ConicSolution,
-    ExpResult,
     REFERENCE_TOL,
     policy_metrics,
     trajectory_budgets,
@@ -165,7 +164,7 @@ def refine_prices(
     *,
     kl_budget: float,
     initial_prices: ArrayLike,
-) -> ExpResult:
+) -> SolverResult:
     """Recover a policy via Bellman dual complementarity and check its objective gap."""
     limits = trajectory_budgets(model, budgets, kl_budget)
     support = finite_kl_subgraph(model)
@@ -204,8 +203,8 @@ def refine_prices(
         diagnostics["policy_flow_residual"],
     ]
     if not within_reference_tol(errors):
-        return ExpResult(status="inaccurate", diagnostics=diagnostics)
-    return ExpResult(
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
+    return SolverResult(
         status="optimal",
         solutions={"last": PolicySolution(dual.policy, evaluation.edge_occupancy)},
         budget_multipliers=fit.x,

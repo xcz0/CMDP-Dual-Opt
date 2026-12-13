@@ -13,9 +13,9 @@ from ..core import (
     policy_structure,
     trajectory_kl,
 )
+from ..solvers import SolverResult
 from ..solvers import exp as exp_solvers
 from ..solvers.exp import (
-    ExpResult,
     REFERENCE_TOL,
     refine_prices,
     solve_min_kl,
@@ -235,7 +235,7 @@ def solve_local_action_caps(
 
 def _summarize_radius_result(
     model: Model,
-    result: ExpResult,
+    result: SolverResult,
     *,
     doctor_reward: float,
     lp_reward: float,
@@ -296,7 +296,7 @@ def solve_kl_radii(
     doctor_reward: float,
     lp_reward: float,
     lp_kl: float,
-) -> tuple[dict[str, Any], dict[str, Any], ExpResult, ExpResult]:
+) -> tuple[dict[str, Any], dict[str, Any], SolverResult, SolverResult]:
     """Solve exact minimum feasible KL and LP-face saturation radii and verify ordering."""
     min_res = solve_min_kl(model, budgets)
     sat_res = solve_saturation_kl(model, budgets)

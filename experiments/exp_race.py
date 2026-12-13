@@ -6,6 +6,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Any
 
+import pandas as pd
 import numpy as np
 import typer
 
@@ -13,8 +14,7 @@ from icu_sepsis_cmdp.core import Model, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_race
 from icu_sepsis_cmdp.solvers import (
     Checkpoint,
-    IterateMetrics,
-    Timing,
+    iterate_metrics,
     SolverResult,
     certify_trace,
 )
@@ -25,7 +25,6 @@ from .common import (
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_csv,
     read_model,
     require_undiscounted,
     run_config,
@@ -52,11 +51,16 @@ def _cone_checkpoint(result: SolverResult, wall: float) -> None:
             evaluations=1,
             prices=d["cone_prices"],
             variants={
-                "last": IterateMetrics(
+                "last": iterate_metrics(
                     np.r_[d["reward"], d["clinical_costs"]], d["trajectory_kl"]
                 )
             },
-            timing=Timing(init, core, max(0.0, wall - init - core), wall),
+            timing=dict(
+                init_s=init,
+                core_s=core,
+                diagnostic_s=max(0.0, wall - init - core),
+                elapsed_s=wall,
+            ),
         )
     )
 
@@ -150,7 +154,7 @@ def run(
     """Compare Clarabel, two three-price solvers, NPG-PD and ADMM at matched accuracy."""
     opts: ModelOptions = ctx.obj
     if plot_only:
-        plot_exp_race(read_csv(out_dir / "summary.csv"), out_dir)
+        plot_exp_race(pd.read_csv(out_dir / "summary.csv"), out_dir)
         return
     require_undiscounted(opts.gamma)
     selected = list(dict.fromkeys(radii or RADII))
@@ -211,4 +215,4 @@ def run(
             openblas_num_threads=os.getenv("OPENBLAS_NUM_THREADS"),
         ),
     )
-    plot_exp_race(read_csv(out_dir / "summary.csv"), out_dir)
+    plot_exp_race(pd.read_csv(out_dir / "summary.csv"), out_dir)

@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from experiments import clinical, pareto
 from experiments.__main__ import app
-from experiments.common import read_csv, read_json, read_trace
+from experiments.common import read_json, read_trace
 from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
 
 
@@ -68,7 +68,7 @@ def test_audit_cli(data_dir, tmp_path):
 
 def test_sensitivity_cli(data_dir, tmp_path):
     _run("sensitivity", data_dir, tmp_path)
-    assert len(read_csv(tmp_path / "sensitivity.csv")) == 11
+    assert len(pd.read_csv(tmp_path / "sensitivity.csv")) == 11
     assert (tmp_path / "state_profiles.csv").is_file()
     assert (tmp_path / "sensitivity_config.json").is_file()
 
@@ -93,9 +93,16 @@ def test_clinical_cli(data_dir, tmp_path):
         "--admm-log-every",
         "10",
         "--repeats",
-        "1",
+        "2",
     )
-    assert tuple(read_trace(tmp_path / "trace.csv").columns) == TRACE_COLUMNS
+    trace = read_trace(tmp_path / "trace.csv")
+    assert tuple(trace.columns) == TRACE_COLUMNS
+    audit = read_json(tmp_path / "benchmark.json")
+    for method, data in audit["methods"].items():
+        last = trace.loc[(trace.method == method) & (trace.variant == "last")].iloc[-1]
+        runs = pd.DataFrame(data["runs"])
+        for phase in ("init_s", "core_s", "diagnostic_s"):
+            assert last[phase] == pytest.approx(runs[phase].median())
     _check_redraw(
         "clinical",
         tmp_path,
@@ -110,7 +117,7 @@ def test_clinical_penalty_scan(data_dir, tmp_path):
     _run(
         "clinical", data_dir, tmp_path, "--admm-iterations", "15", "--admm-penalty-scan"
     )
-    assert len(read_csv(tmp_path / "admm_penalty_probe.csv")) == 6
+    assert len(pd.read_csv(tmp_path / "admm_penalty_probe.csv")) == 6
 
 
 def test_trajectory_cli(data_dir, tmp_path):
@@ -126,6 +133,12 @@ def test_trajectory_cli(data_dir, tmp_path):
         "20",
         "--log-every",
         "5",
+    )
+    trace = read_trace(tmp_path / "trace.csv")
+    np.testing.assert_allclose(
+        trace[["init_s", "core_s", "diagnostic_s"]].sum(axis=1),
+        trace.elapsed_s,
+        atol=1e-12,
     )
     _check_redraw(
         "trajectory",
@@ -178,7 +191,7 @@ def test_pareto_parallel_matches_serial_and_limits_blas_threads(
 ):
     serial_out, parallel_out = tmp_path / "serial", tmp_path / "parallel"
     _run("pareto", data_dir, serial_out, "--jobs", "1")
-    serial = read_csv(serial_out / "pareto.csv")
+    serial = pd.read_csv(serial_out / "pareto.csv")
     assert len(serial) == 49
     _check_redraw("pareto", serial_out, "pareto.png")
 
@@ -196,7 +209,7 @@ def test_pareto_parallel_matches_serial_and_limits_blas_threads(
 
     monkeypatch.setattr(pareto, "_solve_point", checked_solve_point)
     _run("pareto", data_dir, parallel_out, "--jobs", "2")
-    pd.testing.assert_frame_equal(serial, read_csv(parallel_out / "pareto.csv"))
+    pd.testing.assert_frame_equal(serial, pd.read_csv(parallel_out / "pareto.csv"))
 
 
 @pytest.mark.parametrize(
@@ -231,7 +244,7 @@ def test_stability_cli(data_dir, tmp_path):
     )
     rows = read_trace(tmp_path / "trace.csv")
     assert tuple(rows.columns) == TRACE_COLUMNS
-    tail = read_csv(tmp_path / "tail.csv")
+    tail = pd.read_csv(tmp_path / "tail.csv")
     assert set(tail.family) == {
         "lp",
         "entropy",
@@ -240,9 +253,9 @@ def test_stability_cli(data_dir, tmp_path):
         "fixed_kl",
         "exp",
     }
-    diag = read_csv(tmp_path / "mechanisms.csv")
+    diag = pd.read_csv(tmp_path / "mechanisms.csv")
     assert len(diag) == len(tail) * 3
-    spectrum = read_csv(tmp_path / "spectrum.csv")
+    spectrum = pd.read_csv(tmp_path / "spectrum.csv")
     assert set(spectrum.loc[spectrum.family == "annealed", "frozen_step"]) == {0, 2, 3}
     _check_redraw("stability", tmp_path, "spectrum.png")
 
@@ -251,7 +264,7 @@ def test_matched_clinical_cli(data_dir, tmp_path):
     args = ("--evaluation-budget", "201", "--log-every", "10", "--repeats", "1")
     _run("clinical", data_dir, tmp_path, *args)
     out = tmp_path / "equal_evaluations"
-    summary = read_csv(out / "summary.csv").set_index("method")
+    summary = pd.read_csv(out / "summary.csv").set_index("method")
     trace = read_trace(out / "trace.csv")
     ref = read_json(out / "benchmark.json")["reference"]
     assert tuple(trace.columns) == TRACE_COLUMNS
@@ -348,7 +361,7 @@ def test_exp_race_uses_common_acceptance_and_redraws(data_dir, tmp_path):
         "--log-every",
         "1",
     )
-    report = read_csv(tmp_path / "summary.csv")
+    report = pd.read_csv(tmp_path / "summary.csv")
     assert len(report) == 10
     expected = (report.max_excess <= 1e-8) & (report.duality_gap.abs() <= 1e-8)
     assert (report.accepted == expected).all()

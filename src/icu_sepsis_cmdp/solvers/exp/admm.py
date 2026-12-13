@@ -7,7 +7,6 @@ from scipy.sparse.linalg import splu
 from ..._types import ArrayLike, FloatArray
 from ...core import FiniteKLSupport, Model, finite_kl_subgraph
 from ..base import (
-    AdmmResiduals,
     Checkpoint,
     RunTimer,
     SolverResult,
@@ -127,9 +126,8 @@ def solve(
         dual_residual = float(
             rho * max(np.max(np.abs(z - prev_z)), np.max(np.abs(slack - prev_slack)))
         )
-        residuals = AdmmResiduals(rho, primal_residual, dual_residual)
         stop_status, should_record = _admm_checkpoint_status(
-            k, max_iter, log_every, residuals, tol
+            k, max_iter, log_every, primal_residual <= tol and dual_residual <= tol
         )
         if should_record:
             record_admm_checkpoint(
@@ -139,7 +137,11 @@ def solve(
                 z[:, 1],
                 rho * dual[-3:],
                 iteration=k,
-                residuals=residuals,
+                residuals=dict(
+                    rho=rho,
+                    primal_residual=primal_residual,
+                    dual_residual=dual_residual,
+                ),
                 save_solution=stop_status is not None,
                 support=support,
             )

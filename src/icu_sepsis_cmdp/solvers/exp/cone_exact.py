@@ -18,7 +18,7 @@ from ...core import (
     finite_kl_subgraph,
     recover_policy,
 )
-from ..base import PolicySolution
+from ..base import SolverResult, PolicySolution
 from .certificates import (
     certificates_within_tolerance,
     kkt_certificate,
@@ -26,7 +26,6 @@ from .certificates import (
 )
 from .common import (
     ConicSolution,
-    ExpResult,
     REFERENCE_TOL,
     policy_metrics,
     trajectory_budgets,
@@ -218,17 +217,6 @@ def slater_witness(
     return report, arrays
 
 
-def _zero_radius_exp_result(model: Model, limits: FloatArray) -> ExpResult:
-    analytic = zero_radius(model, limits)
-    return ExpResult(
-        status=analytic.status,
-        solutions=analytic.solutions,
-        diagnostics=dict(
-            analytic.diagnostics, method="zero_kl", kkt=None, bellman=None
-        ),
-    )
-
-
 def _exp_diagnostics(
     result: _ConeSolveResult,
     support: FiniteKLSupport,
@@ -291,12 +279,14 @@ def _recover_and_check_primal(
     return policy, evaluation, ok
 
 
-def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
+def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> SolverResult:
     """Maximize survival under SOFA, dose and path KL budgets (in this order)."""
     limits = trajectory_budgets(model, budgets, kl_budget)
     budget_arr = limits[:2]
     if kl_budget == 0:
-        return _zero_radius_exp_result(model, limits)
+        result = zero_radius(model, limits)
+        result.diagnostics.update(method="zero_kl", kkt=None, bellman=None)
+        return result
 
     start = perf_counter()
     support = finite_kl_subgraph(model)
@@ -309,13 +299,13 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
     conic = result.conic
     if result.raw_status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or conic is None:
         status = _CVXPY_STATUS_MAP.get(result.raw_status, "failed")
-        return ExpResult(status=status, diagnostics=diagnostics)
+        return SolverResult(status=status, diagnostics=diagnostics)
 
     policy, evaluation, primal_ok = _recover_and_check_primal(
         model, support, budget_arr, kl_budget, conic.mu, diagnostics
     )
     if not primal_ok or result.raw_status != cp.OPTIMAL:
-        return ExpResult(status="inaccurate", diagnostics=diagnostics)
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
     kkt, arrays = kkt_certificate(
         model,
@@ -334,10 +324,10 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> ExpResult:
         or bellman_policy is None
         or not certificates_within_tolerance(kkt, bellman_report["duality_gap"])
     ):
-        return ExpResult(status="inaccurate", diagnostics=diagnostics)
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
     arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
-    return ExpResult(
+    return SolverResult(
         status="optimal",
         solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
         budget_multipliers=conic.prices,

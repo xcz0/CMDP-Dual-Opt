@@ -122,4 +122,6 @@ exp_eval = evaluate(model, exp.solutions["last"].policy)
 print("EXP survival:", exp_eval.reward_return, "prices:", exp.budget_multipliers)
 ```
 
+LP 和 EXP 均返回 `SolverResult`。`solutions` 按变体保存策略与边占有测度，`certificate_arrays` 保存可归档的锥证书数组。迭代求解器的 `trace` 记录各检查点的乘子和原单位指标。
+
 符号定义、返回字段与产出文件格式详见[假设、口径与默认值规范](docs/assumptions_and_defaults.md)和[代码架构与数据流说明](docs/architecture.md)。

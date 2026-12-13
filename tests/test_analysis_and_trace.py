@@ -66,11 +66,11 @@ def test_lp_reference_baselines_and_trace_certification(instance):
 
     assert "last" in run.solutions
     last_row = next(r for r in reversed(certified) if r["variant"] == "last")
-    verify_checkpoint_policy(
+    evaluated = verify_checkpoint_policy(
         model, run.solutions["last"].policy, last_row, problem="LP"
     )
     metrics = lp_policy_metrics(
-        model, run.solutions["last"].policy, ref.solutions["last"], budgets
+        model, run.solutions["last"].policy, evaluated, ref.solutions["last"], budgets
     )
     assert metrics["flow_residual"] <= 1e-10
 

@@ -17,7 +17,6 @@ from .common import (
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_csv,
     read_model,
     run_config,
     write_csv,
@@ -72,7 +71,7 @@ def run(
     path = out_dir / "pareto.csv"
     base_path = out_dir / "pareto_baselines.csv"
     if plot_only:
-        plot_pareto(read_csv(path), read_csv(base_path), out_dir)
+        plot_pareto(pd.read_csv(path), pd.read_csv(base_path), out_dir)
         return
 
     loaded = read_model(opts)

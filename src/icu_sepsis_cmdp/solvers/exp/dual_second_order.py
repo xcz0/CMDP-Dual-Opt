@@ -17,7 +17,7 @@ from ...core import (
 )
 from ..base import (
     Checkpoint,
-    IterateMetrics,
+    iterate_metrics,
     PolicySolution,
     RunTimer,
     SolverResult,
@@ -92,7 +92,7 @@ class _DualRun:
                 updates=iteration,
                 evaluations=self.calls,
                 prices=prices.copy(),
-                variants={"last": IterateMetrics(dual.evaluation.returns, path_kl)},
+                variants={"last": iterate_metrics(dual.evaluation.returns, path_kl)},
                 timing=self.timer.end_diagnostic(tick, core),
             )
         )
@@ -277,7 +277,7 @@ def solve(
     last = run.trace[-1]
     last.prices = x.copy()
     last.evaluations = run.calls
-    last.variants = {"last": IterateMetrics(ev.returns, metrics["trajectory_kl"])}
+    last.variants = {"last": iterate_metrics(ev.returns, metrics["trajectory_kl"])}
     last.solutions = {"last": PolicySolution(policy, ev.edge_occupancy)}
     last.timing = run.timer.end_diagnostic(tick, core)
     return SolverResult.from_trace(

@@ -2,7 +2,7 @@
 
 import json
 import platform
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -13,8 +13,17 @@ import pandas as pd
 import scipy
 import typer
 
+from icu_sepsis_cmdp.analysis import lp_policy_metrics
+from icu_sepsis_cmdp.core import Model
 from icu_sepsis_cmdp.data import LoadedSepsisModel, load_model
-from icu_sepsis_cmdp.solvers import TRACE_COLUMNS
+from icu_sepsis_cmdp.solvers import (
+    TRACE_COLUMNS,
+    Checkpoint,
+    PolicySolution,
+    SolverResult,
+    certify_trace,
+    verify_checkpoint_policy,
+)
 
 type TableInput = pd.DataFrame | Sequence[Mapping[str, Any]]
 
@@ -117,6 +126,9 @@ def run_config(
         "python": platform.python_version(),
         "numpy": np.__version__,
         "scipy": scipy.__version__,
+        "pandas": pd.__version__,
+        "joblib": package_version("joblib"),
+        "random_seed": None,  # The tabular solvers are deterministic.
         "cvxpy": package_version("cvxpy"),
     }
     if with_clarabel:
@@ -148,17 +160,10 @@ def write_trace(path: Path, rows: TableInput) -> None:
 
 def read_trace(path: Path) -> pd.DataFrame:
     """Read a current checkpoint CSV with the same dtypes as the in-memory trace."""
-    frame = read_csv(path, dtype=TRACE_DTYPES)
+    frame = pd.read_csv(path, dtype=TRACE_DTYPES)
     if tuple(frame.columns) != TRACE_COLUMNS:
         raise ValueError(f"{path} does not have the current checkpoint columns")
     return frame
-
-
-def read_csv(
-    path: Path, *, dtype: Mapping[Hashable, str] | None = None
-) -> pd.DataFrame:
-    """Read a UTF-8 CSV table into a pandas DataFrame."""
-    return pd.read_csv(path, dtype=dtype, encoding="utf-8")
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -184,8 +189,61 @@ def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def write_npz(path: Path, arrays: Mapping[str, Any]) -> None:
-    """Save compressed NumPy archive arrays, creating parent directories first."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Archive keys are fixed experiment labels and never bind allow_pickle.
-    np.savez_compressed(path, **arrays)  # pyright: ignore[reportArgumentType]
+def run_benchmark_method(
+    model: Model,
+    limits: np.ndarray,
+    problem: str,
+    name: str,
+    solver: Callable[..., SolverResult],
+    params: dict[str, Any],
+    optimum: float,
+    *,
+    clinical_reference: PolicySolution | None = None,
+) -> tuple[SolverResult, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Solve, certify each price vector and independently evaluate saved policies."""
+    result = solver(model, limits[:2], **params)
+    snapshots = []
+
+    def record(point: Checkpoint, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            variant = row["variant"]
+            if variant in point.solutions:
+                policy = point.solutions[variant].policy
+                evaluated = verify_checkpoint_policy(
+                    model, policy, row, problem=problem
+                )
+                metrics = {}
+                if clinical_reference is not None:
+                    metrics = lp_policy_metrics(
+                        model, policy, evaluated, clinical_reference, limits
+                    )
+                    metrics.update(
+                        status=result.status,
+                        duality_gap=row["dual_value"] - metrics["reward"],
+                    )
+                snapshots.append((row, metrics))
+
+    rows = certify_trace(
+        model,
+        result,
+        problem=problem,
+        method=name,
+        limits=limits,
+        optimum=optimum,
+        on_checkpoint=record,
+        include_diagnostic_time=True,
+    )
+    # Timing is finalized after the snapshot diagnostics for each checkpoint.
+    return result, rows, [row | metrics for row, metrics in snapshots]
+
+
+def write_benchmark(
+    out: Path,
+    trace: pd.DataFrame,
+    report: Mapping[str, Any],
+    policies: Mapping[str, Any],
+) -> None:
+    """Save the trace, run metadata and final policies for either benchmark."""
+    write_csv(out / "trace.csv", trace)
+    write_json(out / "benchmark.json", report)
+    np.savez_compressed(out / "policies.npz", **policies)  # pyright: ignore[reportArgumentType]

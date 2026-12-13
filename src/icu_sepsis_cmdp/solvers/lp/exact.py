@@ -12,10 +12,9 @@ from ..._types import ArrayLike, FloatArray
 from ...core import Model, policy_structure, recover_policy
 from ..base import (
     Checkpoint,
-    IterateMetrics,
+    iterate_metrics,
     PolicySolution,
     SolverResult,
-    Timing,
     budget_vector,
 )
 
@@ -209,8 +208,13 @@ def solve(
         updates=0,
         evaluations=0,
         prices=budget_multipliers,
-        timing=Timing(setup_s, primal_s, elapsed - setup_s - primal_s, elapsed),
-        variants={"last": IterateMetrics(np.r_[reward, costs])},
+        timing=dict(
+            init_s=setup_s,
+            core_s=primal_s,
+            diagnostic_s=elapsed - setup_s - primal_s,
+            elapsed_s=elapsed,
+        ),
+        variants={"last": iterate_metrics(np.r_[reward, costs])},
         solutions={"last": PolicySolution(policy, mu)},
     )
     return SolverResult.from_trace(

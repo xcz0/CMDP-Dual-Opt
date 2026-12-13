@@ -6,7 +6,6 @@ from math import lcm
 import os
 from pathlib import Path
 import platform
-from statistics import median
 from time import perf_counter
 from typing import Annotated, Any
 
@@ -14,7 +13,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from icu_sepsis_cmdp.analysis import lp_policy_metrics, verify_lp_reference
+from icu_sepsis_cmdp.analysis import verify_lp_reference
 from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_benchmark, plot_dual_phase
@@ -22,11 +21,8 @@ from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     METRICS,
     TIMING_FIELDS,
-    Checkpoint,
     SolverResult,
     archive_label,
-    certify_trace,
-    verify_checkpoint_policy,
 )
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers.lp.regularized import support_model
@@ -43,7 +39,8 @@ from .common import (
     trace_frame,
     write_csv,
     write_json,
-    write_npz,
+    write_benchmark,
+    run_benchmark_method,
     write_trace,
 )
 
@@ -73,16 +70,16 @@ def _admm_penalty_scan(
             tol=1e-9,
         )
         last = result.trace[-1]
-        assert last.admm is not None
-        cost1, cost2 = last.variants["last"].returns[1:]
+        metrics = last.variants["last"]
+        cost1, cost2 = metrics["cost1"], metrics["cost2"]
         rows.append(
             dict(
                 alpha=alpha,
                 rho=rho,
                 iterations=last.iteration,
                 status=result.status,
-                primal_residual=last.admm.primal_residual,
-                dual_residual=last.admm.dual_residual,
+                primal_residual=metrics["primal_residual"],
+                dual_residual=metrics["dual_residual"],
                 violation1=float(cost1 - budgets[0]),
                 violation2=float(cost2 - budgets[1]),
             )
@@ -250,77 +247,6 @@ def plateau_controls(
     return controls
 
 
-def _median_times(records: Sequence[dict[str, Any]]) -> dict[str, float]:
-    return {key: float(median(float(r[key]) for r in records)) for key in TIMING_FIELDS}
-
-
-def _run_method(
-    model: Model,
-    budgets: np.ndarray,
-    ref: SolverResult,
-    name: str,
-    solver: Callable[..., SolverResult],
-    params: dict[str, Any],
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, np.ndarray],
-    dict[str, Any],
-]:
-    start = perf_counter()
-    result: SolverResult = solver(model, budgets, **params)
-    reference_solution = ref.solutions["last"]
-    optimum = float(model.r @ reference_solution.edge_occupancy)
-    summaries: dict[tuple[str, int], dict[str, Any]] = {}
-    policies: dict[str, np.ndarray] = {}
-
-    def on_checkpoint(
-        point: Checkpoint,
-        is_final: bool,
-        expanded: list[dict[str, Any]],
-    ) -> None:
-        for row in expanded:
-            variant = str(row["variant"])
-            if variant not in point.solutions:
-                continue
-            policy = point.solutions[variant].policy
-            verify_checkpoint_policy(model, policy, row, problem="LP")
-            summary = lp_policy_metrics(model, policy, reference_solution, budgets)
-            summary.update(
-                method=row["method"],
-                variant=variant,
-                status=result.status,
-                iterations=point.iteration,
-                evaluations=row["evaluations"],
-                updates=row["updates"],
-                duality_gap=float(row["dual_value"]) - float(summary["reward"]),
-                feasible=row["feasible"],
-            )
-            summaries[variant, point.iteration] = summary
-            if is_final:
-                policies[archive_label(name, variant)] = policy
-
-    rows = certify_trace(
-        model,
-        result,
-        problem="LP",
-        method=name,
-        limits=budgets,
-        optimum=optimum,
-        on_checkpoint=on_checkpoint,
-        include_diagnostic_time=True,
-    )
-    for row in rows:
-        summary = summaries.get((str(row["variant"]), int(row["iteration"])))
-        if summary is not None:
-            summary.update({key: row[key] for key in TIMING_FIELDS})
-
-    timing = {key: float(rows[-1][key]) for key in TIMING_FIELDS}
-    timing["elapsed_s"] = perf_counter() - start
-    diagnostics = dict(result.diagnostics, **timing, status=result.status)
-    return rows, list(summaries.values()), policies, diagnostics
-
-
 def _run_repeated(
     model: Model,
     budgets: np.ndarray,
@@ -336,17 +262,35 @@ def _run_repeated(
     dict[str, Any],
 ]:
     traces: list[list[dict[str, Any]]] = []
-    summaries: list[list[dict[str, Any]]] = []
+    summary: list[dict[str, Any]] = []
     timings: list[dict[str, Any]] = []
     policies: dict[str, np.ndarray] = {}
     diagnostics: dict[str, Any] = {}
 
+    reference = ref.solutions["last"]
+    optimum = float(model.r @ reference.edge_occupancy)
     for repeat in range(1, repeats + 1):
-        trace, summary, policies, diagnostics = _run_method(
-            model, budgets, ref, name, solver, params
+        start = perf_counter()
+        result, trace, summary = run_benchmark_method(
+            model,
+            budgets,
+            "LP",
+            name,
+            solver,
+            params,
+            optimum,
+            clinical_reference=reference,
         )
+        policies = {
+            archive_label(name, v): sol.policy for v, sol in result.solutions.items()
+        }
+        diagnostics = dict(
+            result.diagnostics,
+            **{key: trace[-1][key] for key in TIMING_FIELDS},
+            status=result.status,
+        )
+        diagnostics["elapsed_s"] = perf_counter() - start
         traces.append(trace)
-        summaries.append(summary)
         timings.append(diagnostics)
         print(
             f"{name} {repeat}/{repeats}: {diagnostics['status']}, "
@@ -354,15 +298,20 @@ def _run_repeated(
             flush=True,
         )
 
-    for runs in (traces, summaries):
-        for corresponding_rows in zip(*runs, strict=True):
-            corresponding_rows[-1].update(_median_times(corresponding_rows))
+    fields = list(TIMING_FIELDS)
+    frame = pd.concat([pd.DataFrame(run) for run in traces], ignore_index=True)
+    grouped = frame[["iteration", "variant", *fields]].groupby(["iteration", "variant"])
+    if not bool(grouped.size().eq(repeats).all()):
+        raise ValueError(f"{name}: checkpoint grids differ across repeats")
+    medians = pd.DataFrame(grouped.median()).to_dict("index")
+    for row in (*traces[-1], *summary):
+        row.update(medians[row["iteration"], row["variant"]])
     audit = dict(
         params=params,
         runs=timings,
-        diagnostics=dict(diagnostics, **_median_times(timings)),
+        diagnostics=diagnostics | pd.DataFrame(timings)[fields].median().to_dict(),
     )
-    return traces[-1], summaries[-1], policies, audit
+    return traces[-1], summary, policies, audit
 
 
 def _run_reference(
@@ -390,9 +339,7 @@ def _run_reference(
             )
         )
     assert ref is not None
-    for key in runs[0]:
-        if key.endswith("_s"):
-            ref.diagnostics[key] = float(median(float(run[key]) for run in runs))
+    ref.diagnostics.update(pd.DataFrame(runs).filter(regex="_s$").median().to_dict())
     lp_summary.update({key: ref.diagnostics[key] for key in TIMING_FIELDS})
     return ref, reference, lp_summary, runs
 
@@ -595,14 +542,14 @@ def run(
     if best is not None:
         policies["best_feasible_npg"] = best
 
-    write_trace(out / "trace.csv", trace_df)
-    summary_df = pd.DataFrame(summary)
+    summary_df = pd.DataFrame(summary, columns=[*lp_summary, "updates"]).rename(
+        columns={"iteration": "iterations"}
+    )
     summary_df["algorithm"] = [
         archive_label(str(m), str(v))
         for m, v in zip(summary_df["method"], summary_df["variant"], strict=True)
     ]
     summary_df = summary_df.drop(columns=["method", "variant"])
     write_csv(out / "structure.csv", summary_df)
-    write_json(out / "benchmark.json", audit)
-    write_npz(out / "policies.npz", policies)
+    write_benchmark(out, trace_df, audit, policies)
     plot_benchmark(trace_df, reference, out)

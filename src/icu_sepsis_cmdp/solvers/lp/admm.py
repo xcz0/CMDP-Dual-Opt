@@ -7,7 +7,6 @@ from scipy.linalg import cho_factor, cho_solve
 from ..._types import ArrayLike, FloatArray
 from ...core import Model
 from ..base import (
-    AdmmResiduals,
     Checkpoint,
     RunTimer,
     SolverResult,
@@ -97,9 +96,8 @@ def solve(
         u += relaxed - z
         primal_residual = float(np.max(np.abs(x - z)))
         dual_residual = float(rho * np.max(np.abs(z - previous)))
-        residuals = AdmmResiduals(rho, primal_residual, dual_residual)
         stop_status, should_record = _admm_checkpoint_status(
-            k, max_iter, log_every, residuals, tol
+            k, max_iter, log_every, primal_residual <= tol and dual_residual <= tol
         )
         if should_record:
             record_admm_checkpoint(
@@ -109,7 +107,11 @@ def solve(
                 z[:-2],
                 rho * projection_dual[-2:],
                 iteration=k,
-                residuals=residuals,
+                residuals=dict(
+                    rho=rho,
+                    primal_residual=primal_residual,
+                    dual_residual=dual_residual,
+                ),
                 save_solution=stop_status is not None,
             )
         if stop_status is not None:

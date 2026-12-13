@@ -1,20 +1,18 @@
 """Compare last iterates of policy-space NPG-PD and occupancy ADMM under LP and EXP."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import typer
 
-from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
+from icu_sepsis_cmdp.core import evaluate, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_benchmark
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     SolverResult,
-    certify_trace,
     final_window_summary,
-    verify_checkpoint_policy,
 )
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
@@ -31,36 +29,11 @@ from .common import (
     require_undiscounted,
     run_config,
     trace_frame,
-    write_json,
-    write_npz,
-    write_trace,
+    write_benchmark,
+    run_benchmark_method,
 )
 
 DEFAULT_OUT_DIR = Path("results/trajectory_benchmark")
-
-
-def _summarize(
-    model: Model,
-    result: SolverResult,
-    rows: Sequence[dict[str, Any]],
-    problem: str,
-    arrays: dict[str, Any],
-    key: str,
-) -> dict[str, Any]:
-    endpoints: dict[str, dict[str, Any]] = {}
-    for variant, solution in result.solutions.items():
-        policy = solution.policy
-        arrays[f"{key}_{variant}"] = policy
-        row = next(r for r in reversed(rows) if r["variant"] == variant)
-        verify_checkpoint_policy(model, policy, row, problem=problem)
-        endpoints[variant] = row
-
-    return dict(
-        status=result.status,
-        endpoints=endpoints,
-        diagnostics=result.diagnostics,
-        final_window=final_window_summary(rows, problem=problem),
-    )
 
 
 def _comparison_methods(
@@ -142,29 +115,40 @@ def run(
             kl_budget=kl_budget,
         ):
             key = f"{problem}_{method}"
-            result: SolverResult = solver(model, budgets, **params)
+            result, points, snapshots = run_benchmark_method(
+                model,
+                problem_limits,
+                problem,
+                method,
+                solver,
+                params,
+                optimum,
+            )
+            for variant, solution in result.solutions.items():
+                arrays[f"{key}_{variant}"] = solution.policy
             if problem == "EXP" and kl_budget == 0:
                 methods[key] = dict(
                     status=result.status, params=params, analytic=result.diagnostics
                 )
-                arrays[f"{key}_last"] = result.solutions["last"].policy
                 continue
-            points = certify_trace(
-                model,
-                result,
-                problem=problem,
-                method=method,
-                limits=problem_limits,
-                optimum=optimum,
+            methods[key] = dict(
+                status=result.status,
+                params=params,
+                diagnostics=result.diagnostics,
+                endpoints={
+                    row["variant"]: row
+                    for row in snapshots
+                    if row["iteration"] == points[-1]["iteration"]
+                },
+                final_window=final_window_summary(points, problem=problem),
             )
-            methods[key] = _summarize(model, result, points, problem, arrays, key)
-            methods[key]["params"] = params
             rows.extend(points)
             print(f"{key} {result.status}, {points[-1]['updates']} updates", flush=True)
 
     report = dict(
         config=run_config(
             opts,
+            with_clarabel=True,
             out_dir=out_dir,
             budget_factor=budget_factor,
             kl_budget=kl_budget,
@@ -179,9 +163,7 @@ def run(
         methods=methods,
     )
     trace_df = trace_frame(rows)
-    write_json(out_dir / "benchmark.json", report)
-    write_trace(out_dir / "trace.csv", trace_df)
-    write_npz(out_dir / "policies.npz", arrays)
+    write_benchmark(out_dir, trace_df, report, arrays)
     plot_exp_benchmark(trace_df, references, out_dir)
     if any(ref.status not in ("optimal", "infeasible") for ref in refs.values()):
         raise SystemExit("Reference solver failed; see benchmark.json")

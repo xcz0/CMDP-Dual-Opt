@@ -1,7 +1,7 @@
 """Shared domain helpers, conic solution container, and analytic zero-radius case for EXP."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -11,13 +11,6 @@ from ...core import Evaluation, Model, evaluate, trajectory_kl
 from ..base import PolicySolution, SolverResult, budget_vector
 
 REFERENCE_TOL = 1e-8
-
-
-@dataclass
-class ExpResult(SolverResult):
-    """SolverResult extended with compact conic certificate arrays."""
-
-    certificate_arrays: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

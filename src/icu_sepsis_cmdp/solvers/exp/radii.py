@@ -19,10 +19,10 @@ from ...core import (
     trajectory_kl,
     trajectory_kl_dual,
 )
-from ..base import PolicySolution, budget_vector
+from ..base import SolverResult, PolicySolution, budget_vector
 from ..lp import exact as lp_exact
 from .certificates import exp_violation
-from .common import ConicSolution, ExpResult, REFERENCE_TOL, within_reference_tol
+from .common import ConicSolution, REFERENCE_TOL, within_reference_tol
 from .cone_exact import _CVXPY_STATUS_MAP
 
 CLARABEL_RADIUS_OPTIONS: dict[str, Any] = {
@@ -540,7 +540,7 @@ def _certify_kl_min_solution(
     diagnostics: dict[str, Any],
     *,
     expected_reward: float | None = None,
-) -> ExpResult:
+) -> SolverResult:
     """Recover full-model policy and run primal, conic KKT, and Bellman certification."""
     mu_full = face.expand_occupancy(conic.mu)
     negative_mass = max(0.0, -float(mu_full.min()))
@@ -601,7 +601,7 @@ def _certify_kl_min_solution(
         primal_checks.append(reward_error)
 
     if not within_reference_tol(primal_checks):
-        return ExpResult(status="inaccurate", diagnostics=diagnostics)
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
     kkt, arrays = _kl_min_kkt_certificate(
         face, budgets, tight_mask, conic, kl_value, policy_slack
@@ -617,10 +617,10 @@ def _certify_kl_min_solution(
             kkt, bellman_report["duality_gap"], bellman_report["residual"]
         )
     ):
-        return ExpResult(status="inaccurate", diagnostics=diagnostics)
+        return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
     arrays.update(bellman_value=bellman_value, bellman_policy=bellman_policy)
-    return ExpResult(
+    return SolverResult(
         status="optimal",
         solutions={"last": PolicySolution(policy, evaluation.edge_occupancy)},
         budget_multipliers=conic.prices,
@@ -650,7 +650,7 @@ def _analytic_zero_min_kl(
     support: FiniteKLSupport,
     budgets: FloatArray,
     expert: Evaluation,
-) -> ExpResult:
+) -> SolverResult:
     """Return exact zero-KL primal-dual certificate when safe clinician is feasible."""
     face = _full_support_face(model, support)
     conic = ConicSolution(
@@ -679,7 +679,7 @@ def _analytic_zero_min_kl(
     return result
 
 
-def solve_min_kl(model: Model, budgets: ArrayLike) -> ExpResult:
+def solve_min_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     """Minimize trajectory KL over clinically feasible policies on finite-KL support."""
     budget_arr = _validate_radius_inputs(model, budgets)
     support = finite_kl_subgraph(model)
@@ -702,12 +702,12 @@ def solve_min_kl(model: Model, budgets: ArrayLike) -> ExpResult:
         }
         if clinical_face.status == "infeasible":
             diagnostics["min_kl"] = float("inf")
-        return ExpResult(status=clinical_face.status, diagnostics=diagnostics)
+        return SolverResult(status=clinical_face.status, diagnostics=diagnostics)
     solved = _solve_kl_min_cone(face, budget_arr, tight_mask)
     diagnostics = _cone_diagnostics(solved, method="clarabel_min_kl")
     if solved.raw_status != cp.OPTIMAL or solved.conic is None:
         status = _CVXPY_STATUS_MAP.get(solved.raw_status, "failed")
-        return ExpResult(
+        return SolverResult(
             status="inaccurate" if status == "infeasible" else status,
             diagnostics=diagnostics,
         )
@@ -721,7 +721,7 @@ def solve_min_kl(model: Model, budgets: ArrayLike) -> ExpResult:
     return result
 
 
-def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
+def solve_saturation_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     """Minimize trajectory KL on the clinical LP optimal face (minimum saturation radius)."""
     budget_arr = _validate_radius_inputs(model, budgets)
     scales = _budget_scales(model.C, budget_arr)
@@ -738,7 +738,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
     )
     if not lp.success:
         if lp.status == 2:
-            return ExpResult(
+            return SolverResult(
                 status="infeasible",
                 diagnostics=dict(
                     method="lp_optimal_face",
@@ -746,7 +746,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
                     saturation_kl=float("inf"),
                 ),
             )
-        return ExpResult(
+        return SolverResult(
             status="inaccurate",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -776,7 +776,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
         abs(model.d0 @ value + limits @ prices - lp_reward),
     ]
     if not within_reference_tol(errors):
-        return ExpResult(
+        return SolverResult(
             status="inaccurate",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -788,7 +788,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
     support = finite_kl_subgraph(model)
     support_lp = _solve_support_lp(model, support, budget_arr)
     if support_lp.raw_status == cp.INFEASIBLE:
-        return ExpResult(
+        return SolverResult(
             status="no_finite_saturation",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -806,7 +806,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
         or not (support_lp.primal_ok and support_lp.dual_ok)
     ):
         status = _CVXPY_STATUS_MAP.get(support_lp.raw_status, "failed")
-        return ExpResult(
+        return SolverResult(
             status="inaccurate" if support_lp.raw_status == cp.OPTIMAL else status,
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -826,7 +826,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
     roundoff = 32 * np.finfo(float).eps * rc_scale
     ambiguous = (rc != 0) & (rc <= roundoff)
     if ambiguous[support.edges].any() or np.any(rc < -roundoff) or np.any(prices < 0):
-        return ExpResult(
+        return SolverResult(
             status="inaccurate",
             diagnostics=dict(method="lp_optimal_face", reason="ambiguous_lp_dual"),
         )
@@ -837,7 +837,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
         and np.any(mu_lp[~support.edges] > 0)
         and dual_reward_gap > 0
     ):
-        return ExpResult(
+        return SolverResult(
             status="no_finite_saturation",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -852,7 +852,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
             ),
         )
     if abs(reward_gap) > REFERENCE_TOL or abs(dual_reward_gap) > REFERENCE_TOL:
-        return ExpResult(
+        return SolverResult(
             status="inaccurate",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -865,7 +865,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
 
     face, tight_mask = optimal_face.graph, optimal_face.tight
     if face is None or tight_mask is None:
-        return ExpResult(
+        return SolverResult(
             status="inaccurate",
             diagnostics=dict(
                 method="lp_optimal_face",
@@ -909,7 +909,7 @@ def solve_saturation_kl(model: Model, budgets: ArrayLike) -> ExpResult:
     diagnostics["face_certificate"] = face_certificate
     if solved.raw_status != cp.OPTIMAL or solved.conic is None:
         status = _CVXPY_STATUS_MAP.get(solved.raw_status, "failed")
-        return ExpResult(
+        return SolverResult(
             status="inaccurate" if status == "infeasible" else status,
             diagnostics=diagnostics,
         )

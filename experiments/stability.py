@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from joblib import Parallel, delayed, parallel_config
+import pandas as pd
 import numpy as np
 from scipy.special import entr
 import typer
@@ -37,7 +38,6 @@ from .common import (
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
-    read_csv,
     read_model,
     require_undiscounted,
     run_config,
@@ -102,7 +102,9 @@ def _inner_diagnostics(
             if entropy
             else -trajectory_kl(model, solution.edge_occupancy)
         )
-        reward, *costs = point.variants["last"].returns
+        metrics = point.variants["last"]
+        reward = metrics["reward"]
+        costs = [metrics["cost1"], metrics["cost2"]]
         lagrangian = reward + used[:2] @ (limits[:2] - costs) + tau * bonus
         diagnostics.append(
             dict(
@@ -200,7 +202,7 @@ def run(
     opts: ModelOptions = ctx.obj
 
     if plot_only:
-        plot_spectrum(read_csv(out_dir / "spectrum.csv"), out_dir)
+        plot_spectrum(pd.read_csv(out_dir / "spectrum.csv"), out_dir)
         return
     require_undiscounted(opts.gamma)
     model = regularized.support_model(read_model(opts).model)
@@ -270,4 +272,4 @@ def run(
     write_csv(out_dir / "tail.csv", [summary for _, _, summary in runs])
     spectra = equilibrium_spectra(model, limits, clinical, ref, cases, iterations)
     write_csv(out_dir / "spectrum.csv", spectra)
-    plot_spectrum(read_csv(out_dir / "spectrum.csv"), out_dir)
+    plot_spectrum(pd.read_csv(out_dir / "spectrum.csv"), out_dir)

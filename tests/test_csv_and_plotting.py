@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.common import read_csv, read_trace, trace_frame, write_csv, write_trace
+from experiments.common import read_trace, trace_frame, write_csv, write_trace
 from experiments.pareto import check_monotonicity
 from icu_sepsis_cmdp.plotting import (
     plot_benchmark,
@@ -63,7 +63,7 @@ def test_trace_csv_roundtrip(tmp_path):
 def test_empty_csv_retains_header(tmp_path):
     path = tmp_path / "caps.csv"
     write_csv(path, pd.DataFrame(columns=["limited_states", "status"]))
-    frame = read_csv(path)
+    frame = pd.read_csv(path)
     assert list(frame.columns) == ["limited_states", "status"]
     assert frame.empty
 

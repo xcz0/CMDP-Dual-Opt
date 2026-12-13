@@ -19,7 +19,6 @@ from .common import (
     require_undiscounted,
     run_config,
     write_json,
-    write_npz,
 )
 
 
@@ -92,7 +91,7 @@ def run(
         )
     arrays.update(exp.certificate_arrays)
     arrays.update(witness_arrays)
-    write_npz(out_dir / "exp_reference.npz", arrays)
+    np.savez_compressed(out_dir / "exp_reference.npz", **arrays)
 
     print(f"EXP {exp.status} ({output})")
     if exp.status not in ("infeasible", "optimal") or lp.status not in (

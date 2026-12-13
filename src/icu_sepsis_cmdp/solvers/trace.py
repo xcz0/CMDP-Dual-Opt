@@ -1,7 +1,6 @@
 """Unified LP and EXP checkpoint expansion, dual certification, and trace helpers."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
 from time import perf_counter
 from typing import Any
 
@@ -59,7 +58,7 @@ TRACE_COLUMNS = (
     "diagnostic_s",
 )
 
-CheckpointHook = Callable[[Checkpoint, bool, list[dict[str, Any]]], None]
+CheckpointHook = Callable[[Checkpoint, list[dict[str, Any]]], None]
 
 
 def archive_label(method: str, variant: str) -> str:
@@ -67,70 +66,6 @@ def archive_label(method: str, variant: str) -> str:
     if variant not in VARIANT_SUFFIXES:
         raise ValueError(f"unknown iterate variant: {variant!r}")
     return method + VARIANT_SUFFIXES[variant]
-
-
-def checkpoint_rows(
-    record: Checkpoint,
-    *,
-    problem: str,
-    method: str,
-    limits: ArrayLike,
-    optimum: float,
-    dual_value: float,
-    bellman_residual: float,
-) -> list[dict[str, Any]]:
-    """Expand one solver checkpoint into 32-column trace rows across saved variants."""
-    if problem not in ("LP", "EXP"):
-        raise ValueError(f"unsupported problem type: {problem!r}")
-    limit_arr = np.asarray(limits, dtype=float)
-    lambda1, lambda2 = map(float, record.prices[:2])
-    common: dict[str, Any] = dict(
-        problem=problem,
-        method=method,
-        iteration=record.iteration,
-        updates=record.updates,
-        evaluations=record.evaluations,
-        **asdict(record.timing),
-        lambda1=lambda1,
-        lambda2=lambda2,
-        dual_lambda1=max(lambda1, 0.0),
-        dual_lambda2=max(lambda2, 0.0),
-        dual_value=dual_value,
-        dual_suboptimality=dual_value - optimum,
-        bellman_residual=bellman_residual,
-    )
-    if record.admm is not None:
-        common.update(asdict(record.admm))
-    if problem == "EXP":
-        tau = float(record.prices[2])
-        common.update(tau=tau, dual_tau=max(tau, 0.0))
-
-    expanded: list[dict[str, Any]] = []
-    for variant, metrics in record.variants.items():
-        reward, cost1, cost2 = map(float, metrics.returns)
-        costs = [cost1, cost2]
-        row: dict[str, Any] = dict(
-            common,
-            variant=variant,
-            reward=reward,
-            reward_error=reward - optimum,
-            duality_gap=dual_value - reward,
-            cost1=cost1,
-            cost2=cost2,
-            violation1=cost1 - float(limit_arr[0]),
-            violation2=cost2 - float(limit_arr[1]),
-        )
-        if problem == "EXP":
-            kl = metrics.trajectory_kl
-            if kl is None:
-                raise ValueError(
-                    "EXP checkpoint requires trajectory KL for each variant"
-                )
-            costs.append(kl)
-            row.update(trajectory_kl=kl, violation_kl=kl - float(limit_arr[2]))
-        row["feasible"] = bool(np.all(np.subtract(costs, limit_arr) <= FEASIBILITY_TOL))
-        expanded.append(row)
-    return expanded
 
 
 def verify_checkpoint_policy(
@@ -172,6 +107,9 @@ def certify_trace(
     """Evaluate fixed-price Bellman dual bounds at every checkpoint in a solver trace."""
     if problem not in ("LP", "EXP"):
         raise ValueError(f"unsupported problem type: {problem!r}")
+    if not result.trace:
+        return []
+    start = perf_counter()
     limit_arr = np.asarray(limits, dtype=float)
     warm_edges: IntArray | None = None
     warm_value: FloatArray | None = None
@@ -179,7 +117,14 @@ def certify_trace(
     bound_tol = 1e-9 if problem == "LP" else FEASIBILITY_TOL
 
     rows: list[dict[str, Any]] = []
-    extra_diagnostic_s = 0.0
+    price_fields = (
+        ("lambda1", "lambda2", "tau") if problem == "EXP" else ("lambda1", "lambda2")
+    )
+    cost_fields = (
+        ("cost1", "cost2", "trajectory_kl") if problem == "EXP" else ("cost1", "cost2")
+    )
+    violations = ("violation1", "violation2", "violation_kl")[: len(cost_fields)]
+    extra_diagnostic_s = perf_counter() - start
 
     for record in result.trace:
         tick = perf_counter()
@@ -194,30 +139,49 @@ def certify_trace(
             upper, warm_edges, residual = fixed_price_dual(
                 model, limit_arr, prices, warm_edges
             )
-        if upper < optimum - bound_tol:
+        if not np.isfinite(upper) or upper < optimum - bound_tol:
             raise ValueError(
-                f"{problem} {method}: Bellman bound {upper} below reference {optimum}"
+                f"{problem} {method}: invalid Bellman bound {upper} for reference {optimum}"
             )
 
-        expanded = checkpoint_rows(
-            record,
+        common = dict(
             problem=problem,
             method=method,
-            limits=limit_arr,
-            optimum=optimum,
+            iteration=record.iteration,
+            updates=record.updates,
+            evaluations=record.evaluations,
             dual_value=upper,
+            dual_suboptimality=upper - optimum,
             bellman_residual=residual,
+            **record.timing,
         )
+        for key, raw, certified in zip(
+            price_fields, record.prices, prices, strict=True
+        ):
+            common[key] = float(raw)
+            common[f"dual_{key}"] = float(certified)
+        expanded = []
+        for variant, metrics in record.variants.items():
+            excess = [metrics[key] for key in cost_fields] - limit_arr
+            expanded.append(
+                dict(
+                    common,
+                    variant=variant,
+                    **metrics,
+                    reward_error=metrics["reward"] - optimum,
+                    duality_gap=upper - metrics["reward"],
+                    feasible=bool(np.all(excess <= FEASIBILITY_TOL)),
+                    **dict(zip(violations, excess, strict=True)),
+                )
+            )
         if on_checkpoint is not None:
-            on_checkpoint(record, record is result.trace[-1], expanded)
+            on_checkpoint(record, expanded)
 
         extra_diagnostic_s += perf_counter() - tick
         if include_diagnostic_time:
             for row in expanded:
-                row["elapsed_s"] = float(row["elapsed_s"]) + extra_diagnostic_s
-                row["diagnostic_s"] = (
-                    float(row.get("diagnostic_s", 0.0)) + extra_diagnostic_s
-                )
+                row["elapsed_s"] += extra_diagnostic_s
+                row["diagnostic_s"] += extra_diagnostic_s
         rows.extend(expanded)
     return rows
 

@@ -19,21 +19,20 @@ from icu_sepsis_cmdp.analysis import (
 from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers.exp import ExpResult, REFERENCE_TOL
+from icu_sepsis_cmdp.solvers import SolverResult
+from icu_sepsis_cmdp.solvers.exp import REFERENCE_TOL
 
 from .common import (
     BudgetFactorOption,
     ModelOptions,
     PlotOnlyOption,
     nonnegative_float_list,
-    read_csv,
     read_json,
     read_model,
     require_undiscounted,
     run_config,
     write_csv,
     write_json,
-    write_npz,
 )
 
 DEFAULT_OUT_DIR = Path("results/kl_frontier")
@@ -67,7 +66,7 @@ TARGETS: tuple[tuple[int, int], tuple[int, int]] = ((187, 20), (648, 1))
 
 
 def _radii_certificate_arrays(
-    model: Model, min_res: ExpResult, sat_res: ExpResult
+    model: Model, min_res: SolverResult, sat_res: SolverResult
 ) -> dict[str, Any]:
     """Pack primal solutions and conic certificate arrays for both boundary radii."""
     arrays: dict[str, Any] = dict(
@@ -317,8 +316,8 @@ def run(
     opts: ModelOptions = ctx.obj
     if plot_only:
         plot_kl_frontier(
-            read_csv(out_dir / "frontier.csv"),
-            read_csv(out_dir / "state_profiles.csv", dtype=PROFILE_DTYPES),
+            pd.read_csv(out_dir / "frontier.csv"),
+            pd.read_csv(out_dir / "state_profiles.csv", dtype=PROFILE_DTYPES),
             read_json(out_dir / "summary.json"),
             out_dir,
         )
@@ -344,7 +343,7 @@ def run(
     write_csv(out_dir / "frontier.csv", frontier_df)
     write_csv(out_dir / "state_profiles.csv", profiles_df)
     write_csv(out_dir / "local_caps.csv", local_df)
-    write_npz(out_dir / "kl_radii.npz", radii_arrays)
+    np.savez_compressed(out_dir / "kl_radii.npz", **radii_arrays)
     write_json(
         out_dir / "summary.json",
         dict(

@@ -122,3 +122,5 @@
 | 计时环境与汇总口径 | `OPENBLAS_NUM_THREADS=1`；`clinical` 默认串行重复 `3` 次，各时间列（`init_s`、`core_s`、`diagnostic_s`、`elapsed_s`）独立取中位数 | `experiments/clinical.py` |
 
 **容差解释**：`feasible` 表示数值验收通过，不等同于精确数学可行。ADMM 残差停机、恢复策略预算验收与最优性验收为不同判据。独立中位数之和也不必等于总耗时中位数。
+
+`clinical` 和 `trajectory` 将求解器初始化记入 `init_s`，将算法更新记入 `core_s`。两者的 `diagnostic_s` 与 `elapsed_s` 均计入检查点后的 Bellman 认证（含有限 KL 支撑构造）和已保存策略的独立重评。#12 之前的 `trajectory` 轨迹只计求解器内部耗时。临床结构指标复用同一次独立重评。运行配置在 `benchmark.json` 中记录软件版本，确定性表格求解的 `random_seed` 为 `null`。

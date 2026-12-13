@@ -254,7 +254,7 @@ def test_npg_pd_exp_zero_price_matches_lp_npg(instance):
             )
             mu = evaluate(model, exp.trace[k].solutions[variant].policy).edge_occupancy
             assert_allclose(
-                row.variants[variant].trajectory_kl,
+                row.variants[variant]["trajectory_kl"],
                 trajectory_kl(model, mu),
                 atol=1e-13,
             )
@@ -310,19 +310,23 @@ def test_admm_final_checkpoint_matches_returned_policy(
     assert run.status == expected_status
     last = run.trace[-1]
     assert last.iteration == final_step
-    max_residual = max(last.admm.primal_residual, last.admm.dual_residual)
+    max_residual = max(
+        last.variants["last"]["primal_residual"], last.variants["last"]["dual_residual"]
+    )
     assert (max_residual <= tol) == (expected_status == "converged")
     solution = run.solutions["last"]
     ev = evaluate(one_step_model, solution.policy)
     assert_allclose(last.solutions["last"].policy, solution.policy)
     assert_allclose(last.solutions["last"].edge_occupancy, ev.edge_occupancy)
-    assert_allclose(last.variants["last"].returns, ev.returns)
+    assert_allclose(
+        [last.variants["last"][k] for k in ("reward", "cost1", "cost2")], ev.returns
+    )
     assert_allclose(solution.edge_occupancy, ev.edge_occupancy)
     if solver is exp_solvers.solve_admm:
         kl = trajectory_kl(one_step_model, ev.edge_occupancy)
-        assert last.variants["last"].trajectory_kl == pytest.approx(kl)
+        assert last.variants["last"]["trajectory_kl"] == pytest.approx(kl)
     else:
-        assert last.variants["last"].trajectory_kl is None
+        assert "trajectory_kl" not in last.variants["last"]
 
 
 @pytest.mark.parametrize("solver", [exp_solvers.solve_npg_pd, exp_solvers.solve_admm])

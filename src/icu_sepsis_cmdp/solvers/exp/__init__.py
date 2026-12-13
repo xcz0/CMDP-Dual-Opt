@@ -3,7 +3,6 @@
 from .common import (
     REFERENCE_TOL,
     ConicSolution,
-    ExpResult,
     policy_metrics,
     trajectory_budgets,
     within_reference_tol,
@@ -31,7 +30,6 @@ from .npg_pd import solve as solve_npg_pd
 __all__ = [
     "CLARABEL_RADIUS_OPTIONS",
     "ConicSolution",
-    "ExpResult",
     "FACE_INDICATOR_TOL",
     "REFERENCE_TOL",
     "certificates_within_tolerance",

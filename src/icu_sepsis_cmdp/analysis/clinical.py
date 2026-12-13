@@ -7,6 +7,7 @@ import numpy as np
 
 from .._types import ArrayLike, FloatArray
 from ..core import (
+    Evaluation,
     Model,
     evaluate,
     fixed_price_dual,
@@ -67,12 +68,12 @@ def solve_lp_budget_point(model: Model, budgets: ArrayLike) -> dict[str, Any]:
 def lp_policy_metrics(
     model: Model,
     policy: ArrayLike,
+    evaluated: Evaluation,
     ref: PolicySolution,
     budgets: ArrayLike,
 ) -> dict[str, Any]:
     """Compare a candidate policy against an optimal LP reference solution."""
     budget_arr = np.asarray(budgets, dtype=float)
-    evaluated = evaluate(model, policy)
     structure = policy_structure(model, evaluated.edge_occupancy)
     kl = visit_weighted_kl(model, ref.edge_occupancy, ref.policy, policy)
     j, c1, c2 = evaluated.returns
@@ -131,12 +132,14 @@ def verify_lp_reference(
         dual_value=upper,
         bellman_residual=residual,
     )
-    lp_summary = lp_policy_metrics(model, solution.policy, solution, budget_arr)
+    lp_summary = lp_policy_metrics(
+        model, solution.policy, evaluate(model, solution.policy), solution, budget_arr
+    )
     lp_summary.update(
         method="LP",
         variant="last",
         status=ref.status,
-        iterations=ref.diagnostics["primal_iterations"],
+        iteration=ref.diagnostics["primal_iterations"],
         evaluations=0,
         feasible=max(lp_summary["violation1"], lp_summary["violation2"])
         <= FEASIBILITY_TOL,

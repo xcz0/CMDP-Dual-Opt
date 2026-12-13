@@ -13,7 +13,7 @@ from ..core import (
     state_softmax,
     trajectory_kl,
 )
-from .base import Checkpoint, IterateMetrics, PolicySolution, RunTimer, SolverResult
+from .base import Checkpoint, iterate_metrics, PolicySolution, RunTimer, SolverResult
 
 _LP_ZERO_PRIOR_EPS = 1e-12
 
@@ -122,7 +122,7 @@ class PolicyRun:
         tick, core_s = self.timer.begin_diagnostic()
         if self.with_kl and path_kl is None:
             path_kl = trajectory_kl(self.model, evaluation.edge_occupancy)
-        variants = {"last": IterateMetrics(evaluation.returns, path_kl)}
+        variants = {"last": iterate_metrics(evaluation.returns, path_kl)}
         save = iteration in self.milestones
         solutions = (
             {"last": PolicySolution(self.policy, evaluation.edge_occupancy)}
@@ -142,7 +142,7 @@ class PolicyRun:
             for variant, occupancy in (("avg", average), ("tail", tail)):
                 returns = np.r_[self.model.r @ occupancy, self.model.C @ occupancy]
                 kl = trajectory_kl(self.model, occupancy) if self.with_kl else None
-                variants[variant] = IterateMetrics(returns, kl)
+                variants[variant] = iterate_metrics(returns, kl)
                 if save:
                     solutions[variant] = PolicySolution(
                         recover_policy(self.model, occupancy), occupancy

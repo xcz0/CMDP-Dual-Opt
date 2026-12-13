@@ -224,7 +224,7 @@ def test_normalized_prices_match_explicitly_scaled_model(solver, data):
         norm.budget_multipliers, raw.budget_multipliers / budgets, atol=1e-12
     )
     assert_allclose(
-        norm.trace[-1].variants["last"].returns[1:],
+        [norm.trace[-1].variants["last"][k] for k in ("cost1", "cost2")],
         model.C @ norm.solutions["last"].edge_occupancy,
         atol=1e-12,
     )
@@ -278,7 +278,9 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
     ev = evaluate(model, result.solutions["last"].policy)
     last = result.trace[-1]
     assert_allclose(result.solutions["last"].edge_occupancy, ev.edge_occupancy)
-    assert_allclose(last.variants["last"].returns, ev.returns)
+    assert_allclose(
+        [last.variants["last"][k] for k in ("reward", "cost1", "cost2")], ev.returns
+    )
 
     residuals = [
         result.diagnostics[key] for key in ("primal_residual", "dual_residual")

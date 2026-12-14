@@ -64,7 +64,6 @@ def run(
         "config": run_config(
             opts,
             out_dir=out_dir,
-            with_clarabel=True,
             budget_factor=budget_factor,
             kl_budget=kl_budget,
         ),

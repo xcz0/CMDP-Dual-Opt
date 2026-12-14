@@ -123,4 +123,6 @@
 
 精确 LP 将约束组装记入 `init_s`，原问题的 SciPy `linprog` 调用墙钟时间记入 `core_s`，独立对偶建模与求解、KKT 复算和策略恢复计入 `diagnostic_s`。精确 EXP 按 Clarabel 报告的求解耗时计算核心时间。
 
-`clinical` 和 `trajectory` 将求解器初始化记入 `init_s`，将算法更新记入 `core_s`。两者的 `diagnostic_s` 与 `elapsed_s` 均计入检查点后的 Bellman 认证（含有限 KL 支撑构造）和已保存策略的独立重评。临床结构指标复用同一次独立重评。运行配置在 `benchmark.json` 中记录软件版本，确定性表格求解的 `random_seed` 为 `null`。
+`clinical` 和 `trajectory` 将求解器初始化记入 `init_s`，将算法更新记入 `core_s`。两者的 `diagnostic_s` 与 `elapsed_s` 均计入检查点后的 Bellman 认证（含有限 KL 支撑构造）和已保存策略的独立重评。临床结构指标复用同一次独立重评。检查点计时按各次运行的同一迭代和策略变体对齐。临床基准的逐次 `elapsed_s` 测量整次求解与诊断的墙钟时间，轨迹中的 `elapsed_s` 则累计至相应检查点。运行配置记录软件版本和 `openblas_num_threads`。表格求解没有随机抽样。
+
+等评估对照、临床相图、轨迹对照和稳定性实验共用 `analysis/traces.py` 的尾窗。按问题与方法分别对 `last` 取最后 10% 的记录，数量向上取整。每项偏差为代价减预算，峰峰值为窗内最大值减最小值，最大正超额为最大值与零中的较大者。选取最高收益可行点时则考虑所有可用变体，收益相同时保留轨迹中先出现的记录。

@@ -178,7 +178,7 @@ def test_exact_inner_uses_preupdate_prices(sequential_model):
     m = sequential_model
     limits = np.array([0.85, 0.95, 0.1])
     ref = lp.solve_exact(m, limits[:2])
-    _, gaps, summary = run_case(
+    _, gaps = run_case(
         m,
         limits,
         ref.diagnostics["primal_objective"],
@@ -186,8 +186,7 @@ def test_exact_inner_uses_preupdate_prices(sequential_model):
         6,
         1,
     )
-    assert max(abs(r["inner_gap"]) for r in gaps[1:]) < 1e-10
-    assert summary["checkpoints"] == 1
+    assert gaps.inner_gap.iloc[1:].abs().max() < 1e-10
     assert len({c.method for c in settings(0.017)}) == len(settings(0.017))
 
 

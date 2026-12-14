@@ -1,9 +1,9 @@
 """State and action profiles."""
 
 from collections.abc import Sequence
-from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from .._types import ArrayLike
 from ..core import (
@@ -23,7 +23,7 @@ def mixing_state_profiles(
     sofa: ArrayLike,
     mean_bp: ArrayLike,
     lactate: ArrayLike,
-) -> list[dict[str, Any]]:
+) -> pd.DataFrame:
     """Extract physiological features, doses, and Q-values on active mixing edges."""
     solution = result.solutions.get("last")
     if solution is None or result.budget_multipliers is None:
@@ -42,30 +42,27 @@ def mixing_state_profiles(
     ev = evaluate(model, solution.policy)
     active = solution.edge_occupancy > OCCUPANCY_THRESHOLD
     counts = active_action_counts(model, solution.edge_occupancy)
-    rows: list[dict[str, Any]] = []
-    for edge in np.flatnonzero(active & (counts[model.edge_states] > 1)):
-        s, a = int(model.edge_states[edge]), int(model.edge_actions[edge])
-        iv, vp = action_levels(a)
-        qr = float(ev.reward_q[edge])
-        q1, q2 = (float(v) for v in ev.cost_q[:, edge])
-        rows.append(
-            dict(
-                state=s,
-                sofa=float(sofa_arr[s]),
-                mean_bp_z=float(mbp_arr[s]),
-                arterial_lactate_z=float(lactate_arr[s]),
-                action=a,
-                iv=int(iv),
-                vp=int(vp),
-                lp_prob=float(solution.policy[edge]),
-                expert_prob=float(model.reference_policy[edge]),
-                q_reward=qr,
-                q_sofa=q1,
-                q_dose=q2,
-                q_adjusted=float(qr - result.budget_multipliers @ [q1, q2]),
-            )
+    edges = active & (counts[model.edge_states] > 1)
+    states, actions = model.edge_states[edges], model.edge_actions[edges]
+    iv, vp = action_levels(actions)
+    reward, costs = ev.reward_q[edges], ev.cost_q[:, edges]
+    return pd.DataFrame(
+        dict(
+            state=states,
+            sofa=sofa_arr[states],
+            mean_bp_z=mbp_arr[states],
+            arterial_lactate_z=lactate_arr[states],
+            action=actions,
+            iv=iv,
+            vp=vp,
+            lp_prob=solution.policy[edges],
+            expert_prob=model.reference_policy[edges],
+            q_reward=reward,
+            q_sofa=costs[0],
+            q_dose=costs[1],
+            q_adjusted=reward - result.budget_multipliers @ costs,
         )
-    return rows
+    )
 
 
 def state_action_profiles(
@@ -76,24 +73,20 @@ def state_action_profiles(
     *,
     source: str,
     kl_budget: float | None = None,
-) -> list[dict[str, Any]]:
+) -> pd.DataFrame:
     """Extract full safe-action probabilities and state visits on focus states."""
-    policy_arr = np.asarray(policy, dtype=float)
-    rows: list[dict[str, Any]] = []
-    for s in states:
-        for edge in np.flatnonzero(model.edge_states == s):
-            a = int(model.edge_actions[edge])
-            iv, vp = action_levels(a)
-            rows.append(
-                dict(
-                    source=source,
-                    kl_budget=kl_budget,
-                    state=int(s),
-                    action=a,
-                    iv=int(iv),
-                    vp=int(vp),
-                    probability=float(policy_arr[edge]),
-                    visits=float(evaluation.state_occupancy[s]),
-                )
-            )
-    return rows
+    edges = np.isin(model.edge_states, states)
+    selected, actions = model.edge_states[edges], model.edge_actions[edges]
+    iv, vp = action_levels(actions)
+    return pd.DataFrame(
+        dict(
+            source=source,
+            kl_budget=np.nan if kl_budget is None else kl_budget,
+            state=selected,
+            action=actions,
+            iv=iv,
+            vp=vp,
+            probability=np.asarray(policy)[edges],
+            visits=evaluation.state_occupancy[selected],
+        )
+    )

@@ -19,10 +19,10 @@ from icu_sepsis_cmdp.analysis import (
     state_action_profiles,
     verify_lp_reference,
 )
+from icu_sepsis_cmdp.analysis.traces import window_summary
 from icu_sepsis_cmdp.core import evaluate, trajectory_kl
 from icu_sepsis_cmdp.solvers import (
     certify_trace,
-    final_window_summary,
     verify_checkpoint_policy,
 )
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
@@ -39,9 +39,9 @@ def test_lp_reference_baselines_and_trace_certification(instance):
     assert lp_summary["feasible"]
     assert lp_summary["extra_actions"] <= 2
 
-    baselines = {row["name"]: row for row in clinical_baselines(model)}
-    assert set(baselines) == {"Safe expert", "Safe uniform", "Reward optimum"}
-    assert baselines["Reward optimum"]["reward"] >= reference["reward"] - 1e-8
+    baselines = clinical_baselines(model).set_index("name")
+    assert set(baselines.index) == {"Safe expert", "Safe uniform", "Reward optimum"}
+    assert baselines.at["Reward optimum", "reward"] >= reference["reward"] - 1e-8
 
     point = solve_lp_budget_point(model, budgets)
     assert point["status"] == "optimal"
@@ -73,12 +73,17 @@ def test_lp_reference_baselines_and_trace_certification(instance):
     )
     assert metrics["flow_residual"] <= 1e-10
 
-    window = final_window_summary(certified, problem="LP", fraction=0.5)
+    window = window_summary(pd.DataFrame(certified), 0.5).loc[("LP", "NPG-PD")]
     assert window["checkpoints"] == 2
     last = [row for row in certified if row["variant"] == "last"][-2:]
     excess = [[r["violation1"], r["violation2"]] for r in last]
-    assert_allclose(window["max_excess"], np.maximum(0, np.max(excess, axis=0)))
-    assert_allclose(window["peak_to_peak"], np.ptp(excess, axis=0))
+    assert_allclose(
+        window[["sofa_max_excess", "dose_max_excess"]],
+        np.maximum(0, np.max(excess, axis=0)),
+    )
+    assert_allclose(
+        window[["sofa_peak_to_peak", "dose_peak_to_peak"]], np.ptp(excess, axis=0)
+    )
 
 
 @settings(max_examples=12)
@@ -113,8 +118,9 @@ def test_exp_trace_certification_and_window_summary(instance):
         verify_checkpoint_policy(
             model, run.last_solution.policy, last_row, problem="EXP"
         )
-        window = final_window_summary(rows, problem="EXP")
-        assert window["peak_to_peak"].shape == (3,)
+        window = window_summary(pd.DataFrame(rows)).loc[("EXP", name)]
+        assert window.kl_peak_to_peak == 0
+        assert window.kl_max_excess == max(0, last_row["violation_kl"])
 
 
 def test_mixing_profiles_and_chord_knee(one_step_model):
@@ -122,9 +128,9 @@ def test_mixing_profiles_and_chord_knee(one_step_model):
     profiles = mixing_state_profiles(
         one_step_model, res, sofa=[11.0, 5.0], mean_bp=[-0.5, 0.1], lactate=[1.2, -0.2]
     )
-    assert [row["action"] for row in profiles] == [0, 3, 15]
-    assert all(row["state"] == 0 for row in profiles)
-    assert_allclose([row["q_adjusted"] for row in profiles], profiles[0]["q_adjusted"])
+    assert profiles.action.tolist() == [0, 3, 15]
+    assert profiles.state.eq(0).all()
+    assert_allclose(profiles.q_adjusted, profiles.q_adjusted.iloc[0])
 
     # Concave piecewise curve with clear interior maximum chord offset at x = 2.
     curve = [
@@ -132,7 +138,7 @@ def test_mixing_profiles_and_chord_knee(one_step_model):
         {"status": "optimal", "kl_budget": 2.0, "trajectory_kl": 2.0, "reward": 0.85},
         {"status": "optimal", "kl_budget": 10.0, "trajectory_kl": 10.0, "reward": 0.90},
     ]
-    knee = chord_knee(curve)
+    knee = chord_knee(pd.DataFrame(curve))
     assert knee is not None
     assert knee["kl_budget"] == 2.0
     assert knee["neighbors"] == [0.0, 10.0]
@@ -158,7 +164,7 @@ def test_frontier_point_and_local_action_caps_inclusion(two_state_model):
     profiles = state_action_profiles(
         two_state_model, [0, 1], policy, ev, source="frontier", kl_budget=0.05
     )
-    caps = {(r["state"], r["action"]): r["probability"] for r in profiles}
+    caps = profiles.set_index(["state", "action"]).probability.to_dict()
     local = solve_local_action_caps(
         two_state_model,
         budgets,
@@ -253,3 +259,87 @@ def test_missing_last_solution_reports_status():
 
     with pytest.raises(ValueError, match="infeasible"):
         _ = SolverResult(status="infeasible").last_solution
+
+
+def test_mixed_windows_use_last_checkpoints_and_round_up():
+    lp = pd.DataFrame(
+        dict(
+            problem="LP",
+            method="A",
+            variant="last",
+            iteration=range(11),
+            violation1=np.arange(11) - 12,
+            violation2=np.arange(11) - 9,
+        )
+    )
+    exp = lp.iloc[:3].assign(problem="EXP", violation_kl=0.125)
+    trace = pd.concat(
+        [lp, exp, lp.assign(variant="avg", violation1=100)], ignore_index=True
+    )
+    stats = window_summary(trace)
+    a = stats.loc[("LP", "A")]
+    assert (a.first_iteration, a.checkpoints) == (9, 2)
+    assert (a.sofa_peak_to_peak, a.sofa_max_excess, a.dose_max_excess) == (1, 0, 1)
+    assert np.isnan(a.kl_max_excess)
+    b = stats.loc[("EXP", "A")]
+    assert (b.first_iteration, b.checkpoints, b.kl_max_excess) == (2, 1, 0.125)
+
+
+def test_matched_best_includes_average_and_preserves_ties():
+    from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
+
+    trace = pd.DataFrame(
+        dict(
+            problem="LP",
+            method="A",
+            variant=["last", "avg", "tail", "last"],
+            iteration=[0, 0, 0, 1],
+            evaluations=[1, 1, 1, 2],
+            feasible=[False, True, True, True],
+            reward=[1.0, 0.9, 0.9, 0.8],
+            lambda1=3.0,
+            lambda2=4.0,
+            violation1=0.0,
+            violation2=0.0,
+            duality_gap=0.1,
+        )
+    )
+    both = pd.concat(
+        [trace, trace.assign(method="B", feasible=False)], ignore_index=True
+    )
+    result = evaluation_summary(both, [0, 0], [1, 2]).set_index("method")
+    assert result.at["A", "best_variant"] == "avg"
+    assert result.at["A", "price_distance"] == 5
+    assert pd.isna(result.at["B", "best_reward"])
+    with pytest.raises(ValueError, match="evaluation grid"):
+        evaluation_summary(both.iloc[:-1], [0, 0], [1, 2])
+
+
+def test_first_race_pass_is_independent_of_endpoint():
+    from icu_sepsis_cmdp.analysis.traces import race_summary
+
+    trace = pd.DataFrame(
+        dict(
+            method="A",
+            variant=["avg", "last", "last", "last"],
+            iteration=[0, 0, 1, 2],
+            core_s=[0.0, 0.0, 2.0, 3.0],
+            elapsed_s=[0.0, 1.0, 3.0, 4.0],
+            feasible=[True, False, True, True],
+            duality_gap=[0.0, 0.0, -1e-8, -2e-8],
+            violation1=-1.0,
+            violation2=-1.0,
+            violation_kl=-1.0,
+            reward=1.0,
+            init_s=0.0,
+            diagnostic_s=0.0,
+        )
+    )
+    result = race_summary(pd.concat([trace, trace.assign(method="B", feasible=False)]))
+    assert not result.at["A", "accepted"]
+    assert (result.at["A", "first_iteration"], result.at["A", "first_core_s"]) == (
+        1,
+        2.0,
+    )
+    assert result.at["A", "max_excess"] == 0
+    assert pd.isna(result.at["B", "first_iteration"])

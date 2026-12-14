@@ -1,9 +1,7 @@
 """Compare exact and iterative solvers under two expected cumulative cost budgets."""
 
-import os
 import platform
-from collections import deque
-from collections.abc import Callable, Sequence
+from itertools import chain, product
 from math import lcm
 from pathlib import Path
 from time import perf_counter
@@ -15,51 +13,38 @@ import typer
 
 from icu_sepsis_cmdp.analysis import verify_lp_reference
 from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
-from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets, support_model
+from icu_sepsis_cmdp.core import Model, expert_budgets, support_model
 from icu_sepsis_cmdp.plotting import plot_benchmark
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
-    METRICS,
-    TIMING_FIELDS,
     SolverResult,
-    archive_label,
+    verify_checkpoint_policy,
 )
-from icu_sepsis_cmdp.solvers import lp as lp_solvers
+from icu_sepsis_cmdp.solvers import lp
 
 from .common import (
     BudgetFactorOption,
+    Method,
     ModelOptions,
     PlotOnlyOption,
     PositiveIntOption,
     read_json,
     read_model,
-    read_trace,
     run_benchmark_method,
     run_config,
-    trace_frame,
     write_benchmark,
-    write_csv,
     write_json,
-    write_trace,
 )
 
-ADMM_PENALTY_GRID = (
-    (1.0, 4.0),
-    (1.0, 0.25),
-    (1.6, 4.0),
-    (1.6, 0.25),
-    (1.0, 2.0),
-    (1.0, 0.5),
-)
+TIMES = ["init_s", "core_s", "diagnostic_s", "elapsed_s"]
+SUFFIX = {"last": "", "avg": " mean", "tail": " tail"}
 
 
-def _admm_penalty_scan(
-    model: Model, budgets: np.ndarray, limit: int
-) -> list[dict[str, Any]]:
-    """Run the supplemental six-point ADMM over-relaxation and penalty probe."""
-    rows: list[dict[str, Any]] = []
-    for alpha, rho in ADMM_PENALTY_GRID:
-        result = lp_solvers.solve_admm(
+def _admm_penalty_scan(model: Model, budgets: np.ndarray, limit: int) -> pd.DataFrame:
+    grid = [*product((1.0, 1.6), (4.0, 0.25)), (1.0, 2.0), (1.0, 0.5)]
+    rows = []
+    for alpha, rho in grid:
+        result = lp.solve_admm(
             model,
             budgets,
             max_iter=limit,
@@ -70,7 +55,6 @@ def _admm_penalty_scan(
         )
         last = result.trace[-1]
         metrics = last.variants["last"]
-        cost1, cost2 = metrics["cost1"], metrics["cost2"]
         rows.append(
             dict(
                 alpha=alpha,
@@ -79,84 +63,53 @@ def _admm_penalty_scan(
                 status=result.status,
                 primal_residual=metrics["primal_residual"],
                 dual_residual=metrics["dual_residual"],
-                violation1=float(cost1 - budgets[0]),
-                violation2=float(cost2 - budgets[1]),
+                violation1=metrics["cost1"] - budgets[0],
+                violation2=metrics["cost2"] - budgets[1],
             )
         )
-    return rows
+    return pd.DataFrame(rows)
+
+
+def _normalized_controls(*methods: Method) -> list[Method]:
+    return [
+        (
+            name + (" normalized" if normalize else ""),
+            solve,
+            dict(params, normalize=normalize),
+        )
+        for normalize, (name, solve, params) in product((False, True), methods)
+    ]
 
 
 def benchmark_methods(
-    *,
-    iterations: int,
-    inner_steps: int,
-    admm_iterations: int,
-) -> list[tuple[str, Callable[..., SolverResult], dict[str, Any]]]:
-    """Build the nine iterative LP solver configurations for the clinical benchmark."""
-    methods: list[tuple[str, Callable[..., SolverResult], dict[str, Any]]] = [
-        (
-            "PD-PG",
-            lp_solvers.solve_pd_pg,
-            dict(max_iter=min(600, iterations), eta=1.0, dual_step=0.02),
-        )
-    ]
+    iterations: int, inner_steps: int, admm_iterations: int
+) -> list[Method]:
+    """Compare policy updates at fixed milestones, followed by four ADMM controls."""
     milestones = sorted({k for k in (600, 3000, iterations) if k <= iterations})
-    for normalize in (False, True):
-        label = " normalized" if normalize else ""
-        methods.append(
-            (
-                "NPG-PD" + label,
-                lp_solvers.solve_npg_pd,
-                dict(
-                    max_iter=iterations,
-                    eta=0.5,
-                    dual_step=0.02,
-                    normalize=normalize,
-                    checkpoints=milestones,
-                ),
-            )
-        )
-        methods.append(
-            (
-                "ALM-NPG" + label,
-                lp_solvers.solve_alm_npg,
-                dict(
-                    max_iter=(iterations + inner_steps - 1) // inner_steps,
-                    eta=0.5,
-                    rho=0.2,
-                    inner_steps=inner_steps,
-                    normalize=normalize,
-                    checkpoints=sorted(
-                        {(k + inner_steps - 1) // inner_steps for k in milestones}
-                    ),
-                ),
-            )
-        )
+    outer = sorted({(k + inner_steps - 1) // inner_steps for k in milestones})
+    npg = dict(max_iter=iterations, checkpoints=milestones, eta=0.5, dual_step=0.02)
+    alm = dict(
+        max_iter=outer[-1], checkpoints=outer, eta=0.5, rho=0.2, inner_steps=inner_steps
+    )
+    pg = dict(max_iter=min(600, iterations), eta=1.0, dual_step=0.02)
+    methods: list[Method] = [("PD-PG", lp.solve_pd_pg, pg)]
+    methods += _normalized_controls(
+        ("NPG-PD", lp.solve_npg_pd, npg), ("ALM-NPG", lp.solve_alm_npg, alm)
+    )
     for label, rho, alpha, adaptive in (
         ("ADMM", 1.0, 1.0, False),
         ("ADMM relaxed", 1.0, 1.6, False),
         ("ADMM adaptive", 1.0, 1.6, True),
         ("ADMM rho=4", 4.0, 1.0, False),
     ):
-        methods.append(
-            (
-                label,
-                lp_solvers.solve_admm,
-                dict(
-                    max_iter=admm_iterations,
-                    rho=rho,
-                    tol=1e-9,
-                    alpha=alpha,
-                    adaptive=adaptive,
-                ),
-            )
+        params = dict(
+            max_iter=admm_iterations, rho=rho, tol=1e-9, alpha=alpha, adaptive=adaptive
         )
+        methods.append((label, lp.solve_admm, params))
     return methods
 
 
-def evaluation_methods(
-    budget: int, interval: int, inner_steps: int
-) -> list[tuple[str, Callable[..., SolverResult], dict[str, Any]]]:
+def evaluation_methods(budget: int, interval: int, inner_steps: int) -> list[Method]:
     """Schedule completed iterates at identical cumulative evaluation counts."""
     unit = lcm(2, inner_steps)
     steps = budget - 1
@@ -167,150 +120,90 @@ def evaluation_methods(
         )
     single = dict(max_iter=steps, log_every=interval)
     npg = dict(eta=0.5, dual_step=0.02)
-    methods: list[tuple[str, Callable[..., SolverResult], dict[str, Any]]] = [
-        ("PD-PG", lp_solvers.solve_pd_pg, dict(**single, eta=1.0, dual_step=0.02))
-    ]
-    for normalize in (False, True):
-        suffix = " normalized" if normalize else ""
-        methods.extend(
-            [
-                (
-                    "NPG-PD" + suffix,
-                    lp_solvers.solve_npg_pd,
-                    dict(**single, **npg, normalize=normalize),
-                ),
-                (
-                    "ALM-NPG" + suffix,
-                    lp_solvers.solve_alm_npg,
-                    dict(
-                        max_iter=steps // inner_steps,
-                        log_every=interval // inner_steps,
-                        eta=0.5,
-                        rho=0.2,
-                        inner_steps=inner_steps,
-                        normalize=normalize,
-                    ),
-                ),
-                (
-                    "Optimistic NPG-PD" + suffix,
-                    lp_solvers.solve_optimistic_npg_pd,
-                    dict(
-                        max_iter=steps // 2,
-                        log_every=interval // 2,
-                        **npg,
-                        normalize=normalize,
-                    ),
-                ),
-            ]
-        )
+    optimistic = dict(max_iter=steps // 2, log_every=interval // 2, **npg)
+    alm = dict(
+        max_iter=steps // inner_steps,
+        log_every=interval // inner_steps,
+        eta=0.5,
+        rho=0.2,
+        inner_steps=inner_steps,
+    )
+    pg = dict(single, eta=1.0, dual_step=0.02)
+    methods: list[Method] = [("PD-PG", lp.solve_pd_pg, pg)]
+    methods += _normalized_controls(
+        ("NPG-PD", lp.solve_npg_pd, single | npg),
+        ("ALM-NPG", lp.solve_alm_npg, alm),
+        ("Optimistic NPG-PD", lp.solve_optimistic_npg_pd, optimistic),
+    )
     for name, anneal in (("Fixed entropy NPG", False), ("Annealed entropy NPG", True)):
         methods.append(
             (
                 name,
-                lp_solvers.solve_regularized,
+                lp.solve_regularized,
                 dict(**single, **npg, tau=0.001, entropy=True, anneal=anneal),
             )
         )
     return methods
 
 
-def plateau_controls(
-    name: str,
-    solver: Callable[..., SolverResult],
-    params: dict[str, Any],
-    points: Sequence[dict[str, Any]],
-) -> list[tuple[str, Callable[..., SolverResult], dict[str, Any]]]:
-    """Vary step size by 0.5x and 2x only when normalized runs stall above 0.1 pp."""
+def plateau_controls(method: Method, points: pd.DataFrame) -> list[Method]:
+    """Vary step sizes only when a normalized run stalls above 0.1 pp."""
+    name, solver, params = method
     if name not in ("NPG-PD normalized", "ALM-NPG normalized"):
         return []
-    last = {
-        int(row["updates"]): row
-        for row in points
-        if row["method"] == name and row["variant"] == "last"
-    }
-    if 3000 not in last or 5000 not in last:
+    last = points.loc[points.variant == "last"].set_index("updates")
+    if not {3000, 5000}.issubset(last.index):
         return []
-    progress = abs(float(last[5000]["reward"]) - float(last[3000]["reward"]))
-    if float(last[5000]["abs_reward_error"]) <= 0.001 or progress >= 0.001:
+    progress = abs(last.at[5000, "reward"] - last.at[3000, "reward"])
+    if last.at[5000, "abs_reward_error"] <= 0.001 or progress >= 0.001:
         return []
-    controls: list[tuple[str, Callable[..., SolverResult], dict[str, Any]]] = []
-    for key in ("eta", "dual_step" if solver is lp_solvers.solve_npg_pd else "rho"):
-        for factor in (0.5, 2.0):
-            controls.append(
-                (
-                    f"{name} {key} x{factor}",
-                    solver,
-                    {**params, key: params[key] * factor},
-                )
-            )
-    return controls
+    keys = ("eta", "dual_step" if solver is lp.solve_npg_pd else "rho")
+    return [
+        (f"{name} {key} x{factor}", solver, {**params, key: params[key] * factor})
+        for key, factor in product(keys, (0.5, 2.0))
+    ]
 
 
 def _run_repeated(
-    model: Model,
-    budgets: np.ndarray,
-    ref: SolverResult,
-    name: str,
-    solver: Callable[..., SolverResult],
-    params: dict[str, Any],
-    repeats: int,
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, np.ndarray],
-    dict[str, Any],
-]:
-    traces: list[list[dict[str, Any]]] = []
-    summary: list[dict[str, Any]] = []
-    timings: list[dict[str, Any]] = []
-    policies: dict[str, np.ndarray] = {}
-    diagnostics: dict[str, Any] = {}
-
-    reference = ref.last_solution
-    optimum = float(model.reward @ reference.edge_occupancy)
-    for repeat in range(1, repeats + 1):
+    model: Model, budgets: np.ndarray, ref: SolverResult, method: Method, repeats: int
+) -> tuple[pd.DataFrame, pd.DataFrame, SolverResult, dict[str, Any]]:
+    """Retain the final deterministic run and median times at each checkpoint."""
+    name, _, params = method
+    optimum = float(model.reward @ ref.last_solution.edge_occupancy)
+    clocks, runs = [], []
+    keys = ["iteration", "variant"]
+    for _ in range(repeats):
         start = perf_counter()
-        result, trace, summary = run_benchmark_method(
+        result, rows, snapshots = run_benchmark_method(
             model,
             budgets,
             "LP",
-            name,
-            solver,
-            params,
+            method,
             optimum,
-            clinical_reference=reference,
+            clinical_reference=ref.last_solution,
         )
-        policies = {
-            archive_label(name, v): sol.policy for v, sol in result.solutions.items()
-        }
-        diagnostics = dict(
-            result.diagnostics,
-            **{key: trace[-1][key] for key in TIMING_FIELDS},
-            status=result.status,
-        )
-        diagnostics["elapsed_s"] = perf_counter() - start
-        traces.append(trace)
-        timings.append(diagnostics)
-        print(
-            f"{name} {repeat}/{repeats}: {diagnostics['status']}, "
-            f"{diagnostics['core_s']:.2f}s core",
-            flush=True,
-        )
+        wall = perf_counter() - start
+        runs.append({key: rows[-1][key] for key in TIMES} | dict(elapsed_s=wall))
+        trace = pd.DataFrame(rows).set_index(keys)
+        if clocks and not trace.index.equals(clocks[0].index):
+            raise ValueError(f"{name}: checkpoint grids differ across repeats")
+        clocks.append(trace[TIMES])
 
-    fields = list(TIMING_FIELDS)
-    frame = pd.concat([pd.DataFrame(run) for run in traces], ignore_index=True)
-    grouped = frame[["iteration", "variant", *fields]].groupby(["iteration", "variant"])
-    if not bool(grouped.size().eq(repeats).all()):
-        raise ValueError(f"{name}: checkpoint grids differ across repeats")
-    medians = pd.DataFrame(grouped.median()).to_dict("index")
-    for row in (*traces[-1], *summary):
-        row.update(medians[row["iteration"], row["variant"]])
-    audit = dict(
-        params=params,
-        runs=timings,
-        diagnostics=diagnostics | pd.DataFrame(timings)[fields].median().to_dict(),
+    trace[TIMES] = pd.concat(clocks).groupby(level=keys).median()
+    trace = trace.reset_index()
+    points = trace[
+        [*keys, "method", "updates", "evaluations", "feasible", *TIMES]
+    ].merge(pd.DataFrame(snapshots), on=keys)
+    diagnostics = result.diagnostics | pd.DataFrame(runs).median().to_dict()
+    print(
+        f"{name}: {result.status}, {diagnostics['core_s']:.2f}s median core", flush=True
     )
-    return traces[-1], summary, policies, audit
+    return (
+        trace,
+        points,
+        result,
+        dict(params=params, runs=runs, diagnostics=diagnostics, status=result.status),
+    )
 
 
 def _run_reference(
@@ -318,9 +211,6 @@ def _run_reference(
 ) -> tuple[SolverResult, dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """Time primal HiGHS separately from independent KKT/dual checks across repeats."""
     runs: list[dict[str, Any]] = []
-    ref: SolverResult | None = None
-    reference: dict[str, Any] = {}
-    lp_summary: dict[str, Any] = {}
 
     for _ in range(repeats):
         start = perf_counter()
@@ -330,16 +220,15 @@ def _run_reference(
         core_s = float(ref.diagnostics["primal_highs_s"])
         runs.append(
             dict(
-                ref.diagnostics,
+                **{k: v for k, v in ref.diagnostics.items() if k.endswith("_s")},
                 elapsed_s=elapsed,
                 init_s=init_s,
                 core_s=core_s,
                 diagnostic_s=elapsed - init_s - core_s,
             )
         )
-    assert ref is not None
-    ref.diagnostics.update(pd.DataFrame(runs).filter(regex="_s$").median().to_dict())
-    lp_summary.update({key: ref.diagnostics[key] for key in TIMING_FIELDS})
+    ref.diagnostics.update(pd.DataFrame(runs).median().to_dict())
+    lp_summary.update({key: ref.diagnostics[key] for key in TIMES})
     return ref, reference, lp_summary, runs
 
 
@@ -350,17 +239,12 @@ def _best_feasible_npg(
     npg_params: dict[str, dict[str, Any]],
 ) -> tuple[np.ndarray | None, dict[str, Any] | None]:
     """Replay the highest-reward feasible logged NPG checkpoint."""
-    if trace.empty or not npg_params:
-        return None, None
-    feasible = trace["feasible"]
-    candidates = trace.loc[trace["method"].isin(npg_params) & feasible]
+    candidates = trace.loc[trace.method.isin(npg_params) & trace.feasible]
     if candidates.empty:
         return None, None
     best = candidates.loc[candidates["reward"].idxmax()]
-    method = str(best["method"])
-    variant = str(best["variant"])
-    if variant not in ("last", "avg", "tail"):
-        raise ValueError(f"Unknown NPG variant {variant!r}")
+    method = best["method"]
+    variant = best["variant"]
     step = int(best["iteration"])
     params: dict[str, Any] = dict(
         npg_params[method],
@@ -368,23 +252,17 @@ def _best_feasible_npg(
         log_every=max(step, 1),
         checkpoints=(step,),
     )
-    result = lp_solvers.solve_npg_pd(model, budgets, **params)
+    result = lp.solve_npg_pd(model, budgets, **params)
     policy = (
         next(point for point in result.trace if point.iteration == step)
         .solutions[variant]
         .policy
     )
-    evaluation = evaluate(model, policy)
-    if float(
-        np.max(evaluation.cost_returns - budgets)
-    ) > FEASIBILITY_TOL or not np.allclose(
-        evaluation.returns, [float(best[key]) for key in METRICS], rtol=0, atol=1e-9
-    ):
-        raise ValueError(
-            "Reconstructed best feasible NPG policy disagrees with its checkpoint"
-        )
+    evaluation = verify_checkpoint_policy(model, policy, best.to_dict())
+    if np.max(evaluation.cost_returns - budgets) > FEASIBILITY_TOL:
+        raise ValueError("Reconstructed NPG policy violates a budget")
     return policy, dict(
-        algorithm=archive_label(method, variant),
+        algorithm=method + SUFFIX[variant],
         updates=step,
         reward=evaluation.reward_return,
         cost1=float(evaluation.cost_returns[0]),
@@ -438,7 +316,7 @@ def run(
         )
     if plot_only:
         metadata = read_json(out / "benchmark.json")
-        trace = read_trace(out / "trace.csv")
+        trace = pd.read_csv(out / "trace.csv")
         plot_benchmark(
             trace,
             metadata["reference"],
@@ -452,11 +330,7 @@ def run(
         if opts.gamma != 1:
             raise typer.BadParameter("The matched entropy controls require --gamma 1")
     else:
-        methods = benchmark_methods(
-            iterations=iterations,
-            inner_steps=inner_steps,
-            admm_iterations=admm_iterations,
-        )
+        methods = benchmark_methods(iterations, inner_steps, admm_iterations)
 
     start = perf_counter()
     loaded = read_model(opts)
@@ -465,10 +339,16 @@ def run(
     )
     load_s = perf_counter() - start
     budgets = expert_budgets(model, budget_factor)
+    out.mkdir(parents=True, exist_ok=True)
     if admm_penalty_scan:
-        write_csv(
-            out / "admm_penalty_probe.csv",
-            _admm_penalty_scan(model, budgets, admm_iterations),
+        _admm_penalty_scan(model, budgets, admm_iterations).to_csv(
+            out / "admm_penalty_probe.csv", index=False
+        )
+        write_json(
+            out / "admm_penalty_config.json",
+            run_config(
+                opts, budget_factor=budget_factor, admm_iterations=admm_iterations
+            ),
         )
         return
 
@@ -492,69 +372,61 @@ def run(
         model_load_s=load_s,
         model_matrix_s=loaded.matrix_s,
         platform=platform.platform(),
-        blas_threads=os.getenv("OPENBLAS_NUM_THREADS"),
         lp_diagnostics=ref.diagnostics,
         lp_runs=lp_runs,
         methods={},
     )
-    rows: list[dict[str, Any]] = []
-    if evaluation_budget is not None:
-        grid = sorted({*range(1, evaluation_budget + 1, log_every), evaluation_budget})
-        ref_prices = [reference["lambda1"], reference["lambda2"]]
-        matched_summary = []
-        for name, solver, params in methods:
-            trace, _, _, stats = _run_repeated(
-                model, budgets, ref, name, solver, params, repeats
-            )
-            audit["methods"][name] = stats
-            rows.extend(trace)
-            matched_summary.append(evaluation_summary(trace, ref_prices, grid))
-        write_trace(out / "trace.csv", rows)
-        write_csv(out / "summary.csv", matched_summary)
-        write_json(out / "benchmark.json", audit)
-        plot_benchmark(trace_frame(rows), reference, out, phase_only=True)
-        return
-
-    summary: list[dict[str, Any]] = [lp_summary]
-    npg_params: dict[str, dict[str, Any]] = {}
-    policies: dict[str, Any] = dict(
+    traces = []
+    structures = [pd.DataFrame([lp_summary])]
+    npg_params = {}
+    policies = dict(
         states=model.edge_states,
         actions=model.edge_actions,
         lp=ref.last_solution.policy,
     )
-    pending_methods = deque(methods)
-    while pending_methods:
-        name, solver, params = pending_methods.popleft()
-        params["log_every"] = (
-            admm_log_every if solver is lp_solvers.solve_admm else log_every
+    # Run supplementary controls only after all primary comparisons.
+    controls: list[Method] = []
+    for method in chain(methods, controls):
+        name, solver, params = method
+        if evaluation_budget is None:
+            params["log_every"] = (
+                admm_log_every if solver is lp.solve_admm else log_every
+            )
+        trace, points, result, stats = _run_repeated(
+            model, budgets, ref, method, repeats
         )
-        trace, points, saved, stats = _run_repeated(
-            model, budgets, ref, name, solver, params, repeats
-        )
-        rows.extend(trace)
-        summary.extend(points)
-        policies.update(saved)
-        if solver is lp_solvers.solve_npg_pd:
-            npg_params[name] = params
+        traces.append(trace)
         audit["methods"][name] = stats
+        if evaluation_budget is not None:
+            continue
+        structures.append(points)
+        policies.update(
+            {name + SUFFIX[v]: sol.policy for v, sol in result.solutions.items()}
+        )
+        if solver is lp.solve_npg_pd:
+            npg_params[name] = params
         if iterations == 5000:
-            pending_methods.extend(plateau_controls(name, solver, params, points))
+            controls.extend(plateau_controls(method, points))
 
-    trace_df = trace_frame(rows)
-    best, audit["best_feasible_npg"] = _best_feasible_npg(
-        model, budgets, trace_df, npg_params
-    )
-    if best is not None:
-        policies["best_feasible_npg"] = best
-
-    summary_df = pd.DataFrame(summary, columns=[*lp_summary, "updates"]).rename(
-        columns={"iteration": "iterations"}
-    )
-    summary_df["algorithm"] = [
-        archive_label(str(m), str(v))
-        for m, v in zip(summary_df["method"], summary_df["variant"], strict=True)
-    ]
-    summary_df = summary_df.drop(columns=["method", "variant"])
-    write_csv(out / "structure.csv", summary_df)
-    write_benchmark(out, trace_df, audit, policies)
-    plot_benchmark(trace_df, reference, out)
+    trace = pd.concat(traces, ignore_index=True)
+    if evaluation_budget is not None:
+        grid = sorted({*range(1, evaluation_budget + 1, log_every), evaluation_budget})
+        prices = [reference["lambda1"], reference["lambda2"]]
+        evaluation_summary(trace, prices, grid).to_csv(out / "summary.csv", index=False)
+        trace.to_csv(out / "trace.csv", index=False)
+        write_json(out / "benchmark.json", audit)
+    else:
+        best, audit["best_feasible_npg"] = _best_feasible_npg(
+            model, budgets, trace, npg_params
+        )
+        if best is not None:
+            policies["best_feasible_npg"] = best
+        summary = pd.concat(structures, ignore_index=True).rename(
+            columns={"iteration": "iterations"}
+        )
+        summary["algorithm"] = summary.pop("method") + summary.pop("variant").map(
+            SUFFIX
+        )
+        summary.to_csv(out / "structure.csv", index=False)
+        write_benchmark(out, trace, audit, policies)
+    plot_benchmark(trace, reference, out, phase_only=evaluation_budget is not None)

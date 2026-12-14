@@ -7,17 +7,14 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
+from ..analysis.traces import final_window
 from .theme import save, style
 from .traces import method_palette, ordered_trace, plot_deviations
 
 
 def _phase(rows: pd.DataFrame, ref: dict, out: Path) -> None:
     last = rows.loc[rows.variant == "last"]
-    by_method = last.groupby("method", sort=False)
-    tail = last.loc[
-        by_method.cumcount(ascending=False)
-        < 0.1 * by_method.iteration.transform("size")
-    ]
+    tail = final_window(rows)
     # Center the final window on the reference so distant endpoints stay visible.
     tail = tail.assign(
         lambda1=tail.lambda1 - ref["lambda1"], lambda2=tail.lambda2 - ref["lambda2"]

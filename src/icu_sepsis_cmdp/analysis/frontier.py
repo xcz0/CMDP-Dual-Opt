@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from .._types import ArrayLike, FloatArray
 from ..core import (
@@ -42,34 +43,31 @@ def frontier_policy_metrics(
     )
 
 
-def chord_knee(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """Locate maximum normalized vertical distance above the chord on optimal KL points."""
-    points: list[Mapping[str, Any]] = []
-    for row in rows:
-        if row["status"] == "optimal" and (
-            not points
-            or float(row["trajectory_kl"])
-            > float(points[-1]["trajectory_kl"]) + REFERENCE_TOL
-        ):
-            points.append(row)
-    if (
-        len(points) < 3
-        or float(points[-1]["reward"]) <= float(points[0]["reward"]) + REFERENCE_TOL
-    ):
+def chord_knee(rows: pd.DataFrame) -> dict[str, Any] | None:
+    """Locate the largest normalized chord offset among distinct achieved KLs."""
+    optimal = rows.loc[rows.status == "optimal"]
+    if len(optimal) < 3:
         return None
-
-    x = np.asarray([float(p["trajectory_kl"]) for p in points], dtype=float)
-    y = np.asarray([float(p["reward"]) for p in points], dtype=float)
+    # Compare with the last retained point, even across several tiny increments.
+    keep = []
+    previous = -np.inf
+    for i, kl in enumerate(optimal.trajectory_kl):
+        if kl > previous + REFERENCE_TOL:
+            keep.append(i)
+            previous = kl
+    points = optimal.iloc[keep]
+    x, y, budgets = points[["trajectory_kl", "reward", "kl_budget"]].to_numpy().T
+    if len(points) < 3 or y[-1] <= y[0] + REFERENCE_TOL:
+        return None
     offset = (y - y[0]) / (y[-1] - y[0]) - (x - x[0]) / (x[-1] - x[0])
     i = 1 + int(np.argmax(offset[1:-1]))
     if offset[i] <= REFERENCE_TOL:
         return None
-    left, center, right = points[i - 1], points[i], points[i + 1]
     return dict(
-        kl_budget=float(center["kl_budget"]),
+        kl_budget=budgets[i],
         trajectory_kl=float(x[i]),
         normalized_distance=float(offset[i] / np.sqrt(2.0)),
-        neighbors=[float(left["kl_budget"]), float(right["kl_budget"])],
+        neighbors=[budgets[i - 1], budgets[i + 1]],
         slope_left_pp_per_nat=float(100.0 * (y[i] - y[i - 1]) / (x[i] - x[i - 1])),
         slope_right_pp_per_nat=float(100.0 * (y[i + 1] - y[i]) / (x[i + 1] - x[i])),
     )
@@ -298,28 +296,24 @@ def solve_kl_radii(
 
 
 def check_kl_frontier(
-    rows: Sequence[dict[str, Any]],
-    min_kl: float,
-    sat_kl: float,
-    lp_reward: float,
+    rows: pd.DataFrame, min_kl: float, sat_kl: float, lp_reward: float
 ) -> None:
     """Check the ordered scan against both boundaries and record reward slopes."""
-    previous = None
-    for row in rows:
-        radius = row["kl_budget"]
-        if row["status"] == "infeasible":
-            if previous is not None or radius > min_kl + REFERENCE_TOL:
-                raise ValueError(f"Unexpected infeasibility at {radius} nat")
-            continue
-        if min(radius, row["trajectory_kl"]) < min_kl - REFERENCE_TOL:
-            raise ValueError(f"Frontier point at {radius} nat violates min_kl={min_kl}")
-        if radius >= sat_kl and abs(row["reward"] - lp_reward) > REFERENCE_TOL:
-            raise ValueError(f"Frontier point at {radius} nat violates sat_kl={sat_kl}")
-        if previous is not None:
-            gain = row["reward"] - previous["reward"]
-            if gain < -REFERENCE_TOL:
-                raise ValueError("Optimal survival decreased on KL relaxation")
-            row["gain_pp_per_budget_nat"] = (
-                100.0 * gain / (radius - previous["kl_budget"])
-            )
-        previous = row
+    infeasible = rows.status == "infeasible"
+    if (
+        infeasible
+        & ((~infeasible).cummax() | (rows.kl_budget > min_kl + REFERENCE_TOL))
+    ).any():
+        raise ValueError("Unexpected infeasibility on KL relaxation")
+    optimal = rows.loc[~infeasible]
+    if optimal.empty:
+        return
+    if (optimal[["kl_budget", "trajectory_kl"]] < min_kl - REFERENCE_TOL).any().any():
+        raise ValueError(f"Frontier violates min_kl={min_kl}")
+    plateau = optimal.loc[optimal.kl_budget >= sat_kl]
+    if (plateau.reward - lp_reward).abs().gt(REFERENCE_TOL).any():
+        raise ValueError(f"Frontier violates sat_kl={sat_kl}")
+    gain = optimal.reward.diff()
+    if gain.lt(-REFERENCE_TOL).any():
+        raise ValueError("Optimal survival decreased on KL relaxation")
+    rows["gain_pp_per_budget_nat"] = 100 * gain / optimal.kl_budget.diff()

@@ -209,7 +209,7 @@
 
 相同迭代设置下，增加 KL 约束会怎样改变末次策略的预算偏差与波动？　复现 [trajectory](reproduction.md#trajectory)
 
-在同一 90% 临床预算（EXP 叠加 1 nat KL 预算）下，并列对比 LP 与 EXP 各自的 NPG-PD（5,000 步，$\eta=0.5$，所有乘子步长 0.02）和 ADMM（$\rho=1, \alpha=1$，双残差容差 $10^{-9}$，上限 20,000 步）。精确参照分别为 HiGHS 的 **86.900965%** 和 Clarabel 的 **82.163057%**（`trajectory_benchmark/benchmark.json` · `trajectory_benchmark/trace.csv`）：
+在同一 90% 临床预算（EXP 叠加 1 nat KL 预算）下，并列对比 LP 与 EXP 各自的 NPG-PD（5,000 步，$\eta=0.5$，所有乘子步长 0.02）和 ADMM（$\rho=1, \alpha=1$，双残差容差 $10^{-9}$，上限 20,000 步）。精确参照分别为 HiGHS 的 **86.900965%** 和 Clarabel 的 **82.163057%**（`trajectory_benchmark/benchmark.json` · `trajectory_benchmark/trace.csv` · `trajectory_benchmark/tail.csv`）：
 
 | 问题与算法 | 策略版本 | 更新次数 | 模型存活率 | SOFA 偏差 | 剂量偏差 | KL 偏差 | 预算通过 |
 |---|---|---:|---:|---:|---:|---:|---|

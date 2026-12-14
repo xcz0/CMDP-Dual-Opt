@@ -56,7 +56,7 @@ def test_audit_sensitivity_and_reference(data_dir, tmp_path):
     [
         (
             "clinical",
-            "--iterations 10 --admm-iterations 20 --repeats 1",
+            "--iterations 10 --admm-iterations 20 --repeats 2",
             "convergence.png budget_deviations.png dual_phase.png duality_gap.png",
         ),
         (
@@ -67,6 +67,11 @@ def test_audit_sensitivity_and_reference(data_dir, tmp_path):
         (
             "trajectory",
             "--iterations 10 --admm-iterations 20 --kl-budget 0.05",
+            "multipliers.png budget_deviations.png duality_gap.png",
+        ),
+        (
+            "trajectory",
+            "--iterations 2 --admm-iterations 2 --budget-factor 1 --kl-budget 0",
             "multipliers.png budget_deviations.png duality_gap.png",
         ),
         (
@@ -82,6 +87,27 @@ def test_audit_sensitivity_and_reference(data_dir, tmp_path):
 def test_experiment_and_redraw(data_dir, tmp_path, command, options, figures):
     args = options.split()
     _run(command, data_dir, tmp_path, *args)
+    if command in {"clinical", "trajectory"}:
+        out = (
+            tmp_path / "equal_evaluations"
+            if "--evaluation-budget" in args
+            else tmp_path
+        )
+        trace_path = out / "trace.csv"
+        trace = pd.read_csv(trace_path)
+        assert not trace.duplicated(["problem", "method", "variant", "iteration"]).any()
+        trace.iloc[:, ::-1].to_csv(trace_path, index=False)
+        if "--repeats" in args and args[args.index("--repeats") + 1] == "2":
+            report = read_json(out / "benchmark.json")
+            for name, entry in report["methods"].items():
+                clocks = pd.DataFrame(entry["runs"])
+                assert len(clocks) == 2
+                assert set(clocks) == {"init_s", "core_s", "diagnostic_s", "elapsed_s"}
+                endpoint = trace.loc[trace.method == name].iloc[-1]
+                for k, median in clocks.median().items():
+                    assert entry["diagnostics"][k] == pytest.approx(median)
+                    if k != "elapsed_s":
+                        assert endpoint[k] == pytest.approx(median)
     if command == "exp-race":
         rows = pd.read_csv(tmp_path / "summary.csv")
         passed = (rows.max_excess <= 1e-8) & (rows.duality_gap.abs() <= 1e-8)

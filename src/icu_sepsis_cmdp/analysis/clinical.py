@@ -1,9 +1,10 @@
 """Clinical baselines and LP reference verification."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from .._types import ArrayLike, FloatArray
 from ..core import (
@@ -19,35 +20,33 @@ from ..solvers import (
     FEASIBILITY_TOL,
     PolicySolution,
     SolverResult,
-    final_window_summary,
 )
 from ..solvers import lp as lp_solvers
+from .traces import window_summary
 
 
 def clinical_baselines(
     model: Model, *, raw_metrics: FloatArray | None = None
-) -> list[dict[str, Any]]:
+) -> pd.DataFrame:
     """Evaluate raw/safe clinician, safe uniform, and unconstrained LP baselines."""
     unconstrained = lp_solvers.solve_exact(model, budgets=None, verify_dual=False)
     if unconstrained.status != "optimal" or "last" not in unconstrained.solutions:
         raise RuntimeError(f"Unconstrained LP failed: {unconstrained.diagnostics}")
-    pairs: list[tuple[str, FloatArray]] = []
+    values = {}
     if raw_metrics is not None:
-        pairs.append(("Raw expert", raw_metrics))
-    pairs.extend(
-        [
-            ("Safe expert", evaluate(model, model.reference_policy).returns),
-            ("Safe uniform", evaluate(model, uniform_policy(model)).returns),
-            (
-                "Reward optimum",
-                evaluate(model, unconstrained.last_solution.policy).returns,
-            ),
-        ]
+        values["Raw expert"] = raw_metrics
+    values["Safe expert"] = evaluate(model, model.reference_policy).returns
+    values["Safe uniform"] = evaluate(model, uniform_policy(model)).returns
+    values["Reward optimum"] = evaluate(
+        model, unconstrained.last_solution.policy
+    ).returns
+    return (
+        pd.DataFrame.from_dict(
+            values, orient="index", columns=["reward", "cost1", "cost2"]
+        )
+        .rename_axis("name")
+        .reset_index()
     )
-    return [
-        dict(name=name, reward=float(j[0]), cost1=float(j[1]), cost2=float(j[2]))
-        for name, j in pairs
-    ]
 
 
 def solve_lp_budget_point(model: Model, budgets: ArrayLike) -> dict[str, Any]:
@@ -161,38 +160,47 @@ def verify_lp_reference(
 
 
 def evaluation_summary(
-    rows: Sequence[Mapping[str, Any]],
-    reference_prices: ArrayLike,
-    grid: Sequence[int],
-) -> dict[str, Any]:
-    """Summarize one certified run on the requested policy-evaluation grid."""
-    last = [row for row in rows if row["variant"] == "last"]
-    if [row["evaluations"] for row in last] != list(grid):
+    trace: pd.DataFrame, reference_prices: ArrayLike, grid: Sequence[int]
+) -> pd.DataFrame:
+    """Compare endpoints on the same grid and best feasible points across variants."""
+    last = trace.loc[trace.variant == "last"]
+    counts = last.groupby("method", sort=False).evaluations
+    if not counts.agg(list).map(lambda steps: steps == list(grid)).all():
         raise ValueError("Solver checkpoints disagree with the shared evaluation grid")
-    final = last[-1]
-    tail = final_window_summary(rows, problem="LP")
-    prices = np.array([final["lambda1"], final["lambda2"]])
-    best = max(
-        (row for row in rows if row["feasible"]),
-        key=lambda row: row["reward"],
-        default=None,
+    final = last.drop_duplicates("method", keep="last").set_index("method")
+    prices = final[["lambda1", "lambda2"]].to_numpy()
+    summary = final[
+        [
+            "evaluations",
+            "iteration",
+            "reward",
+            "lambda1",
+            "lambda2",
+            "violation1",
+            "violation2",
+            "feasible",
+        ]
+    ].assign(
+        price_distance=np.linalg.norm(prices - np.asarray(reference_prices), axis=1)
     )
-    return dict(
-        method=final["method"],
-        evaluations=final["evaluations"],
-        iteration=final["iteration"],
-        reward=final["reward"],
-        lambda1=prices[0],
-        lambda2=prices[1],
-        price_distance=float(np.linalg.norm(prices - np.asarray(reference_prices))),
-        violation1=final["violation1"],
-        violation2=final["violation2"],
-        feasible=final["feasible"],
-        tail_checkpoints=tail["checkpoints"],
-        ptp1=tail["peak_to_peak"][0],
-        ptp2=tail["peak_to_peak"][1],
-        best_variant=best["variant"] if best else None,
-        best_evaluations=best["evaluations"] if best else None,
-        best_reward=best["reward"] if best else None,
-        best_duality_gap=best["duality_gap"] if best else None,
+    tail = (
+        window_summary(trace)
+        .droplevel("problem")
+        .rename(
+            columns={
+                "checkpoints": "tail_checkpoints",
+                "sofa_peak_to_peak": "ptp1",
+                "dose_peak_to_peak": "ptp2",
+            }
+        )
+    )
+    feasible = trace.loc[trace.feasible]
+    best = feasible.loc[feasible.groupby("method").reward.idxmax()].set_index("method")
+    certificate = best[["variant", "evaluations", "reward", "duality_gap"]].add_prefix(
+        "best_"
+    )
+    return (
+        summary.join(tail[["tail_checkpoints", "ptp1", "ptp2"]])
+        .join(certificate)
+        .reset_index()
     )

@@ -4,10 +4,10 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
-from joblib import Parallel, delayed, parallel_config
 import numpy as np
 import pandas as pd
 import typer
+from joblib import Parallel, delayed, parallel_config
 
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
 from icu_sepsis_cmdp.core import Model
@@ -19,26 +19,16 @@ from .common import (
     PositiveIntOption,
     read_model,
     run_config,
-    write_csv,
     write_json,
 )
 
-GridPoint = tuple[float, float, float, float]
-PARETO_COLUMNS = (
-    "factor1",
-    "factor2",
-    "d1",
-    "d2",
-    "status",
-    "reward",
-    "lambda1",
-    "lambda2",
-)
 
-
-def _solve_point(model: Model, point: GridPoint) -> dict[str, Any]:
-    f1, f2, d1, d2 = point
-    return dict(factor1=f1, factor2=f2, **solve_lp_budget_point(model, [d1, d2]))
+def _solve_point(
+    model: Model, costs: np.ndarray, f1: float, f2: float
+) -> dict[str, Any]:
+    return dict(
+        factor1=f1, factor2=f2, **solve_lp_budget_point(model, costs * [f1, f2])
+    )
 
 
 def check_monotonicity(frame: pd.DataFrame) -> None:
@@ -77,25 +67,21 @@ def run(
     loaded = read_model(opts, with_audit=True)
     model = loaded.model
     baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
-    expert = next(x for x in baselines if x["name"] == "Safe expert")
-    factors = np.arange(6, 13) / 10.0
-    points: list[GridPoint] = [
-        (float(f), float(g), float(f * expert["cost1"]), float(g * expert["cost2"]))
-        for f, g in product(factors, repeat=2)
-    ]
-    worker_count = min(jobs, len(points))
+    costs = (
+        baselines.set_index("name").loc["Safe expert", ["cost1", "cost2"]].to_numpy()
+    )
+    factors = np.arange(6, 13) / 10
     with parallel_config(backend="loky", inner_max_num_threads=1):
-        parallel_rows = Parallel(n_jobs=worker_count)(
-            delayed(_solve_point)(model, point) for point in points
+        rows = Parallel(n_jobs=min(jobs, len(factors) ** 2))(
+            delayed(_solve_point)(model, costs, f, g)
+            for f, g in product(factors, repeat=2)
         )
-    pareto_df = pd.DataFrame(parallel_rows, columns=PARETO_COLUMNS).sort_values(
-        ["d1", "d2"], ignore_index=True
-    )
-    baselines_df = pd.DataFrame(baselines)
-    check_monotonicity(pareto_df)
-    write_csv(path, pareto_df)
-    write_csv(base_path, baselines_df)
+    grid = pd.DataFrame(rows)
+    check_monotonicity(grid)
     write_json(
-        out_dir / "pareto_config.json", run_config(opts, out_dir=out_dir, jobs=jobs)
+        out_dir / "pareto_config.json",
+        run_config(opts, out_dir=out_dir, jobs=jobs, factors=factors),
     )
-    plot_pareto(pareto_df, baselines_df, out_dir)
+    grid.to_csv(path, index=False)
+    baselines.to_csv(base_path, index=False)
+    plot_pareto(grid, baselines, out_dir)

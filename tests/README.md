@@ -28,8 +28,8 @@ HYPOTHESIS_PROFILE=ci uv run python -m pytest -q
 | [KL 半径](test_kl_radii.py) | 最小可行与饱和半径的次序、最优面退化、预算缩放、近并列收益、不可达支撑和证书不确定性 |
 | [指数锥投影](test_exp_projection.py) | Moreau 分解、极端射线、幂等性、正齐次性与非扩张性 |
 | [二阶法](test_exp_second_order.py)、[机制分析](test_stability.py) | Hessian、活跃集、零温度混合、镜面更新与局部谱的有限差分复核 |
-| [分析与轨迹](test_analysis_and_trace.py) | 原单位对偶界、各检查点单次认证、奇偶步尾平均、尾窗统计、实际评估次数、Pareto 单调性、局部限幅 |
+| [分析与轨迹](test_analysis_and_trace.py) | 原单位对偶界、各检查点单次认证、奇偶步尾平均、分组尾窗、首次与末点验收、并列最优可行点、实际评估次数、Pareto 单调性、局部限幅 |
 | [绘图数据](test_plotting.py) | 检查重复检查点会报错，验证不同策略变体的曲线保留各自的原始值和更新顺序 |
-| [实验冒烟](test_experiments_cli.py) | 运行 9 个子命令。对 6 个出图命令及等评估模式，删除全部预期图片后用不存在的数据目录执行 `--plot-only`，核查当次产物能独立重绘 |
+| [实验冒烟](test_experiments_cli.py) | 运行 9 个子命令，检查逐次计时中位数、零半径和调整列顺序后的重绘。对 6 个出图命令及等评估模式，删除全部预期图片后用不存在的数据目录执行 `--plot-only`，核查当次产物能独立重绘 |
 
 随机 ADMM 实例达到步数上限时核查终止步和残差，收敛时再与精确解比较。两种情况都重评返回策略。使用官方表比较不同实现时，见[跨版本复核](../docs/reproduction.md#跨版本复核)。

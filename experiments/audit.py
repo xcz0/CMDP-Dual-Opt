@@ -2,17 +2,16 @@
 
 from pathlib import Path
 
+import pandas as pd
 import typer
 
 from icu_sepsis_cmdp.analysis import clinical_baselines, solve_lp_budget_point
-from icu_sepsis_cmdp.core import evaluate
 
 from .common import (
     BudgetFactorOption,
     ModelOptions,
     read_model,
     run_config,
-    write_csv,
     write_json,
 )
 
@@ -29,13 +28,13 @@ def run(
     loaded = read_model(opts, with_audit=True)
     model = loaded.model
     baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
-    expert_costs = evaluate(model, model.reference_policy).cost_returns
+    expert_costs = (
+        baselines.set_index("name").loc["Safe expert", ["cost1", "cost2"]].to_numpy()
+    )
     scan = [
         dict(factor=factor, **solve_lp_budget_point(model, factor * expert_costs))
         for factor in PROBE_FACTORS
     ]
-    write_csv(out_dir / "baselines.csv", baselines)
-    write_csv(out_dir / "budget_probe.csv", scan)
     write_json(
         out_dir / "audit.json",
         {
@@ -45,3 +44,5 @@ def run(
             "main_budgets": budget_factor * expert_costs,
         },
     )
+    baselines.to_csv(out_dir / "baselines.csv", index=False)
+    pd.DataFrame(scan).to_csv(out_dir / "budget_probe.csv", index=False)

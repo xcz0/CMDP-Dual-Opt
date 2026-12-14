@@ -65,7 +65,7 @@ uv run python -m experiments clinical --evaluation-budget 5001 --repeats 1
 | 模式 | 默认目录 | 主要产物 |
 |---|---|---|
 | 常规基准 | `results/` | `benchmark.json`、`trace.csv`、`structure.csv`、`policies.npz`，以及收敛、预算偏差、乘子相图和对偶间隙四张图 |
-| 罚参数扫描 | `results/` | `admm_penalty_probe.csv` |
+| 罚参数扫描 | `results/` | `admm_penalty_probe.csv`、`admm_penalty_config.json` |
 | 等评估次数 | `results/equal_evaluations/` | `benchmark.json`、`trace.csv`、`summary.csv`、`dual_phase.png` |
 
 常规基准和等评估模式都会生成 `dual_phase.png`。[报告中的相图](results.md#3-等评估次数的末次策略与对偶相图)来自等评估模式，该模式会在指定的输出目录下追加 `equal_evaluations/`。初始化计一次评估，`--evaluation-budget` 减一和 `--log-every` 均须为 2 与 `--inner-steps` 的正公倍数。
@@ -92,7 +92,7 @@ uv run python -m experiments sensitivity
 
 ### trajectory
 
-比较 LP 与 EXP 的末次迭代、尾窗偏差及价格。在 `results/trajectory_benchmark/` 查看 `benchmark.json`、`trace.csv`、`policies.npz`，以及预算偏差、对偶间隙和乘子三张图。
+比较 LP 与 EXP 的末次迭代、尾窗偏差及价格。在 `results/trajectory_benchmark/` 查看 `benchmark.json`、`trace.csv`、`tail.csv`、`policies.npz`，以及预算偏差、对偶间隙和乘子三张图。
 
 ```bash
 uv run python -m experiments trajectory
@@ -184,7 +184,7 @@ print("EXP survival:", exp_eval.reward_return, "prices:", exp.budget_multipliers
 
 ### Python 接口迁移
 
-旧版脚本需要同步修改 `Model` 的构造参数、属性访问和 `dataclasses.replace` 的关键字参数。命令行选项和产物字段保持原名。各数组的维度和单位见[字段对照表](assumptions_and_defaults.md#二数据编码与符号映射)。
+旧版脚本需要同步修改 `Model` 的构造参数、属性访问和 `dataclasses.replace` 的关键字参数。命令行选项保持原名。各数组的维度和单位见[字段对照表](assumptions_and_defaults.md#二数据编码与符号映射)。
 
 | 旧字段 | 新字段 |
 |---|---|
@@ -203,6 +203,21 @@ from icu_sepsis_cmdp.core import fixed_price_dual
 dual = fixed_price_dual(model, budgets, lp.budget_multipliers)
 print(dual.objective, dual.bellman_residual)
 warm = fixed_price_dual(model, budgets, lp.budget_multipliers, edges=dual.greedy_edges)
+```
+
+### 实验表格迁移
+
+`clinical_baselines`、`mixing_state_profiles` 和 `state_action_profiles` 直接返回 DataFrame。`chord_knee` 和 `check_kl_frontier` 接收按半径排序的 DataFrame。`experiments.frontier.scan` 一次返回前沿表、状态画像表、局部限幅表、摘要和半径证书数组。初始半径和预算比例见 `summary.json` 的 `config.radii` 和 `config.budget_factor`。
+
+轨迹对照的终点与尾窗不再重复写入 JSON，可用下列代码从本次运行的表格提取。解析零半径或不可行的 EXP 没有迭代行，状态见 `benchmark.json`。
+
+```python
+import pandas as pd
+from icu_sepsis_cmdp.analysis.traces import window_summary
+
+trace = pd.read_csv("results/trajectory_benchmark/trace.csv")
+endpoints = trace.groupby(["problem", "method", "variant"]).tail(1)
+tail = window_summary(trace)  # 与 tail.csv 一致
 ```
 
 ## 跨版本复核

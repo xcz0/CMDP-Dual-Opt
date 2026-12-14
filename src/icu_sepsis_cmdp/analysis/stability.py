@@ -52,16 +52,12 @@ def settings(matched_tau: float) -> list[Setting]:
             keys.append("kl_step")
         if tau:
             keys.append("tau")
-        for key in keys:
-            for factor in (0.5, 2.0):
-                cases.append(
-                    replace(
-                        base,
-                        sweep=key,
-                        factor=factor,
-                        **{key: factor * getattr(base, key)},
-                    )
-                )
+        cases.extend(
+            replace(
+                base, sweep=key, factor=factor, **{key: factor * getattr(base, key)}
+            )
+            for key, factor in product(keys, (0.5, 2.0))
+        )
     return cases
 
 

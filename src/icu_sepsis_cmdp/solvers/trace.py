@@ -1,6 +1,6 @@
 """Unified LP and EXP checkpoint expansion, dual certification, and trace helpers."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from time import perf_counter
 from typing import Any
 
@@ -20,52 +20,7 @@ from .base import Checkpoint, SolverResult
 
 FEASIBILITY_TOL = 1e-8
 METRICS = ("reward", "cost1", "cost2")
-TIMING_FIELDS = ("init_s", "core_s", "diagnostic_s", "elapsed_s")
-VARIANT_SUFFIXES: dict[str, str] = {"last": "", "avg": " mean", "tail": " tail"}
-
-TRACE_COLUMNS = (
-    "problem",
-    "method",
-    "variant",
-    "iteration",
-    "updates",
-    "evaluations",
-    "reward",
-    "reward_error",
-    "cost1",
-    "cost2",
-    "trajectory_kl",
-    "violation1",
-    "violation2",
-    "violation_kl",
-    "feasible",
-    "lambda1",
-    "lambda2",
-    "tau",
-    "dual_lambda1",
-    "dual_lambda2",
-    "dual_tau",
-    "dual_value",
-    "duality_gap",
-    "dual_suboptimality",
-    "bellman_residual",
-    "rho",
-    "primal_residual",
-    "dual_residual",
-    "elapsed_s",
-    "init_s",
-    "core_s",
-    "diagnostic_s",
-)
-
 CheckpointHook = Callable[[Checkpoint, list[dict[str, Any]]], None]
-
-
-def archive_label(method: str, variant: str) -> str:
-    """Format a solver method and iterate variant into the archive/table label."""
-    if variant not in VARIANT_SUFFIXES:
-        raise ValueError(f"unknown iterate variant: {variant!r}")
-    return method + VARIANT_SUFFIXES[variant]
 
 
 def verify_checkpoint_policy(
@@ -218,28 +173,3 @@ def certify_trace(
                 row["diagnostic_s"] += extra_diagnostic_s
         rows.extend(expanded)
     return rows
-
-
-def final_window_summary(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    problem: str,
-    fraction: float = 0.1,
-) -> dict[str, Any]:
-    """Summarize budget excess and oscillation over the trailing last-iterate window."""
-    if not np.isfinite(fraction) or not 0 < fraction <= 1:
-        raise ValueError("fraction must lie in (0, 1]")
-    last = [r for r in rows if r["variant"] == "last"]
-    if not last:
-        raise ValueError("trace contains no last-iterate rows")
-    tail = last[-max(1, int(np.ceil(len(last) * fraction))) :]
-    fields = ["violation1", "violation2"] + (
-        ["violation_kl"] if problem == "EXP" else []
-    )
-    deviations = np.asarray([[float(r[k]) for k in fields] for r in tail], dtype=float)
-    return {
-        "first_iteration": int(tail[0]["iteration"]),
-        "checkpoints": len(tail),
-        "max_excess": np.maximum(0.0, deviations.max(axis=0)),
-        "peak_to_peak": np.ptp(deviations, axis=0),
-    }

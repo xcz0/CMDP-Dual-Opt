@@ -46,6 +46,8 @@ def plot_exp_benchmark(rows: pd.DataFrame, references: dict, out: Path) -> None:
     )
     save(gap.figure, out / "duality_gap.png")
 
+    if "tau" not in last:
+        last["tau"] = float("nan")
     prices = trace_grid(
         last,
         {

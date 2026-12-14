@@ -1,24 +1,24 @@
 """Benchmark five EXP solvers against a common last-policy certificate."""
 
-import os
 from functools import partial
 from pathlib import Path
 from time import perf_counter
-from typing import Annotated, Any
+from typing import Annotated
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 import typer
 
+from icu_sepsis_cmdp.analysis.traces import race_summary
 from icu_sepsis_cmdp.core import Model, expert_budgets
 from icu_sepsis_cmdp.plotting import plot_exp_race
 from icu_sepsis_cmdp.solvers import (
     Checkpoint,
-    iterate_metrics,
     SolverResult,
     certify_trace,
+    exp,
+    iterate_metrics,
 )
-from icu_sepsis_cmdp.solvers import exp
 
 from .common import (
     BudgetFactorOption,
@@ -28,9 +28,7 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    write_csv,
     write_json,
-    write_trace,
 )
 
 DEFAULT_OUT_DIR = Path("results/exp_race")
@@ -65,77 +63,46 @@ def _cone_checkpoint(result: SolverResult, wall: float) -> None:
     )
 
 
-def _measure(
-    model: Model,
-    limits: np.ndarray,
-    method: str,
-    result: SolverResult,
-    wall: float,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    if method == "Clarabel":
-        _cone_checkpoint(result, wall)
-    summary: dict[str, Any] = dict(
-        radius=float(limits[2]),
-        method=method,
-        status=result.status,
-        accepted=False,
-        first_iteration=None,
-        first_core_s=np.nan,
-        first_elapsed_s=np.nan,
-        duality_gap=np.nan,
-        max_excess=np.nan,
-        iterations=result.diagnostics.get("iterations"),
-        elapsed_s=wall,
-        core_s=result.diagnostics.get("solve_time_s"),
-    )
-    # The reference reward is filled after all methods finish this radius. Its
-    # value is not used to compute the independent bound or to decide acceptance.
-    rows = certify_trace(
-        model,
-        result,
-        problem="EXP",
-        method=method,
-        limits=limits,
-        optimum=np.nan,
-        include_diagnostic_time=True,
-    )
-    last_rows = [row for row in rows if row["variant"] == "last"]
-    if last_rows:
-        last = last_rows[-1]
-        summary.update(
-            iterations=last["iteration"],
-            **{
-                k: last[k]
-                for k in (
-                    "reward",
-                    "violation1",
-                    "violation2",
-                    "violation_kl",
-                    "duality_gap",
-                    "init_s",
-                    "core_s",
-                    "diagnostic_s",
-                    "elapsed_s",
-                )
-            },
-        )
-        summary["max_excess"] = max(
-            0.0, last["violation1"], last["violation2"], last["violation_kl"]
-        )
-        passing = [
-            r
-            for r in last_rows
-            if r["feasible"] and abs(r["duality_gap"]) <= exp.REFERENCE_TOL
-        ]
-        summary["accepted"] = bool(passing and passing[-1] is last)
-        if passing:
-            first = passing[0]
-            summary.update(
-                first_iteration=first["iteration"],
-                first_core_s=first["core_s"],
-                first_elapsed_s=first["elapsed_s"],
+def _race(
+    model: Model, budgets: np.ndarray, radius: float, methods
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Run sequentially. Only compute reference errors after independent acceptance."""
+    limits = np.r_[budgets, radius]
+    rows, statuses = [], []
+    for method, solver in methods:
+        start = perf_counter()
+        result = solver(model, budgets, kl_budget=radius)
+        wall = perf_counter() - start
+        if method == "Clarabel":
+            _cone_checkpoint(result, wall)
+        status = dict(method=method, status=result.status, radius=radius)
+        if not result.trace:
+            status.update(
+                iterations=result.diagnostics.get("iterations"),
+                elapsed_s=wall,
+                core_s=result.diagnostics.get("solve_time_s"),
             )
-    return summary, rows
+        statuses.append(status)
+        rows.extend(
+            certify_trace(
+                model,
+                result,
+                problem="EXP",
+                method=method,
+                limits=limits,
+                optimum=np.nan,
+                include_diagnostic_time=True,
+            )
+        )
+    trace = pd.DataFrame(rows)
+    info = pd.DataFrame(statuses).set_index("method")
+    summary = race_summary(trace).combine_first(info).reindex(info.index).reset_index()
+    summary["accepted"] = summary.accepted.eq(True)
+    accepted = summary.loc[summary.accepted, "reward"]
+    if not accepted.empty:
+        trace["reward_error"] = trace.reward - accepted.iloc[0]
+        trace["dual_suboptimality"] = trace.dual_value - accepted.iloc[0]
+    return trace, summary
 
 
 def run(
@@ -162,48 +129,29 @@ def run(
         raise typer.BadParameter("benchmark radii must be finite and positive")
     model = read_model(opts).model
     budgets = expert_budgets(model, budget_factor)
-    summaries: list[dict[str, Any]] = []
+    methods = (
+        ("Clarabel", exp.solve_exact),
+        ("L-BFGS-B", partial(exp.solve_dual_second_order, method="lbfgsb")),
+        ("Newton", partial(exp.solve_dual_second_order, method="newton")),
+        ("NPG-PD", partial(exp.solve_npg_pd, max_iter=iterations, log_every=log_every)),
+        (
+            "ADMM",
+            partial(exp.solve_admm, max_iter=admm_iterations, log_every=log_every),
+        ),
+    )
+    summaries = []
     for radius in selected:
-        limits = np.r_[budgets, radius]
-        traces: list[dict[str, Any]] = []
-        endpoints: list[dict[str, Any]] = []
-        for method, solver in (
-            ("Clarabel", exp.solve_exact),
-            ("L-BFGS-B", partial(exp.solve_dual_second_order, method="lbfgsb")),
-            ("Newton", partial(exp.solve_dual_second_order, method="newton")),
-            (
-                "NPG-PD",
-                partial(exp.solve_npg_pd, max_iter=iterations, log_every=log_every),
-            ),
-            (
-                "ADMM",
-                partial(exp.solve_admm, max_iter=admm_iterations, log_every=log_every),
-            ),
-        ):
-            start = perf_counter()
-            result = solver(model, budgets, kl_budget=radius)
-            end, rows = _measure(model, limits, method, result, perf_counter() - start)
-            endpoints.append(end)
-            traces.extend(rows)
-            print(
-                f"{radius:g} nat {method}: {end['status']}, accepted={end['accepted']}",
-                flush=True,
-            )
-        reference = next((end["reward"] for end in endpoints if end["accepted"]), None)
-        if reference is not None:
-            for row in traces:
-                row.update(
-                    reward_error=row["reward"] - reference,
-                    dual_suboptimality=row["dual_value"] - reference,
-                )
-        write_trace(out_dir / f"radius_{radius!s}" / "trace.csv", traces)
-        summaries.extend(endpoints)
-        write_csv(out_dir / "summary.csv", summaries)
+        trace, summary = _race(model, budgets, radius, methods)
+        folder = out_dir / f"radius_{radius}"
+        folder.mkdir(parents=True, exist_ok=True)
+        trace.to_csv(folder / "trace.csv", index=False)
+        summaries.append(summary)
+    combined = pd.concat(summaries, ignore_index=True)
+    combined.to_csv(out_dir / "summary.csv", index=False)
     write_json(
         out_dir / "benchmark.json",
         run_config(
             opts,
-            with_clarabel=True,
             out_dir=out_dir,
             budget_factor=budget_factor,
             iterations=iterations,
@@ -212,7 +160,6 @@ def run(
             radii=selected,
             clinical_budgets=budgets,
             tolerance=exp.REFERENCE_TOL,
-            openblas_num_threads=os.getenv("OPENBLAS_NUM_THREADS"),
         ),
     )
-    plot_exp_race(pd.read_csv(out_dir / "summary.csv"), out_dir)
+    plot_exp_race(combined, out_dir)

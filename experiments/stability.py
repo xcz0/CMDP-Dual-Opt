@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -12,6 +12,7 @@ from scipy.special import entr
 
 from icu_sepsis_cmdp._types import FloatArray
 from icu_sepsis_cmdp.analysis.stability import Setting, equilibrium_spectra, settings
+from icu_sepsis_cmdp.analysis.traces import TAIL_FRACTION, window_summary
 from icu_sepsis_cmdp.core import (
     Model,
     evaluate,
@@ -27,7 +28,6 @@ from icu_sepsis_cmdp.solvers import (
     SolverResult,
     certify_trace,
     exp,
-    final_window_summary,
     lp,
 )
 from icu_sepsis_cmdp.solvers.exp.certificates import refine_prices
@@ -42,13 +42,10 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    write_csv,
     write_json,
-    write_trace,
 )
 
 DEFAULT_OUT_DIR = Path("results/stability")
-TAIL_FRACTION = 0.1
 
 
 class RunOptions(TypedDict):
@@ -57,9 +54,6 @@ class RunOptions(TypedDict):
     checkpoints: range
     eta: float
     dual_step: float
-
-
-type CaseResult = tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]
 
 
 def _inner_diagnostics(
@@ -135,7 +129,7 @@ def run_case(
     case: Setting,
     iterations: int,
     log_every: int,
-) -> CaseResult:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     checkpoints = range(0, iterations + 1, log_every)
     common = RunOptions(
         max_iter=iterations,
@@ -171,26 +165,9 @@ def run_case(
         limits=limits if problem == "EXP" else limits[:2],
         optimum=optimum,
     )
-    diagnostics = _inner_diagnostics(model, limits, case, result)
-    tail = final_window_summary(rows, problem=problem, fraction=TAIL_FRACTION)
-    last = next(r for r in reversed(rows) if r["variant"] == "last")
-    summary = dict(
-        method=case.method,
-        **asdict(case),
-        first_iteration=tail["first_iteration"],
-        checkpoints=tail["checkpoints"],
-        reward=last["reward"],
-        feasible=last["feasible"],
-        final_inner_gap=diagnostics[-1]["inner_gap"],
+    return pd.DataFrame(rows), pd.DataFrame(
+        _inner_diagnostics(model, limits, case, result)
     )
-    for idx, name in enumerate(("sofa", "dose", "kl")[: len(tail["max_excess"])]):
-        summary[f"{name}_peak_to_peak"] = tail["peak_to_peak"][idx]
-        summary[f"{name}_max_excess"] = tail["max_excess"][idx]
-    print(
-        f"{case.method}: dose peak-to-peak {summary['dose_peak_to_peak']:.4g}",
-        flush=True,
-    )
-    return rows, diagnostics, summary
 
 
 def run(
@@ -238,11 +215,11 @@ def run(
         evaluate(model, sol.last_solution.policy).reward_return
         for sol in (clinical, ref)
     ]
+    parameters = [dict(method=c.method, **asdict(c)) for c in cases]
     write_json(
         out_dir / "config.json",
         run_config(
             opts,
-            with_clarabel=True,
             out_dir=out_dir,
             budgets=limits,
             budget_factor=budget_factor,
@@ -258,7 +235,7 @@ def run(
             lp_prices=clinical.budget_multipliers,
             exp_prices=ref.budget_multipliers,
             reference_rewards=rewards,
-            settings=[asdict(c) for c in cases],
+            settings=parameters,
         ),
     )
     with parallel_config(backend="loky", inner_max_num_threads=1):
@@ -268,13 +245,24 @@ def run(
             )
             for c in cases
         )
-    runs = cast(list[CaseResult], results)
-    write_trace(out_dir / "trace.csv", [r for rows, _, _ in runs for r in rows])
-    write_csv(
-        out_dir / "mechanisms.csv",
-        [r for _, diagnostics, _ in runs for r in diagnostics],
+    traces, diagnostics = zip(*results)
+    trace = pd.concat(traces, ignore_index=True)
+    mechanisms = pd.concat(diagnostics, ignore_index=True)
+    final = trace.loc[trace.variant == "last"].drop_duplicates("method", keep="last")
+    gaps = mechanisms.drop_duplicates("method", keep="last").rename(
+        columns={"inner_gap": "final_inner_gap"}
     )
-    write_csv(out_dir / "tail.csv", [summary for _, _, summary in runs])
-    spectra = equilibrium_spectra(model, limits, clinical, ref, cases, iterations)
-    write_csv(out_dir / "spectrum.csv", spectra)
-    plot_spectrum(pd.read_csv(out_dir / "spectrum.csv"), out_dir)
+    tail = (
+        pd.DataFrame(parameters)
+        .merge(window_summary(trace).reset_index(), on="method")
+        .merge(final[["method", "reward", "feasible"]], on="method")
+        .merge(gaps[["method", "final_inner_gap"]], on="method")
+    )
+    trace.to_csv(out_dir / "trace.csv", index=False)
+    mechanisms.to_csv(out_dir / "mechanisms.csv", index=False)
+    tail.to_csv(out_dir / "tail.csv", index=False)
+    spectra = pd.DataFrame(
+        equilibrium_spectra(model, limits, clinical, ref, cases, iterations)
+    )
+    spectra.to_csv(out_dir / "spectrum.csv", index=False)
+    plot_spectrum(spectra, out_dir)

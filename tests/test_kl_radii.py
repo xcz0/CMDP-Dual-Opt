@@ -1,6 +1,7 @@
 """Analytic, edge-case, and property-based tests for exact KL feasible & saturation radii."""
 
 import numpy as np
+import pandas as pd
 import pytest
 from hypothesis import given, settings
 from numpy.testing import assert_allclose
@@ -435,6 +436,8 @@ def test_frontier_rejects_decreasing_reward_and_infeasible_relaxation():
     first = dict(status="optimal", kl_budget=0.5, trajectory_kl=0.5, reward=0.8)
     second = dict(status="optimal", kl_budget=1, trajectory_kl=1, reward=0.7)
     with pytest.raises(ValueError, match="decreased"):
-        check_kl_frontier([first, second], 0.1, 2, 0.9)
+        check_kl_frontier(pd.DataFrame([first, second]), 0.1, 2, 0.9)
     with pytest.raises(ValueError, match="infeasibility"):
-        check_kl_frontier([first, dict(status="infeasible", kl_budget=1)], 0.1, 2, 0.9)
+        check_kl_frontier(
+            pd.DataFrame([first, dict(status="infeasible", kl_budget=1)]), 0.1, 2, 0.9
+        )

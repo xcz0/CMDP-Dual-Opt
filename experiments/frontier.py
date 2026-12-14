@@ -1,6 +1,6 @@
 """Scan the trajectory KL frontier and price two state-specific action limits."""
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -31,7 +31,6 @@ from .common import (
     read_model,
     require_undiscounted,
     run_config,
-    write_csv,
     write_json,
 )
 
@@ -52,16 +51,6 @@ RADII: tuple[float, ...] = (
     10.0,
     12.0,
 )
-PROFILE_DTYPES: dict[Hashable, str] = {
-    "source": "string",
-    "kl_budget": "float64",
-    "state": "int64",
-    "action": "int64",
-    "iv": "int64",
-    "vp": "int64",
-    "probability": "float64",
-    "visits": "float64",
-}
 TARGETS: tuple[tuple[int, int], tuple[int, int]] = ((187, 20), (648, 1))
 
 
@@ -85,19 +74,13 @@ def _radii_certificate_arrays(
     return arrays
 
 
-def _scan_with_certificates(
+def scan(
     model: Model,
     radii: Sequence[float] = RADII,
     targets: Sequence[tuple[int, int]] = TARGETS,
     *,
     budget_factor: float = 0.9,
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, Any],
-    dict[str, Any],
-]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any], dict[str, Any]]:
     """Run exact KL boundary radii, two-pass frontier scan, and local action-cap LPs."""
     states = [s for s, _ in targets]
     if (
@@ -149,12 +132,12 @@ def _scan_with_certificates(
         # No finite scan radius can take the LP shortcut.
         plateau_policy, plateau_eval = lp_policy, lp_eval
 
-    profiles = state_action_profiles(
-        model, states, model.reference_policy, doctor, source="safe_doctor"
-    )
-    profiles += state_action_profiles(
-        model, states, lp_policy, lp_eval, source="clinical_lp"
-    )
+    profiles = [
+        state_action_profiles(
+            model, states, model.reference_policy, doctor, source="safe_doctor"
+        ),
+        state_action_profiles(model, states, lp_policy, lp_eval, source="clinical_lp"),
+    ]
 
     def evaluate_radius(radius: float) -> dict[str, Any]:
         row, policy, ev = solve_kl_frontier_point(
@@ -167,53 +150,47 @@ def _scan_with_certificates(
             doctor_reward=doctor_reward,
         )
         if policy is not None and ev is not None:
-            profiles.extend(
+            profiles.append(
                 state_action_profiles(
                     model, states, policy, ev, source="frontier", kl_budget=radius
                 )
             )
         return row
 
-    rows = [evaluate_radius(r) for r in sorted(grid)]
+    rows = pd.DataFrame([evaluate_radius(r) for r in sorted(grid)])
     coarse = chord_knee(rows)
     if coarse is not None:
-        for neighbor in coarse["neighbors"]:
-            radius = 0.5 * (float(neighbor) + float(coarse["kl_budget"]))
-            if radius not in grid:
-                rows.append(evaluate_radius(radius))
-        rows.sort(key=lambda row: float(row["kl_budget"]))
-
+        midpoints = {(n + coarse["kl_budget"]) / 2 for n in coarse["neighbors"]}
+        extra = [evaluate_radius(r) for r in sorted(midpoints - grid)]
+        rows = pd.concat([rows, pd.DataFrame(extra)], ignore_index=True).sort_values(
+            "kl_budget"
+        )
     check_kl_frontier(rows, min_kl, sat_kl, lp_reward)
-
-    one_nat = next(row for row in rows if float(row["kl_budget"]) == 1.0)
-    local: list[dict[str, Any]] = []
-    if one_nat["status"] == "optimal":
-        caps_at_one_nat = {
-            (int(r["state"]), int(r["action"])): float(r["probability"])
-            for r in profiles
-            if r["source"] == "frontier" and r["kl_budget"] == 1.0
-        }
-        local = solve_local_action_caps(
-            model,
-            budgets,
-            targets,
-            caps_at_one_nat,
-            doctor_reward=doctor_reward,
-            lp_reward=lp_reward,
-            exp_reward=float(one_nat["reward"]),
+    actions = pd.concat(profiles, ignore_index=True).sort_values(
+        ["kl_budget", "source", "state", "action"], na_position="first"
+    )
+    one_nat = rows.set_index("kl_budget").loc[1.0]
+    local = pd.DataFrame(columns=["limited_states", "status"])
+    if one_nat.status == "optimal":
+        caps = (
+            actions.loc[actions.kl_budget == 1]
+            .set_index(["state", "action"])
+            .probability
+        )
+        local = pd.DataFrame(
+            solve_local_action_caps(
+                model,
+                budgets,
+                targets,
+                caps.to_dict(),
+                doctor_reward=doctor_reward,
+                lp_reward=lp_reward,
+                exp_reward=one_nat.reward,
+            )
         )
 
-    # An LP can use zero-prior edges when the safety threshold is zero.
     if np.isposinf(lp_kl):
         lp_metrics["trajectory_kl"] = None
-    profiles.sort(
-        key=lambda r: (
-            float(r["kl_budget"]) if r["kl_budget"] is not None else -1.0,
-            str(r["source"]),
-            int(r["state"]),
-            int(r["action"]),
-        )
-    )
     summary: dict[str, Any] = dict(
         safe_pairs=model.n_edges,
         clinical_budgets=budgets,
@@ -226,26 +203,7 @@ def _scan_with_certificates(
         knee_refined=chord_knee(rows),
         one_nat_status=one_nat["status"],
     )
-    return rows, profiles, local, summary, radii_arrays
-
-
-def scan(
-    model: Model,
-    radii: Sequence[float] = RADII,
-    targets: Sequence[tuple[int, int]] = TARGETS,
-    *,
-    budget_factor: float = 0.9,
-) -> tuple[
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, Any],
-]:
-    """Run the two-pass trajectory-KL frontier scan and local action-cap LPs."""
-    rows, profiles, local, summary, _ = _scan_with_certificates(
-        model, radii=radii, targets=targets, budget_factor=budget_factor
-    )
-    return rows, profiles, local, summary
+    return rows, actions, local, summary, radii_arrays
 
 
 def run(
@@ -274,7 +232,7 @@ def run(
     if plot_only:
         plot_kl_frontier(
             pd.read_csv(out_dir / "frontier.csv"),
-            pd.read_csv(out_dir / "state_profiles.csv", dtype=PROFILE_DTYPES),
+            pd.read_csv(out_dir / "state_profiles.csv"),
             read_json(out_dir / "summary.json"),
             out_dir,
         )
@@ -284,40 +242,31 @@ def run(
     resolved_radii: Sequence[float] = RADII if radii is None else tuple(radii)
     targets = (target_a, target_b)
 
-    rows, profiles, local, summary, radii_arrays = _scan_with_certificates(
+    rows, profiles, local, summary, radii_arrays = scan(
         read_model(opts).model,
         radii=resolved_radii,
         targets=targets,
         budget_factor=budget_factor,
     )
-    frontier_df = pd.DataFrame(rows)
-    profiles_df = pd.DataFrame(profiles, columns=list(PROFILE_DTYPES)).astype(
-        PROFILE_DTYPES
-    )
-    local_df = pd.DataFrame(
-        local, columns=None if local else ["limited_states", "status"]
-    )
-    write_csv(out_dir / "frontier.csv", frontier_df)
-    write_csv(out_dir / "state_profiles.csv", profiles_df)
-    write_csv(out_dir / "local_caps.csv", local_df)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows.to_csv(out_dir / "frontier.csv", index=False)
+    profiles.to_csv(out_dir / "state_profiles.csv", index=False)
+    local.to_csv(out_dir / "local_caps.csv", index=False)
     np.savez_compressed(out_dir / "kl_radii.npz", **radii_arrays)
     write_json(
         out_dir / "summary.json",
         dict(
             config=run_config(
                 opts,
-                with_clarabel=True,
                 out_dir=out_dir,
                 budget_factor=budget_factor,
                 radii=resolved_radii,
                 targets=targets,
             ),
-            budget_factor=budget_factor,
-            initial_radii=list(resolved_radii),
             **summary,
         ),
     )
-    plot_kl_frontier(frontier_df, profiles_df, summary, out_dir)
+    plot_kl_frontier(rows, profiles, summary, out_dir)
     print(
         f"Trajectory KL frontier: {len(rows)} radii, {len(local)} local LPs ({out_dir})"
     )

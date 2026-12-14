@@ -58,25 +58,25 @@ flowchart LR
 
 ## 实验产物
 
-`experiments/__main__.py` 注册 Typer 子命令，`common.py` 管理共用参数、计时与序列化。`solvers/trace.py` 在每个检查点认证一次价格，按策略变体展开长表。`plotting/` 直接读取实验传入的表格和摘要。`traces.py` 按迭代顺序整理检查点，拒绝重复记录，为 LP 和 EXP 提供共用的分面绘图和预算偏差绘图函数。`theme.py` 只设置 Seaborn 样式、保存 PNG 和关闭画布。其余数据整理与标注放在对应的实验绘图文件中。
+`experiments/__main__.py` 注册 Typer 子命令，`common.py` 管理共用参数、计时与序列化。`solvers/trace.py` 在每个检查点认证一次价格，按策略变体展开长表。`analysis/traces.py` 按问题和方法选取末次策略尾窗，汇总各项预算偏差，并在单个半径内分别提取竞速首次通过点和末点。`plotting/` 直接读取实验传入的表格和摘要。`traces.py` 按迭代顺序整理检查点，拒绝重复记录，为 LP 和 EXP 提供共用的分面绘图和预算偏差绘图函数。`theme.py` 只设置 Seaborn 样式、保存 PNG 和关闭画布。其余数据整理与标注放在对应的实验绘图文件中。
 
 ### 统一轨迹
 
-- **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/equal_evaluations/trace.csv`、`results/trajectory_benchmark/trace.csv`、`results/exp_race/radius_*/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
-  - `problem`、`method`、`variant` 为字符串，三项计数为 64 位整数，`feasible` 为布尔值，其他列为双精度浮点数。重绘时按相同类型读取。
-  - 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
-  - 指标列：`reward`、`reward_error`（策略收益减参考收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（按适用预算判断数值可行性）。
-  - 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求固定价格对偶值所用非负投影价格）、`dual_value`、`duality_gap`（有符号数值间隙，不保证严格上界）、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。残差停机与恢复策略预算验收应分别报告。
-  - 计时列：`elapsed_s`、`init_s`、`core_s`、`diagnostic_s`（不适用字段留空）。
+临床基准、等评估、轨迹对照、各竞速半径和稳定性实验各写一份 `trace.csv`。用 Pandas 按列名读取，列顺序不作约定。每行对应一个检查点的一种策略变体。某项指标对整次实验都不适用时可以省略该列，例如纯 LP 轨迹没有 KL 预算偏差。混合表中不适用的单元格留空。
+
+- 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
+- 指标列：`reward`、`reward_error`（策略收益减参考收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（按适用预算判断数值可行性）。
+- 对偶与残差列：`lambda1`、`lambda2`、`tau`（算法原始估计）、`dual_lambda1`、`dual_lambda2`、`dual_tau`（求固定价格对偶值所用非负投影价格）、`dual_value`、`duality_gap`（有符号数值间隙，不保证严格上界）、`dual_suboptimality`、`bellman_residual`、`rho`、`primal_residual`、`dual_residual`。残差停机与恢复策略预算验收应分别报告。
+- 计时列：`elapsed_s`、`init_s`、`core_s`、`diagnostic_s`（不适用字段留空）。
 
 ### 求解器对照
 
 - **基准摘要 `benchmark.json`**：
-  - `clinical`：保存运行配置、单次模型加载与矩阵构造耗时、LP 原/对偶验证证书、各方法的逐次与中位数耗时，以及 `best_feasible_npg` 最佳可行检查点元数据。
-  - `trajectory`：保存 LP/EXP 参考解、各方法适用的 `last`/`avg`/`tail` 终点重评及 `final_window`（最后 10% 已记录检查点的最大超额与峰峰值）。
+  - `clinical`：保存运行配置、单次模型加载与矩阵构造耗时、LP 原/对偶验证证书、各方法的逐次与中位数耗时，以及 `best_feasible_npg` 最佳可行检查点元数据。`lp_runs` 和 `methods.<方法>.runs` 只存逐次计时。确定性求解的诊断和状态各存一次，迭代法状态见 `methods.<方法>.status`。
+  - `trajectory`：保存 LP/EXP 参考解、参数、状态和求解器诊断。经独立重评核对的各变体终点从 `trace.csv` 按 `(problem, method, variant)` 取最后一行。`tail.csv` 按 `(problem, method)` 记录尾窗起始步、检查点数、各预算的最大正超额与峰峰值，字段与机制对照一致。
 - **等评估次数基准 `equal_evaluations/`**：`clinical --evaluation-budget` 写入本次参考解、参数和计时（`benchmark.json`），各方法的统一轨迹（`trace.csv`），末次价格距离、可行性、预算尾窗峰峰值与最高收益可行点证书（`summary.csv`），以及原预算单位的 `dual_phase.png`。
 - **策略归档 `policies.npz`**：始终包含安全边索引 `states`、`actions` 与各方法终点策略；临床基准若存在可行 NPG 检查点则额外写入 `best_feasible_npg`。
-- **EXP 竞速**：`exp_race/benchmark.json` 保存配置与版本，`summary.csv` 按半径和方法汇总。`accepted` 表示末点验收结果，`first_iteration`、`first_core_s` 和 `first_elapsed_s` 记录首次通过的位置和耗时，未通过时留空。
+- **EXP 竞速**：`exp_race/benchmark.json` 保存配置与版本，`summary.csv` 按半径和方法汇总。`accepted` 表示末点验收结果，`first_iteration`、`first_core_s` 和 `first_elapsed_s` 记录首次通过的位置和耗时，从未通过时留空。只对 `last` 检查验收，首次通过后末点仍可能未通过。
 
 ### 参考解与边界证书
 

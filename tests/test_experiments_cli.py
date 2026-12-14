@@ -52,12 +52,12 @@ def test_audit_sensitivity_and_reference(data_dir, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "command, options, figure",
+    "command, options, figures",
     [
         (
             "clinical",
             "--iterations 10 --admm-iterations 20 --repeats 1",
-            "convergence.png",
+            "convergence.png budget_deviations.png dual_phase.png duality_gap.png",
         ),
         (
             "clinical",
@@ -67,22 +67,28 @@ def test_audit_sensitivity_and_reference(data_dir, tmp_path):
         (
             "trajectory",
             "--iterations 10 --admm-iterations 20 --kl-budget 0.05",
-            "multipliers.png",
+            "multipliers.png budget_deviations.png duality_gap.png",
         ),
-        ("frontier", "--radii 0.03 --target-a 0 3 --target-b 1 15", "frontier.png"),
+        (
+            "frontier",
+            "--radii 0.03 --target-a 0 3 --target-b 1 15",
+            "frontier.png state_actions.png",
+        ),
         ("pareto", "", "pareto.png"),
         ("stability", "--iterations 4 --log-every 2 --kl-budget 0.05", "spectrum.png"),
         ("exp-race", "--radii 0.1 --iterations 2 --admm-iterations 2", "exp_race.png"),
     ],
 )
-def test_experiment_and_redraw(data_dir, tmp_path, command, options, figure):
+def test_experiment_and_redraw(data_dir, tmp_path, command, options, figures):
     args = options.split()
     _run(command, data_dir, tmp_path, *args)
     if command == "exp-race":
         rows = pd.read_csv(tmp_path / "summary.csv")
         passed = (rows.max_excess <= 1e-8) & (rows.duality_gap.abs() <= 1e-8)
         assert len(rows) == 5 and rows.accepted.equals(passed)
-    path = tmp_path / figure
-    path.unlink()
+    paths = [tmp_path / name for name in figures.split()]
+    for path in paths:
+        assert path.stat().st_size > 0
+        path.unlink()
     _run(command, tmp_path / "absent", tmp_path, *args, "--plot-only")
-    assert path.stat().st_size > 0
+    assert all(path.stat().st_size > 0 for path in paths)

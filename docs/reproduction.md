@@ -150,7 +150,7 @@ uv run python -m experiments exp-race --plot-only
 uv run python -m experiments stability --plot-only
 ```
 
-图像写回实验输出目录。[报告图表](figures/)是随仓库保存的实验快照，重绘不会更新这些文件。
+图像以 300 dpi 的 PNG 写回实验输出目录。重绘按迭代顺序分别展示各算法和策略变体的检查点，不再对轨迹求平均或估计误差带。[报告图表](figures/)是随仓库保存的实验快照，重绘不会更新这些文件。
 
 ## Python 调用
 

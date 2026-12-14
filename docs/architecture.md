@@ -58,7 +58,7 @@ flowchart LR
 
 ## 实验产物
 
-`experiments/__main__.py` 注册 Typer 子命令，`common.py` 管理共用参数、计时与序列化。`solvers/trace.py` 在每个检查点认证一次价格，按策略变体展开长表。`plotting/` 消费表格和摘要，`data.py` 负责数据检查，`theme.py` 管理绘图上下文。
+`experiments/__main__.py` 注册 Typer 子命令，`common.py` 管理共用参数、计时与序列化。`solvers/trace.py` 在每个检查点认证一次价格，按策略变体展开长表。`plotting/` 直接读取实验传入的表格和摘要。`traces.py` 按迭代顺序整理检查点，拒绝重复记录，为 LP 和 EXP 提供共用的分面绘图和预算偏差绘图函数。`theme.py` 只设置 Seaborn 样式、保存 PNG 和关闭画布。其余数据整理与标注放在对应的实验绘图文件中。
 
 ### 统一轨迹
 

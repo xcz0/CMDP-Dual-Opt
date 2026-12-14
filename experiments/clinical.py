@@ -16,7 +16,7 @@ import typer
 from icu_sepsis_cmdp.analysis import verify_lp_reference
 from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
 from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets, support_model
-from icu_sepsis_cmdp.plotting import plot_benchmark, plot_dual_phase
+from icu_sepsis_cmdp.plotting import plot_benchmark
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     METRICS,
@@ -439,10 +439,12 @@ def run(
     if plot_only:
         metadata = read_json(out / "benchmark.json")
         trace = read_trace(out / "trace.csv")
-        if metadata["config"]["evaluation_budget"] is not None:
-            plot_dual_phase(trace, metadata["reference"], out)
-        else:
-            plot_benchmark(trace, metadata["reference"], out)
+        plot_benchmark(
+            trace,
+            metadata["reference"],
+            out,
+            phase_only=metadata["config"]["evaluation_budget"] is not None,
+        )
         return
 
     if evaluation_budget is not None:
@@ -510,7 +512,7 @@ def run(
         write_trace(out / "trace.csv", rows)
         write_csv(out / "summary.csv", matched_summary)
         write_json(out / "benchmark.json", audit)
-        plot_dual_phase(trace_frame(rows), reference, out)
+        plot_benchmark(trace_frame(rows), reference, out, phase_only=True)
         return
 
     summary: list[dict[str, Any]] = [lp_summary]

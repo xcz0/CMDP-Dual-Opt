@@ -6,16 +6,15 @@ from typing import Any
 
 import numpy as np
 
-from .._types import ArrayLike, FloatArray, IntArray
+from .._types import FloatArray, IntArray
 from ..core import (
     Evaluation,
     Model,
     evaluate,
     finite_kl_subgraph,
-    fixed_price_dual,
     trajectory_kl,
-    trajectory_kl_dual,
 )
+from ..core.duals import howard_iteration, trajectory_iteration
 from .base import Checkpoint, SolverResult
 
 FEASIBILITY_TOL = 1e-8
@@ -25,14 +24,14 @@ CheckpointHook = Callable[[Checkpoint, list[dict[str, Any]]], None]
 
 def verify_checkpoint_policy(
     model: Model,
-    policy: ArrayLike,
+    policy: FloatArray,
     row: Mapping[str, Any],
     *,
     problem: str = "LP",
 ) -> Evaluation:
     """Re-evaluate a recovered policy and check agreement with logged trace metrics."""
     evaluation = evaluate(model, policy)
-    expected = [float(row[key]) for key in METRICS]
+    expected = [row[key] for key in METRICS]
     if not np.allclose(evaluation.returns, expected, atol=1e-9, rtol=0):
         raise ValueError(
             f"Occupancy recovery disagrees at {row['method']} {row['variant']} "
@@ -40,7 +39,7 @@ def verify_checkpoint_policy(
         )
     if problem == "EXP":
         actual_kl = trajectory_kl(model, evaluation.edge_occupancy)
-        if not np.isclose(actual_kl, float(row["trajectory_kl"]), atol=1e-9, rtol=0):
+        if not np.isclose(actual_kl, row["trajectory_kl"], atol=1e-9, rtol=0):
             raise ValueError(
                 f"Trajectory KL disagrees at {row['method']} {row['variant']} "
                 f"step {row['iteration']}"
@@ -57,7 +56,7 @@ def _price_certifier(
 
         def certify_lp(prices: FloatArray) -> tuple[float, float]:
             nonlocal edges
-            dual = fixed_price_dual(model, limits, prices, edges)
+            dual = howard_iteration(model, limits, prices, edges)
             edges = dual.greedy_edges
             return dual.objective, dual.bellman_residual
 
@@ -68,7 +67,7 @@ def _price_certifier(
 
     def certify_exp(prices: FloatArray) -> tuple[float, float]:
         nonlocal value
-        dual = trajectory_kl_dual(model, limits, prices, support=support, value=value)
+        dual = trajectory_iteration(model, limits, prices, support=support, value=value)
         value = dual.value
         return dual.objective, dual.bellman_residual
 
@@ -137,21 +136,16 @@ def certify_trace(
     *,
     problem: str,
     method: str,
-    limits: ArrayLike,
+    limits: FloatArray,
     optimum: float,
     on_checkpoint: CheckpointHook | None = None,
     include_diagnostic_time: bool = False,
 ) -> list[dict[str, Any]]:
     """Evaluate fixed-price Bellman dual bounds at every checkpoint in a solver trace."""
-    if problem not in ("LP", "EXP"):
-        raise ValueError(f"unsupported problem type: {problem!r}")
     if not result.trace:
         return []
     start = perf_counter()
-    limit_arr = np.asarray(limits, dtype=float)
-    if limit_arr.shape != (3 if problem == "EXP" else 2,):
-        raise ValueError(f"Wrong budget count for {problem}")
-    certify = _price_certifier(model, problem, limit_arr)
+    certify = _price_certifier(model, problem, limits)
     rows: list[dict[str, Any]] = []
     extra_diagnostic_s = perf_counter() - start
 
@@ -162,7 +156,7 @@ def certify_trace(
         common = _checkpoint_metrics(
             record, problem, method, optimum, prices, upper, residual
         )
-        expanded = _variant_rows(record, common, limit_arr, optimum)
+        expanded = _variant_rows(record, common, limits, optimum)
         if on_checkpoint is not None:
             on_checkpoint(record, expanded)
 

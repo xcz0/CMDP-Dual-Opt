@@ -26,25 +26,11 @@ from icu_sepsis_cmdp.solvers import (
 )
 
 
-def finite_float(value: float) -> float:
-    """Validate that a CLI floating-point option is finite."""
-    if not np.isfinite(value):
-        raise typer.BadParameter("must be finite")
-    return float(value)
-
-
 def nonnegative_float(value: float) -> float:
     """Validate that a CLI floating-point option is finite and nonnegative."""
     if not np.isfinite(value) or value < 0:
         raise typer.BadParameter("must be finite and nonnegative")
-    return float(value)
-
-
-def nonnegative_float_list(values: list[float] | None) -> list[float] | None:
-    """Validate each occurrence of a repeated nonnegative option."""
-    for value in values or ():
-        nonnegative_float(value)
-    return values
+    return value
 
 
 def require_undiscounted(gamma: float) -> None:
@@ -56,8 +42,6 @@ def require_undiscounted(gamma: float) -> None:
 
 
 PositiveIntOption = Annotated[int, typer.Option(min=1)]
-FiniteFloatOption = Annotated[float, typer.Option(callback=finite_float)]
-NonNegativeFloatOption = Annotated[float, typer.Option(callback=nonnegative_float)]
 BudgetFactorOption = Annotated[
     float,
     typer.Option(

@@ -9,12 +9,11 @@ from .._types import BoolArray, FloatArray
 from ..core import (
     Evaluation,
     Model,
-    evaluate,
     evaluate_normalized,
     recover_policy,
     state_softmax,
-    trajectory_kl,
 )
+from ..core.kl import occupancy_kl
 from .base import (
     Checkpoint,
     IterateMetrics,
@@ -59,10 +58,7 @@ class MirrorStep:
     ) -> FloatArray:
         """Put the current action penalty in the prox and future penalty in Q."""
         future = evaluation.entropy_value if self.entropy else evaluation.kl_value
-        if future is None:
-            raise ValueError(
-                "Mirror update requires the corresponding regularized value"
-            )
+        assert future is not None
         q = evaluation.reward_q - prices[:2] @ evaluation.cost_q
         q += (tau if self.entropy else -tau) * (model.edge_transition @ future)
         active = self.active
@@ -111,18 +107,6 @@ def _initial_logits(model: Model, *, with_kl: bool) -> FloatArray:
     return logits
 
 
-def _validate_checkpoints(checkpoints: Iterable[int], max_iter: int) -> set[int]:
-    milestones = set(checkpoints) | {max_iter}
-    if any(
-        not isinstance(k, (int, np.integer)) or not 0 <= k <= max_iter
-        for k in milestones
-    ):
-        raise ValueError(
-            "checkpoint indices must be integers between zero and max_iter"
-        )
-    return {int(k) for k in milestones}
-
-
 class PolicyRun:
     """Record outer iterates and recover averaged policies at requested checkpoints."""
 
@@ -145,11 +129,11 @@ class PolicyRun:
 
         self.logits: FloatArray = _initial_logits(model, with_kl=with_kl)
         self.policy: FloatArray = state_softmax(model, self.logits)
-        self.evaluation: Evaluation = evaluate(
+        self.evaluation = evaluate_normalized(
             model, self.policy, with_kl=with_kl, with_entropy=with_entropy
         )
 
-        self.milestones: set[int] = _validate_checkpoints(checkpoints, max_iter)
+        self.milestones = set(checkpoints) | {max_iter}
         self.logged: set[int] = set(range(0, max_iter + 1, log_every)) | self.milestones
         self.averager = (
             OccupancyAverager(model.n_edges, self.logged) if average else None
@@ -201,7 +185,7 @@ class PolicyRun:
 
         tick, core_s = self.timer.begin_diagnostic()
         if self.with_kl and path_kl is None:
-            path_kl = trajectory_kl(self.model, evaluation.edge_occupancy)
+            path_kl = occupancy_kl(self.model, evaluation.edge_occupancy)
         variants: dict[Variant, IterateMetrics] = {
             "last": iterate_metrics(evaluation.returns, path_kl)
         }
@@ -217,7 +201,7 @@ class PolicyRun:
                 returns = np.r_[
                     self.model.reward @ occupancy, self.model.costs @ occupancy
                 ]
-                kl = trajectory_kl(self.model, occupancy) if self.with_kl else None
+                kl = occupancy_kl(self.model, occupancy) if self.with_kl else None
                 variants[variant] = iterate_metrics(returns, kl)
                 if save:
                     solutions[variant] = PolicySolution(

@@ -12,7 +12,7 @@ from ..._types import ArrayLike, FloatArray
 from ...core import (
     FiniteKLSupport,
     Model,
-    evaluate,
+    evaluate_normalized,
     finite_kl_subgraph,
     recover_policy,
 )
@@ -67,14 +67,14 @@ def _solve_cone(
 def _evaluate_slater_mixture(
     model: Model,
     support: FiniteKLSupport,
-    phase_mass: ArrayLike,
+    phase_mass: FloatArray,
     budgets: FloatArray,
     kl_budget: float,
     scales: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    mu = support.expand_occupancy(np.maximum(np.asarray(phase_mass, dtype=float), 0.0))
-    candidate = evaluate(model, recover_policy(model, mu))
-    clinician = evaluate(model, model.reference_policy)
+    mu = support.expand_occupancy(np.maximum(phase_mass, 0.0))
+    candidate = evaluate_normalized(model, recover_policy(model, mu))
+    clinician = evaluate_normalized(model, model.reference_policy)
     clinical_slack = budgets - candidate.cost_returns
     if np.min(clinical_slack / scales[:2]) <= REFERENCE_TOL:
         return {}, {}
@@ -83,7 +83,7 @@ def _evaluate_slater_mixture(
     increase = clinician.cost_returns - candidate.cost_returns
     alpha = 0.5 / max(1.0, float(np.max(increase / clinical_slack)))
     mixed = (1.0 - alpha) * candidate.edge_occupancy + alpha * clinician.edge_occupancy
-    witness = evaluate(model, recover_policy(model, mixed))
+    witness = evaluate_normalized(model, recover_policy(model, mixed))
     metrics = policy_metrics(model, witness, budgets, kl_budget)
     slack = -metrics["budget_deviations"]
 

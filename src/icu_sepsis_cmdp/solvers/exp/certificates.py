@@ -16,6 +16,7 @@ from ...core import (
     finite_kl_subgraph,
     trajectory_kl_dual,
 )
+from ...core.duals import trajectory_iteration
 from ..base import PolicySolution, SolverResult
 from .common import (
     REFERENCE_TOL,
@@ -150,15 +151,12 @@ def verify_bellman_dual(
     evaluation: Evaluation,
     prices: FloatArray,
     *,
-    support: FiniteKLSupport | None = None,
-) -> tuple[dict[str, Any], FloatArray | None, FloatArray | None]:
+    support: FiniteKLSupport,
+) -> tuple[dict[str, Any], FloatArray, FloatArray]:
     """Run independent Soft-Bellman policy iteration at nonnegative cone prices."""
     # Keep the raw prices in the cone certificate; Bellman requires nonnegative prices.
     bellman_prices = np.maximum(prices, 0.0)
-    try:
-        dual = trajectory_kl_dual(model, limits, bellman_prices, support=support)
-    except RuntimeError as error:
-        return {"error": str(error)}, None, None
+    dual = trajectory_iteration(model, limits, bellman_prices, support)
 
     visits = evaluation.state_occupancy
     tv = 0.5 * (visits[model.edge_states] @ np.abs(policy - dual.policy)) / visits.sum()
@@ -190,8 +188,9 @@ def verify_kl_min_bellman_dual(
         face.edge_states, weights=face.reference_policy, minlength=face.n_states
     )
     prior_tilde = face.reference_policy / prior_mass[face.edge_states]
-    r_tilde = np.log(prior_mass[face.edge_states]) - np.asarray(
-        model.costs[:, face.edges].T @ bellman_prices, dtype=float
+    r_tilde = (
+        np.log(prior_mass[face.edge_states])
+        - model.costs[:, face.edges].T @ bellman_prices
     )
     # Renormalization on a proper face adds log(retained mass) to reward.
     face_model = replace(
@@ -262,7 +261,7 @@ def certified_cone_result(
     conic: ConicSolution,
     diagnostics: dict[str, Any],
     cone_certificate: tuple[dict[str, Any], dict[str, np.ndarray]],
-    bellman: tuple[dict[str, Any], FloatArray | None, FloatArray | None],
+    bellman: tuple[dict[str, Any], FloatArray, FloatArray],
     *,
     radius: bool = False,
 ) -> SolverResult:
@@ -270,12 +269,8 @@ def certified_cone_result(
     kkt, arrays = cone_certificate
     bellman_report, bellman_value, bellman_policy = bellman
     diagnostics.update(kkt=kkt, bellman=bellman_report)
-    if (
-        bellman_value is None
-        or bellman_policy is None
-        or not certificates_within_tolerance(
-            kkt, bellman_report["duality_gap"], bellman_report["residual"]
-        )
+    if not certificates_within_tolerance(
+        kkt, bellman_report["duality_gap"], bellman_report["residual"]
     ):
         return SolverResult(status="inaccurate", diagnostics=diagnostics)
 
@@ -304,7 +299,7 @@ def refine_prices(
 
     def complementarity(prices: FloatArray) -> FloatArray:
         nonlocal warm_value
-        dual = trajectory_kl_dual(
+        dual = trajectory_iteration(
             model, limits, prices, support=support, value=warm_value
         )
         warm_value = dual.value
@@ -312,16 +307,16 @@ def refine_prices(
 
     fit = least_squares(
         complementarity,
-        np.maximum(np.asarray(initial_prices, dtype=float), 0.0),
+        np.maximum(initial_prices, 0.0),
         bounds=(0.0, np.inf),
         xtol=1e-13,
         ftol=1e-13,
         gtol=1e-13,
         max_nfev=100,
     )
-    dual = trajectory_kl_dual(model, limits, fit.x, support=support, value=warm_value)
+    dual = trajectory_iteration(model, limits, fit.x, support=support, value=warm_value)
     evaluation = evaluate(model, dual.policy)
-    diagnostics = policy_metrics(model, evaluation, budgets, kl_budget)
+    diagnostics = policy_metrics(model, evaluation, limits[:2], kl_budget)
     gap = dual.objective - evaluation.reward_return
     diagnostics.update(
         dual_objective=dual.objective,

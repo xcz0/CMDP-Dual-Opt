@@ -176,7 +176,9 @@ exp_eval = evaluate(model, exp.last_solution.policy)
 print("EXP survival:", exp_eval.reward_return, "prices:", exp.budget_multipliers)
 ```
 
-`last_solution` 等价于 `solutions["last"]`，没有末次候选解时会抛出带求解状态的 `ValueError`。需要全程平均或尾平均时，分别读取 `solutions["avg"]`、`solutions["tail"]`。
+`last_solution` 直接读取 `solutions["last"]`，缺少候选解时会触发 `KeyError`。检查 `status` 和 `diagnostics` 后再读取相应变体。全程平均和尾平均分别保存在 `solutions["avg"]`、`solutions["tail"]`。底层求解或 Bellman 迭代抛出异常时，按原始回溯排查，再重新运行。
+
+传给 `checkpoints` 的步号应是 0 到 `max_iter` 之间的整数，末步自动保存。热启动使用同一模型上次返回的 `greedy_edges` 或完整状态向量 `TrajectoryDual.value`。传给 `trajectory_kl_dual` 的 `value` 必须按完整状态索引排列。直接使用分析、轨迹和投影函数时，请按类型标注传入 NumPy 数组。
 
 默认加载会验证安全动作图的吸收性。需要原始医生基线和动作映射报告时，使用 `load_model("data", with_audit=True)`，分别从返回值的 `raw_metrics` 和 `audit` 读取。
 

@@ -35,11 +35,8 @@ def solve_values_and_visits(
     # sparse storage for larger state spaces to bound the dense working set.
     if model.n_states <= DENSE_SOLVE_MAX_STATES:
         lu = _factor_dense_bellman(policy_transition, model.discount_factor)
-        values = np.asarray(lu_solve(lu, rhs, check_finite=False), dtype=float)
-        nu = np.asarray(
-            lu_solve(lu, model.initial_distribution, trans=1, check_finite=False),
-            dtype=float,
-        )
+        values = lu_solve(lu, rhs, check_finite=False)
+        nu = lu_solve(lu, model.initial_distribution, trans=1, check_finite=False)
         return values, nu
 
     system = (
@@ -47,9 +44,7 @@ def solve_values_and_visits(
         - model.discount_factor * policy_transition.tocsc()
     )
     factor = splu(system)
-    values = np.asarray(factor.solve(rhs), dtype=float)
-    nu = np.asarray(factor.solve(model.initial_distribution, trans="T"), dtype=float)
-    return values, nu
+    return factor.solve(rhs), factor.solve(model.initial_distribution, trans="T")
 
 
 def solve_newton_step(
@@ -61,5 +56,5 @@ def solve_newton_step(
     if support.n_states <= DENSE_SOLVE_MAX_STATES:
         policy_transition = cast(sparse.csr_matrix, weights @ support.edge_transition)
         lu = _factor_dense_bellman(policy_transition, gamma=1.0)
-        return np.asarray(lu_solve(lu, rhs, check_finite=False), dtype=float)
-    return np.asarray(spsolve((weights @ support.flow.T).tocsc(), rhs), dtype=float)
+        return lu_solve(lu, rhs, check_finite=False)
+    return np.asarray(spsolve((weights @ support.flow.T).tocsc(), rhs))

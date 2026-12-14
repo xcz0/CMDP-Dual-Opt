@@ -28,9 +28,8 @@ class _AffineProjection:
         self.factor = cho_factor(gram, lower=True, overwrite_a=True, check_finite=False)
 
     def project(self, w: FloatArray) -> tuple[FloatArray, FloatArray]:
-        projection_dual = np.asarray(
-            cho_solve(self.factor, self.A @ w - self.b, check_finite=False),
-            dtype=float,
+        projection_dual = cho_solve(
+            self.factor, self.A @ w - self.b, check_finite=False
         )
         return w - self.transpose @ projection_dual, projection_dual
 

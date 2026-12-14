@@ -15,7 +15,7 @@ from . import (
     stability,
     trajectory,
 )
-from .common import FiniteFloatOption, ModelOptions, NonNegativeFloatOption
+from .common import ModelOptions
 
 app = typer.Typer(
     help=__doc__,
@@ -29,11 +29,11 @@ app = typer.Typer(
 def model_options(
     ctx: typer.Context,
     data_dir: Path = Path("data"),
-    gamma: FiniteFloatOption = 1.0,
-    tau_hard: FiniteFloatOption = 0.01,
-    tau_sofa: FiniteFloatOption = 10.0,
-    w_vp: NonNegativeFloatOption = 1.0,
-    w_iv: NonNegativeFloatOption = 0.5,
+    gamma: float = 1.0,
+    tau_hard: float = 0.01,
+    tau_sofa: float = 10.0,
+    w_vp: float = 1.0,
+    w_iv: float = 0.5,
 ) -> None:
     """Set shared model options before the experiment name."""
     ctx.obj = ModelOptions(data_dir, gamma, tau_hard, tau_sofa, w_vp, w_iv)

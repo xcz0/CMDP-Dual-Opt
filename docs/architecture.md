@@ -31,6 +31,13 @@ flowchart LR
 - `core/kl.py` 计算轨迹 KL 和访问加权 KL。`core/support.py` 提供 `support_model`，将模型限制在从初始分布可达的正先验边上。`FiniteKLSupport` 管理局部索引、策略、价值和占有测度的映射。约化最优面保留原始先验质量，独立 Bellman 认证时将先验归一化的修正项计入奖励。
 - `core/duals.py` 的 `fixed_price_dual` 返回 `FixedPriceDual`，以 `greedy_edges` 热启动下一次 LP 求值。`trajectory_kl_dual` 返回包含策略重评结果 `evaluation` 的 `TrajectoryDual`，可复用支撑和价值向量。两个对象均有 `objective` 和 `bellman_residual`。
 
+## 输入验证与结果验收
+
+- Typer 解析参数类型、正整数和预算比例，命令检查互斥选项、等评估网格和无折扣要求。建模参数的定义域由 `build_model` 统一检查，直接调用 Python 接口也经过此处。
+- 外部策略交给 `evaluate`，外部占有测度交给 `trajectory_kl`。内部的 `evaluate_normalized`、`occupancy_kl` 与访问加权 KL 使用已有边序的浮点数组。策略更新、占有测度平均和有限支撑映射沿用模型的索引。
+- `solvers/base.py` 中的 `budget_vector` 和 `validate_iterations` 供求解入口检查临床预算和算法参数。`exp/common.py` 的 `trajectory_budgets` 还检查无折扣条件和指定的 KL 半径。对外的固定价格求值函数检查预算、价格和容差。检查点认证与内层迭代直接调用 `howard_iteration` 或 `trajectory_iteration`，复用同一模型的热启动结果。
+- LP 求解器验收原对偶残差，在 `verify_dual=True` 时还检查显式对偶间隙。临床分析另用 Howard 迭代核对最优值并重评恢复策略。EXP 按原始单位核查流量、预算、锥 KKT 和 Bellman 证书。检查点仍逐次检查固定价格上界，并独立重评保存的策略。
+
 ## 求解器与分析
 
 从 `icu_sepsis_cmdp.solvers` 导入 `lp`、`exp`，调用两者导出的 `solve_*` 函数。[算法设计](theory/algorithms.md)给出更新方程和数值原理。
@@ -55,6 +62,8 @@ flowchart LR
 | `Checkpoint` | `result.trace` 中每个检查点共享步数、更新次数、评估次数、价格与计时。`variants` 按轨迹列名存标量，`solutions` 只在指定节点存快照。`input_prices` 可保留更新前价格 |
 
 精确参考求解器在 `optimal` 时提供验收通过的策略。`infeasible` 表示不可行，`inaccurate` 表示数值证据不足，缺失必要证书时可返回 `failed`。二阶法可能保留未通过验收的候选策略。ADMM 的 `converged` 仅表示残差停机，仍需独立检查恢复策略的预算偏差和间隙。
+
+求解库或 Bellman 迭代抛出的异常直接传播。证书核查遇到异常时停止，二阶法也不会用上一检查点替代异常的试探步。正常返回的 `iteration_limit` 保留迭代诊断，`no_finite_saturation` 仍需最优面与有限支撑证据。
 
 ## 实验产物
 

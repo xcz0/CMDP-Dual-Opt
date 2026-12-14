@@ -16,6 +16,7 @@ from ..core import (
     trajectory_kl,
     trajectory_kl_dual,
 )
+from ..core.duals import trajectory_iteration
 from ..solvers.base import SolverResult
 from ..solvers.lp.regularized import soft_model, temperature
 
@@ -84,7 +85,7 @@ def _fixed_prices(
 
     def objective(prices: FloatArray) -> tuple[float, FloatArray]:
         nonlocal value
-        dual = trajectory_kl_dual(
+        dual = trajectory_iteration(
             model,
             np.r_[limits[:2], 0.0],
             np.r_[prices, tau],
@@ -132,7 +133,7 @@ def _cost_hessian(
     sub = finite_kl_subgraph(model)
 
     def slack(p: FloatArray) -> FloatArray:
-        return trajectory_kl_dual(
+        return trajectory_iteration(
             model, np.r_[limits[:2], 0.0], np.r_[p, tau], support=sub, value=value
         ).budget_slack[:2]
 
@@ -163,8 +164,7 @@ def equilibrium(
     learned: bool = False,
 ) -> Equilibrium:
     """Compute policy tangent covariance and check Bellman optimality on its face."""
-    if reference.budget_multipliers is None:
-        raise ValueError("reference has no certified prices")
+    assert reference.budget_multipliers is not None
     prices = reference.budget_multipliers.copy()
     opt_model = soft_model(model, tau, entropy)
     if tau > 0 and not learned:

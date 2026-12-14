@@ -17,7 +17,7 @@ from icu_sepsis_cmdp.analysis import (
     solve_local_action_caps,
     state_action_profiles,
 )
-from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate
+from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate, evaluate_normalized
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
 from icu_sepsis_cmdp.solvers import SolverResult
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
@@ -26,7 +26,6 @@ from .common import (
     BudgetFactorOption,
     ModelOptions,
     PlotOnlyOption,
-    nonnegative_float_list,
     read_json,
     read_model,
     require_undiscounted,
@@ -91,15 +90,13 @@ def scan(
         raise ValueError(
             "The case study requires two distinct target states in the model"
         )
-    if not np.isfinite(budget_factor) or budget_factor < 0:
-        raise ValueError("budget_factor must be finite and nonnegative")
     if any(not 0 <= action < ACTION_GRID_SIZE**2 for _, action in targets):
         raise ValueError("Target actions must be valid ICU-Sepsis action IDs")
-    grid = {float(r) for r in radii} | {0.0, 1.0}
+    grid = set(radii) | {0.0, 1.0}
     if any(not np.isfinite(r) or r < 0 for r in grid):
         raise ValueError("KL scan radii must be finite and nonnegative")
 
-    doctor = evaluate(model, model.reference_policy)
+    doctor = evaluate_normalized(model, model.reference_policy)
     budgets = budget_factor * doctor.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
     if lp.status != "optimal":
@@ -213,7 +210,6 @@ def run(
     radii: Annotated[
         list[float] | None,
         typer.Option(
-            callback=nonnegative_float_list,
             help="Initial KL radius in nats per episode. Repeat for multiple radii.",
         ),
     ] = None,
@@ -239,7 +235,7 @@ def run(
         return
 
     require_undiscounted(opts.gamma)
-    resolved_radii: Sequence[float] = RADII if radii is None else tuple(radii)
+    resolved_radii = radii or RADII
     targets = (target_a, target_b)
 
     rows, profiles, local, summary, radii_arrays = scan(

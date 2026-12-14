@@ -36,29 +36,25 @@ def validate_policy(
     return policy_arr
 
 
-def state_softmax(model: Model, logits: ArrayLike) -> FloatArray:
+def state_softmax(model: Model, logits: FloatArray) -> FloatArray:
     """Normalize edge logits over each state's safe actions, stably."""
-    logit_arr = np.asarray(logits, dtype=float)
-    if logit_arr.shape != model.reward.shape:
-        raise ValueError("one logit is required per safe action")
     maxima = np.full(model.n_states, -np.inf)
-    np.maximum.at(maxima, model.edge_states, logit_arr)
+    np.maximum.at(maxima, model.edge_states, logits)
     if not np.isfinite(maxima).all():
         raise ValueError("each state must have a finite maximum logit")
-    weights = np.exp(logit_arr - maxima[model.edge_states])
+    weights = np.exp(logits - maxima[model.edge_states])
     totals = np.bincount(model.edge_states, weights, minlength=model.n_states)
     return weights / totals[model.edge_states]
 
 
-def active_action_counts(model: Model, occupancy: ArrayLike) -> IntArray:
+def active_action_counts(model: Model, occupancy: FloatArray) -> IntArray:
     """Count actions with positive occupancy above the support threshold per state."""
-    occupancy_arr = np.asarray(occupancy, dtype=float)
     return np.bincount(
-        model.edge_states[occupancy_arr > OCCUPANCY_THRESHOLD], minlength=model.n_states
+        model.edge_states[occupancy > OCCUPANCY_THRESHOLD], minlength=model.n_states
     )
 
 
-def policy_structure(model: Model, occupancy: ArrayLike) -> dict[str, int | float]:
+def policy_structure(model: Model, occupancy: FloatArray) -> dict[str, int | float]:
     """Summarize randomized states and extra active actions above threshold."""
     counts = active_action_counts(model, occupancy)
     return {
@@ -71,28 +67,21 @@ def policy_structure(model: Model, occupancy: ArrayLike) -> dict[str, int | floa
 def uniform_policy(model: Model) -> FloatArray:
     """Return the uniform policy over safe actions at each transient state."""
     counts = np.bincount(model.edge_states, minlength=model.n_states)
-    if (counts <= 0).any():
-        raise ValueError("each state must have at least one safe action")
     return 1.0 / counts[model.edge_states]
 
 
-def recover_policy(model: Model, mu: ArrayLike) -> FloatArray:
+def recover_policy(model: Model, mu: FloatArray) -> FloatArray:
     """Normalize nonnegative edge occupancy; use the safe clinician at zero mass."""
-    mu_arr = np.asarray(mu, dtype=float)
-    if (
-        mu_arr.shape != model.reward.shape
-        or not np.isfinite(mu_arr).all()
-        or np.any(mu_arr < -NEGATIVE_OCCUPANCY_TOL)
-    ):
-        raise ValueError("expected finite, nonnegative edge occupancy")
-    mu_arr = np.maximum(mu_arr, 0.0)
-    marginal = np.bincount(model.edge_states, mu_arr, minlength=model.n_states)
+    if not np.isfinite(mu).all() or np.any(mu < -NEGATIVE_OCCUPANCY_TOL):
+        raise ValueError("invalid edge occupancy")
+    mu = np.maximum(mu, 0.0)
+    marginal = np.bincount(model.edge_states, mu, minlength=model.n_states)
     if not np.isfinite(marginal).all():
         raise ValueError("state occupancy must be finite")
     marginal = marginal[model.edge_states]
     return np.divide(
-        mu_arr,
+        mu,
         marginal,
-        out=np.array(model.reference_policy, dtype=float, copy=True),
+        out=model.reference_policy.copy(),
         where=marginal > 0,
     )

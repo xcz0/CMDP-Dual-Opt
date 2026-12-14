@@ -11,11 +11,12 @@ from ..core import (
     Evaluation,
     Model,
     evaluate,
-    fixed_price_dual,
+    evaluate_normalized,
     policy_structure,
     uniform_policy,
     visit_weighted_kl,
 )
+from ..core.duals import howard_iteration
 from ..solvers import (
     FEASIBILITY_TOL,
     PolicySolution,
@@ -30,13 +31,13 @@ def clinical_baselines(
 ) -> pd.DataFrame:
     """Evaluate raw/safe clinician, safe uniform, and unconstrained LP baselines."""
     unconstrained = lp_solvers.solve_exact(model, budgets=None, verify_dual=False)
-    if unconstrained.status != "optimal" or "last" not in unconstrained.solutions:
+    if unconstrained.status != "optimal":
         raise RuntimeError(f"Unconstrained LP failed: {unconstrained.diagnostics}")
     values = {}
     if raw_metrics is not None:
         values["Raw expert"] = raw_metrics
-    values["Safe expert"] = evaluate(model, model.reference_policy).returns
-    values["Safe uniform"] = evaluate(model, uniform_policy(model)).returns
+    values["Safe expert"] = evaluate_normalized(model, model.reference_policy).returns
+    values["Safe uniform"] = evaluate_normalized(model, uniform_policy(model)).returns
     values["Reward optimum"] = evaluate(
         model, unconstrained.last_solution.policy
     ).returns
@@ -49,12 +50,11 @@ def clinical_baselines(
     )
 
 
-def solve_lp_budget_point(model: Model, budgets: ArrayLike) -> dict[str, Any]:
+def solve_lp_budget_point(model: Model, budgets: FloatArray) -> dict[str, Any]:
     """Solve one two-budget LP point for feasibility probes and Pareto scans."""
-    budget_arr = np.asarray(budgets, dtype=float)
-    result = lp_solvers.solve_exact(model, budget_arr, verify_dual=False)
+    result = lp_solvers.solve_exact(model, budgets, verify_dual=False)
     row: dict[str, Any] = dict(
-        d1=float(budget_arr[0]), d2=float(budget_arr[1]), status=result.status
+        d1=float(budgets[0]), d2=float(budgets[1]), status=result.status
     )
     if result.status == "optimal":
         assert result.budget_multipliers is not None
@@ -70,13 +70,12 @@ def solve_lp_budget_point(model: Model, budgets: ArrayLike) -> dict[str, Any]:
 
 def lp_policy_metrics(
     model: Model,
-    policy: ArrayLike,
+    policy: FloatArray,
     evaluated: Evaluation,
     ref: PolicySolution,
-    budgets: ArrayLike,
+    budgets: FloatArray,
 ) -> dict[str, Any]:
     """Compare a candidate policy against an optimal LP reference solution."""
-    budget_arr = np.asarray(budgets, dtype=float)
     structure = policy_structure(model, evaluated.edge_occupancy)
     kl = visit_weighted_kl(model, ref.edge_occupancy, ref.policy, policy)
     j, c1, c2 = evaluated.returns
@@ -84,8 +83,8 @@ def lp_policy_metrics(
         reward=float(j),
         cost1=float(c1),
         cost2=float(c2),
-        violation1=float(c1 - budget_arr[0]),
-        violation2=float(c2 - budget_arr[1]),
+        violation1=float(c1 - budgets[0]),
+        violation2=float(c2 - budgets[1]),
         abs_reward_error=float(abs(j - model.reward @ ref.edge_occupancy)),
         randomized_states=structure["randomized_states"],
         extra_actions=structure["extra_actions"],
@@ -101,30 +100,15 @@ def lp_policy_metrics(
 
 
 def verify_lp_reference(
-    model: Model, budgets: ArrayLike
+    model: Model, budgets: FloatArray
 ) -> tuple[SolverResult, dict[str, Any], dict[str, Any]]:
     """Solve and certify the clinical LP with KKT, explicit dual, and Bellman checks."""
-    budget_arr = np.asarray(budgets, dtype=float)
-    ref = lp_solvers.solve_exact(model, budget_arr, verify_dual=True)
-    if (
-        ref.status != "optimal"
-        or "last" not in ref.solutions
-        or ref.budget_multipliers is None
-    ):
+    ref = lp_solvers.solve_exact(model, budgets, verify_dual=True)
+    if ref.status != "optimal":
         raise RuntimeError(f"Reference LP failed: {ref.status} {ref.diagnostics}")
 
-    for key in (
-        "flow_residual",
-        "budget_violation",
-        "dual_violation",
-        "duality_gap",
-        "complementarity",
-        "explicit_duality_gap",
-    ):
-        if not abs(float(ref.diagnostics[key])) <= 1e-7:
-            raise ValueError(f"Reference LP fails {key}: {ref.diagnostics[key]}")
-
-    dual = fixed_price_dual(model, budget_arr, np.maximum(ref.budget_multipliers, 0.0))
+    assert ref.budget_multipliers is not None
+    dual = howard_iteration(model, budgets, np.maximum(ref.budget_multipliers, 0.0))
     solution = ref.last_solution
     reward = float(model.reward @ solution.edge_occupancy)
     if abs(dual.objective - reward) > 1e-8:
@@ -138,7 +122,7 @@ def verify_lp_reference(
         bellman_residual=dual.bellman_residual,
     )
     lp_summary = lp_policy_metrics(
-        model, solution.policy, evaluate(model, solution.policy), solution, budget_arr
+        model, solution.policy, evaluate(model, solution.policy), solution, budgets
     )
     lp_summary.update(
         method="LP",

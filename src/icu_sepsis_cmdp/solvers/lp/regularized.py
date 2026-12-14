@@ -6,7 +6,8 @@ from dataclasses import replace
 import numpy as np
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Model, finite_kl_subgraph, trajectory_kl_dual, uniform_policy
+from ...core import Model, finite_kl_subgraph, uniform_policy
+from ...core.duals import trajectory_iteration
 from ..base import SolverResult, budget_vector, validate_iterations
 from ..policy_runner import MirrorStep, PolicyRun, project_multipliers
 
@@ -73,7 +74,7 @@ def solve(
         input_prices = prices
         t = temperature(tau, k - 1, anneal)
         if exact_inner:
-            dual = trajectory_kl_dual(
+            dual = trajectory_iteration(
                 model, np.r_[limits, 0.0], np.r_[prices, t], support=sub, value=value
             )
             value = dual.value

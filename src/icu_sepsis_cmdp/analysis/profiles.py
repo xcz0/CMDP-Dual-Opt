@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import numpy as np
 import pandas as pd
 
-from .._types import ArrayLike
+from .._types import FloatArray
 from ..core import (
     OCCUPANCY_THRESHOLD,
     Evaluation,
@@ -20,25 +20,13 @@ from ..solvers import SolverResult
 def mixing_state_profiles(
     model: Model,
     result: SolverResult,
-    sofa: ArrayLike,
-    mean_bp: ArrayLike,
-    lactate: ArrayLike,
+    sofa: FloatArray,
+    mean_bp: FloatArray,
+    lactate: FloatArray,
 ) -> pd.DataFrame:
     """Extract physiological features, doses, and Q-values on active mixing edges."""
-    solution = result.solutions.get("last")
-    if solution is None or result.budget_multipliers is None:
-        raise ValueError("result must contain policy, occupancy, and multipliers")
-    sofa_arr = np.asarray(sofa, dtype=float)
-    mbp_arr = np.asarray(mean_bp, dtype=float)
-    lactate_arr = np.asarray(lactate, dtype=float)
-    for name, arr in (
-        ("sofa", sofa_arr),
-        ("mean_bp", mbp_arr),
-        ("lactate", lactate_arr),
-    ):
-        if arr.shape != (model.n_states,):
-            raise ValueError(f"{name} must have one entry per transient state")
-
+    solution = result.last_solution
+    assert result.budget_multipliers is not None
     ev = evaluate(model, solution.policy)
     active = solution.edge_occupancy > OCCUPANCY_THRESHOLD
     counts = active_action_counts(model, solution.edge_occupancy)
@@ -49,9 +37,9 @@ def mixing_state_profiles(
     return pd.DataFrame(
         dict(
             state=states,
-            sofa=sofa_arr[states],
-            mean_bp_z=mbp_arr[states],
-            arterial_lactate_z=lactate_arr[states],
+            sofa=sofa[states],
+            mean_bp_z=mean_bp[states],
+            arterial_lactate_z=lactate[states],
             action=actions,
             iv=iv,
             vp=vp,
@@ -68,7 +56,7 @@ def mixing_state_profiles(
 def state_action_profiles(
     model: Model,
     states: Sequence[int],
-    policy: ArrayLike,
+    policy: FloatArray,
     evaluation: Evaluation,
     *,
     source: str,
@@ -86,7 +74,7 @@ def state_action_profiles(
             action=actions,
             iv=iv,
             vp=vp,
-            probability=np.asarray(policy)[edges],
+            probability=policy[edges],
             visits=evaluation.state_occupancy[selected],
         )
     )

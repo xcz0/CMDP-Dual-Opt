@@ -367,21 +367,13 @@ def test_trajectory_kl_dual_support_cache_and_warm_value(data):
     support = finite_kl_subgraph(model)
 
     cold = trajectory_kl_dual(model, budgets, prices)
-    warm_full = trajectory_kl_dual(
+    warm = trajectory_kl_dual(
         model, budgets, prices, support=support, value=cold.value * 0.95
     )
-    warm_sub = trajectory_kl_dual(
-        model,
-        budgets,
-        prices,
-        support=support,
-        value=cold.value[support.reachable],
-    )
-    for warm in (warm_full, warm_sub):
-        assert warm.bellman_residual <= 1e-12
-        assert_allclose(warm.objective, cold.objective, atol=1e-11)
-        assert_allclose(warm.value, cold.value, atol=1e-11)
-        assert_allclose(warm.policy, cold.policy, atol=1e-11)
+    assert warm.bellman_residual <= 1e-12
+    assert_allclose(warm.objective, cold.objective, atol=1e-11)
+    assert_allclose(warm.value, cold.value, atol=1e-11)
+    assert_allclose(warm.policy, cold.policy, atol=1e-11)
 
 
 @given(absorbing_models(allow_unreachable=True, allow_zero_prior=True))

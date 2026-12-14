@@ -56,10 +56,6 @@ class SolverResult:
     @property
     def last_solution(self) -> PolicySolution:
         """Return the last candidate, which may still require certification."""
-        if "last" not in self.solutions:
-            raise ValueError(
-                f"No last solution available (solver status: {self.status})"
-            )
         return self.solutions["last"]
 
     @classmethod
@@ -122,16 +118,10 @@ def budget_vector(budgets: ArrayLike) -> FloatArray:
     return budget_arr
 
 
-def validate_positive_int(name: str, value: int) -> None:
-    """Require a strictly positive integer argument."""
-    if not isinstance(value, (int, np.integer)) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def validate_iterations(max_iter: int, log_every: int, **steps: float) -> None:
-    """Validate iteration counts and positive finite step/tolerance parameters."""
-    validate_positive_int("max_iter", max_iter)
-    validate_positive_int("log_every", log_every)
+def validate_iterations(max_iter: int, log_every: int = 1, **steps: float) -> None:
+    """Check algorithm parameters once at solver entry."""
+    if max_iter < 1 or log_every < 1:
+        raise ValueError("max_iter and log_every must be positive")
     for name, value in steps.items():
-        if not np.isfinite(value) or value <= 0:
+        if not 0 < value < np.inf:
             raise ValueError(f"{name} must be finite and positive")

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ..._types import ArrayLike, FloatArray
+from ..._types import FloatArray
 
 _LOG_RATIO_CAP = 45.0
 _MAX_NEWTON_ITERS = 80
@@ -90,15 +90,14 @@ def _project_surface(a: FloatArray, b: FloatArray, c: FloatArray) -> FloatArray:
     return _reconstruct_surface_point(a, b, c, k)
 
 
-def project_exp_cone(points: ArrayLike) -> FloatArray:
+def project_exp_cone(points: FloatArray) -> FloatArray:
     """Project triples onto the closed exponential cone, including its flat face."""
-    pts = np.asarray(points, dtype=float)
-    if pts.ndim != 2 or pts.shape[1] != 3 or not np.isfinite(pts).all():
+    if not np.isfinite(points).all():
         raise ValueError("expected finite exponential-cone triples")
 
-    scale = np.max(np.abs(pts), axis=1)
-    a, b, c = (pts / np.where(scale > 0, scale, 1.0)[:, None]).T
-    projected = np.zeros_like(pts)
+    scale = np.max(np.abs(points), axis=1)
+    a, b, c = (points / np.where(scale > 0, scale, 1.0)[:, None]).T
+    projected = np.zeros_like(points, dtype=float)
 
     face = (a <= 0) & (b <= 0)
     projected[face, 0] = a[face]

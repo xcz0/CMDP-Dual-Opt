@@ -11,10 +11,10 @@ from ...core import (
     Evaluation,
     FiniteKLSupport,
     Model,
-    evaluate,
+    evaluate_normalized,
     finite_kl_subgraph,
 )
-from ..base import SolverResult, budget_vector
+from ..base import SolverResult
 from . import faces
 from .certificates import (
     certified_cone_result,
@@ -29,13 +29,8 @@ from .common import (
     cone_diagnostics,
     cone_failure_status,
     recover_cone_policy,
+    trajectory_budgets,
 )
-
-
-def _validate_radius_inputs(model: Model, budgets: ArrayLike) -> FloatArray:
-    if model.discount_factor != 1:
-        raise ValueError("trajectory KL requires gamma=1")
-    return budget_vector(budgets)
 
 
 def _solve_kl_min_cone(
@@ -166,9 +161,9 @@ def _solve_radius(
 
 def solve_min_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     """Minimize trajectory KL over clinically feasible policies on finite-KL support."""
-    budget_arr = _validate_radius_inputs(model, budgets)
+    budget_arr = trajectory_budgets(model, budgets)
     support = finite_kl_subgraph(model)
-    expert = evaluate(model, model.reference_policy)
+    expert = evaluate_normalized(model, model.reference_policy)
     tight = np.zeros(2, dtype=bool)
     if np.all(expert.cost_returns <= budget_arr):
         return _solve_radius(
@@ -193,7 +188,7 @@ def solve_min_kl(model: Model, budgets: ArrayLike) -> SolverResult:
 
 def solve_saturation_kl(model: Model, budgets: ArrayLike) -> SolverResult:
     """Minimize trajectory KL on the original clinical LP optimal face."""
-    limits = _validate_radius_inputs(model, budgets)
+    limits = trajectory_budgets(model, budgets)
     face = faces.optimal_face(model, limits)
     if isinstance(face, faces.FaceFailure):
         return SolverResult(status=face.status, diagnostics=face.diagnostics)

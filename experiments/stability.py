@@ -20,8 +20,8 @@ from icu_sepsis_cmdp.core import (
     finite_kl_subgraph,
     support_model,
     trajectory_kl,
-    trajectory_kl_dual,
 )
+from icu_sepsis_cmdp.core.duals import trajectory_iteration
 from icu_sepsis_cmdp.plotting import plot_spectrum
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
@@ -67,11 +67,8 @@ def _inner_diagnostics(
     sub_model = regularized.soft_model(model, case.tau, entropy)
     support = finite_kl_subgraph(sub_model)
     for point in result.trace:
-        used = point.input_prices
-        if used is None:
-            if point.iteration != 0:
-                raise ValueError("missing pre-update prices in stability checkpoint")
-            used = np.zeros_like(point.prices)
+        used = point.input_prices if point.iteration else point.prices
+        assert used is not None
         tau = (
             used[2]
             if case.family == "exp"
@@ -80,7 +77,7 @@ def _inner_diagnostics(
         if anneal:
             sub_model = regularized.soft_model(model, tau, entropy)
         solution = point.solutions["last"]
-        dual = trajectory_kl_dual(
+        dual = trajectory_iteration(
             sub_model,
             np.r_[limits[:2], 0.0],
             np.r_[used[:2], tau],

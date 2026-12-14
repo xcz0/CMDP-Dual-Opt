@@ -28,7 +28,7 @@ def _read_table(path: Path, shape: tuple[int] | tuple[int, int]) -> FloatArray:
         raise ValueError(
             f"{path.name}: expected finite table of shape {shape}, got {table.shape}"
         )
-    return np.asarray(table, dtype=float)
+    return table
 
 
 def cluster_features(data_dir: PathLike, n: int) -> tuple[FloatArray, FloatArray]:

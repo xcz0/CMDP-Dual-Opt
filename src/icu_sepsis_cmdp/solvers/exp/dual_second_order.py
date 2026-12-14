@@ -13,15 +13,15 @@ from ...core import (
     evaluate,
     finite_kl_subgraph,
     trajectory_kl,
-    trajectory_kl_dual,
 )
+from ...core.duals import trajectory_iteration
 from ..base import (
     Checkpoint,
     PolicySolution,
     RunTimer,
     SolverResult,
     iterate_metrics,
-    validate_positive_int,
+    validate_iterations,
 )
 from ..lp.exact import solve as solve_lp
 from .common import REFERENCE_TOL, policy_metrics, trajectory_budgets, zero_radius
@@ -67,7 +67,7 @@ class _DualRun:
     def query(self, prices: FloatArray) -> TrajectoryDual:
         if self.dual is not None and np.array_equal(prices, self.prices):
             return self.dual
-        dual = trajectory_kl_dual(
+        dual = trajectory_iteration(
             self.model,
             self.limits,
             prices,
@@ -209,8 +209,9 @@ def _boundary_policy(
     compact = run.support.restrict_model(run.model)
     budgets, radius = run.limits[:2], run.limits[2]
     lp = solve_lp(compact, budgets, verify_dual=False)
-    if lp.budget_multipliers is None or "last" not in lp.solutions:
+    if lp.status != "optimal":
         return x, dual.policy, "zero_temperature_lp_unverified"
+    assert lp.budget_multipliers is not None
     candidate = lp.last_solution
     reason = "zero_temperature_lp_face"
     if trajectory_kl(compact, candidate.edge_occupancy) > radius + REFERENCE_TOL:
@@ -239,7 +240,7 @@ def _finalize(
     tick, core = run.timer.begin_diagnostic()
     ev = evaluate(model, policy)
     metrics = policy_metrics(model, ev, limits[:2], float(limits[2]))
-    verified = trajectory_kl_dual(model, limits, x, support=run.support)
+    verified = trajectory_iteration(model, limits, x, support=run.support)
     gap = verified.objective - ev.reward_return
     passed = metrics["budget_violation"] <= REFERENCE_TOL and abs(gap) <= REFERENCE_TOL
     last = run.trace[-1]
@@ -276,7 +277,7 @@ def solve(
 ) -> SolverResult:
     """Minimize the finite-support EXP dual from common, cone-independent prices."""
     limits = trajectory_budgets(model, budgets, kl_budget)
-    validate_positive_int("max_iter", max_iter)
+    validate_iterations(max_iter)
     if method not in ("lbfgsb", "newton"):
         raise ValueError("method must be lbfgsb or newton")
     if kl_budget == 0:
@@ -286,13 +287,7 @@ def solve(
     x = np.array([0.0, 0.0, 0.1])
     run.record(x, run.query(x))
     optimize = _newton if method == "newton" else _lbfgsb
-    try:
-        x, reason = optimize(run, x, max_iter)
-    except RuntimeError as error:
-        # A trial on an unbounded dual can exceed the precision of the inner
-        # Bellman solve. Keep the last completed iterate for diagnostics.
-        x, reason = run.trace[-1].prices.copy(), str(error)
-
+    x, reason = optimize(run, x, max_iter)
     dual = run.query(x)
     policy = dual.policy
     # A nonsmooth optimum can stall the outer method just above the floor.

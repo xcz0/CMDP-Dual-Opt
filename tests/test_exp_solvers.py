@@ -56,14 +56,22 @@ def test_exp_solver_and_price_refinement_at_binary_boundary(binary_model):
     assert abs(refined.diagnostics["duality_gap"]) <= 1e-8
 
 
-def test_clarabel_errors_propagate(binary_model, monkeypatch):
-    def fail(*args, **kwargs):
-        raise cp.SolverError("Clarabel failed")
+def test_solver_errors_propagate(binary_model):
+    from icu_sepsis_cmdp.solvers.exp import certificates, dual_second_order
 
-    monkeypatch.setattr(cp.Problem, "solve", fail)
-    for solve in (exp_solvers.solve_exact, slater_witness):
-        with pytest.raises(cp.SolverError, match="Clarabel failed"):
+    for solve, module, operation in (
+        (exp_solvers.solve_exact, cp.Problem, "solve"),
+        (slater_witness, cp.Problem, "solve"),
+        (exp_solvers.solve_exact, certificates, "trajectory_iteration"),
+        (exp_solvers.solve_dual_second_order, dual_second_order, "_newton"),
+    ):
+        error = cp.SolverError() if module is cp.Problem else RuntimeError()
+        with (
+            patch.object(module, operation, side_effect=error),
+            pytest.raises(type(error)) as raised,
+        ):
             solve(binary_model, [1, 1], kl_budget=0.1)
+        assert raised.value is error
 
 
 @pytest.mark.parametrize("status", [cp.OPTIMAL_INACCURATE, cp.INFEASIBLE_INACCURATE])

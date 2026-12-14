@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .._types import ArrayLike, FloatArray
+from .._types import FloatArray
 from ..core import (
     Evaluation,
     Model,
@@ -109,7 +109,7 @@ def _solve_frontier_cone(
 
 def solve_kl_frontier_point(
     model: Model,
-    budgets: ArrayLike,
+    budgets: FloatArray,
     radius: float,
     *,
     lp_policy: FloatArray,
@@ -118,21 +118,20 @@ def solve_kl_frontier_point(
     doctor_reward: float,
 ) -> tuple[dict[str, Any], FloatArray | None, Evaluation | None]:
     """Solve one trajectory-KL frontier point with LP shortcut and Bellman refinement."""
-    budget_arr = np.asarray(budgets, dtype=float)
     if radius >= lp_kl:
         policy, ev = lp_policy, lp_eval
         row: dict[str, Any] = dict(
             kl_budget=radius, status="optimal", method="lp_certificate", kl_price=0.0
         )
     else:
-        row, policy = _solve_frontier_cone(model, budget_arr, radius)
+        row, policy = _solve_frontier_cone(model, budgets, radius)
         if policy is None:
             return row, None, None
         ev = evaluate(model, policy)
 
     row.update(frontier_policy_metrics(model, ev, doctor_reward, lp_eval.reward_return))
     if (
-        np.any(ev.cost_returns > budget_arr + REFERENCE_TOL)
+        np.any(ev.cost_returns > budgets + REFERENCE_TOL)
         or row["trajectory_kl"] > radius + REFERENCE_TOL
         or ev.reward_return > lp_eval.reward_return + REFERENCE_TOL
     ):
@@ -189,7 +188,7 @@ def _solve_local_action_cap(
 
 def solve_local_action_caps(
     model: Model,
-    budgets: ArrayLike,
+    budgets: FloatArray,
     targets: Sequence[tuple[int, int]],
     cap_probabilities: Mapping[tuple[int, int], float],
     *,
@@ -198,9 +197,6 @@ def solve_local_action_caps(
     exp_reward: float,
 ) -> list[dict[str, Any]]:
     """Solve individual and joint local action-cap LPs and verify inclusion ordering."""
-    if len(targets) != 2:
-        raise ValueError("local action-cap comparison requires exactly two targets")
-    budget_arr = np.asarray(budgets, dtype=float)
     edges = {
         (int(s), int(a)): i
         for i, (s, a) in enumerate(zip(model.edge_states, model.edge_actions))
@@ -210,7 +206,7 @@ def solve_local_action_caps(
     rows = [
         _solve_local_action_cap(
             model,
-            budget_arr,
+            budgets,
             group,
             target_edges,
             cap_probabilities,
@@ -259,7 +255,7 @@ def _summarize_radius_result(
 
 def solve_kl_radii(
     model: Model,
-    budgets: ArrayLike,
+    budgets: FloatArray,
     *,
     doctor_reward: float,
     lp_reward: float,

@@ -8,7 +8,7 @@ import pandas as pd
 import typer
 
 from icu_sepsis_cmdp.analysis import mixing_state_profiles
-from icu_sepsis_cmdp.core import Model, evaluate
+from icu_sepsis_cmdp.core import Model, evaluate, evaluate_normalized
 from icu_sepsis_cmdp.data import (
     CLUSTER_LACTATE_COLUMN,
     CLUSTER_MBP_COLUMN,
@@ -51,7 +51,7 @@ def run(
 
     base = dict(tau_hard=opts.tau_hard, w_vp=opts.w_vp, w_iv=opts.w_iv)
     model = build_variant(**base)
-    doctor = evaluate(model, model.reference_policy).returns
+    doctor = evaluate_normalized(model, model.reference_policy).returns
     main_budget = budget_factor * doctor[1:]
     ref = lp_solvers.solve_exact(model, main_budget)
     if ref.status != "optimal":
@@ -65,7 +65,7 @@ def run(
         expert = (
             doctor
             if variant is model
-            else evaluate(variant, variant.reference_policy).returns
+            else evaluate_normalized(variant, variant.reference_policy).returns
         )
         relative = budget_factor * expert[1:]
         modes = (

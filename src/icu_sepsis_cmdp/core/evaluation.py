@@ -71,7 +71,7 @@ def evaluate_normalized(
     )
     policy_transition = cast(sparse.csr_matrix, weights @ model.edge_transition)
     signals = np.column_stack((model.reward, model.costs.T))
-    rhs = np.asarray(weights @ signals, dtype=float)
+    rhs = weights @ signals
     if with_kl:
         local_kl = np.bincount(
             model.edge_states,
@@ -112,10 +112,8 @@ def evaluate_normalized(
 def expert_budgets(model: Model, factor: float | ArrayLike = 0.9) -> FloatArray:
     """Scale the safe clinician's cumulative clinical costs by nonnegative factor(s)."""
     scale = np.asarray(factor, dtype=float)
-    if scale.ndim not in (0, 1) or (scale.ndim == 1 and scale.shape != (2,)):
+    if scale.shape not in ((), (2,)):
         raise ValueError("budget factor must be a scalar or two-element vector")
     if not np.isfinite(scale).all() or (scale < 0).any():
         raise ValueError("budget factor must be finite and nonnegative")
-    return np.asarray(
-        scale * evaluate(model, model.reference_policy).cost_returns, dtype=float
-    )
+    return scale * evaluate_normalized(model, model.reference_policy).cost_returns

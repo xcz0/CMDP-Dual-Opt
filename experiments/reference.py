@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import typer
 
-from icu_sepsis_cmdp.core import evaluate, policy_structure
+from icu_sepsis_cmdp.core import evaluate, evaluate_normalized, policy_structure
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers.exp import policy_metrics, slater_witness
@@ -32,7 +32,7 @@ def run(
     opts: ModelOptions = ctx.obj
     require_undiscounted(opts.gamma)
     model = read_model(opts).model
-    expert = evaluate(model, model.reference_policy)
+    expert = evaluate_normalized(model, model.reference_policy)
     budgets = budget_factor * expert.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
     exp = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)

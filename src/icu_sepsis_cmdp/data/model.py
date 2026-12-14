@@ -80,7 +80,7 @@ def _raw_clinician_metrics(
     n = len(tables.d0)
     transition = np.einsum("sa,sat->st", tables.clinician, tables.transition[:n])
     flow = sparse.eye(n, format="csc") - gamma * sparse.csc_matrix(transition[:, :n].T)
-    visits = np.asarray(splu(flow).solve(tables.d0), dtype=float)
+    visits = splu(flow).solve(tables.d0)
     metrics = np.array(
         [
             visits @ transition[:, n + 1],
@@ -123,24 +123,13 @@ def _build_safe_model(
     return model, selected[:, n : n + 2].sum(axis=1)
 
 
-def _validate_hyperparameters(
-    gamma: float, tau_hard: float, tau_sofa: float, w_vp: float, w_iv: float
-) -> None:
-    if not (0 < gamma <= 1 and 0 <= tau_hard <= 1):
-        raise ValueError("gamma must lie in (0, 1] and tau_hard in [0, 1]")
-    if not np.isfinite([tau_sofa, w_vp, w_iv]).all() or min(w_vp, w_iv) < 0:
-        raise ValueError(
-            "SOFA threshold and weights must be finite with nonnegative weights"
-        )
-
-
 def _dose_exposures(
     n_actions: int, w_vp: float, w_iv: float
 ) -> tuple[IntArray, IntArray, FloatArray]:
     """Decode the 5x5 action grid and compute weighted high-dose exposure per action."""
     levels_iv, levels_vp = action_levels(np.arange(n_actions))
     dose = w_iv * (levels_iv >= HIGH_DOSE_LEVEL) + w_vp * (levels_vp >= HIGH_DOSE_LEVEL)
-    return levels_iv, levels_vp, np.asarray(dose, dtype=float)
+    return levels_iv, levels_vp, dose
 
 
 def _action_grid_audit(
@@ -187,7 +176,12 @@ def build_model(
     with_audit: bool = False,
 ) -> LoadedSepsisModel:
     """Construct a safe, absorbing CMDP from pre-loaded ICU-Sepsis tables."""
-    _validate_hyperparameters(gamma, tau_hard, tau_sofa, w_vp, w_iv)
+    if not (0 < gamma <= 1 and 0 <= tau_hard <= 1):
+        raise ValueError("gamma must lie in (0, 1] and tau_hard in [0, 1]")
+    if not np.isfinite([tau_sofa, w_vp, w_iv]).all() or min(w_vp, w_iv) < 0:
+        raise ValueError(
+            "SOFA threshold and weights must be finite with nonnegative weights"
+        )
     n, n_actions = tables.clinician.shape
     safe, expert, retained_mass = _safe_clinician_policy(
         tables.admissible, tables.clinician, tau_hard

@@ -126,7 +126,11 @@ def test_exp_trace_certification_and_window_summary(instance):
 def test_mixing_profiles_and_chord_knee(one_step_model):
     res = lp_solvers.solve_exact(one_step_model, [0.2, 0.3])
     profiles = mixing_state_profiles(
-        one_step_model, res, sofa=[11.0, 5.0], mean_bp=[-0.5, 0.1], lactate=[1.2, -0.2]
+        one_step_model,
+        res,
+        sofa=np.array([11.0, 5.0]),
+        mean_bp=np.array([-0.5, 0.1]),
+        lactate=np.array([1.2, -0.2]),
     )
     assert profiles.action.tolist() == [0, 3, 15]
     assert profiles.state.eq(0).all()
@@ -220,12 +224,12 @@ def test_sparse_checkpoints_share_one_price_evaluation(
     if problem == "LP":
         solver = lp_solvers.solve_npg_pd
         limits = budgets
-        dual_name = "fixed_price_dual"
+        dual_name = "howard_iteration"
     else:
         solver = exp_solvers.solve_npg_pd
         options["kl_budget"] = 0.5
         limits = np.r_[budgets, 0.5]
-        dual_name = "trajectory_kl_dual"
+        dual_name = "trajectory_iteration"
 
     result = solver(model, budgets, **options)
     dense = solver(model, budgets, **(options | dict(checkpoints=range(8))))
@@ -252,13 +256,6 @@ def test_sparse_checkpoints_share_one_price_evaluation(
     )
     assert counter.call_count == len(result.trace)
     assert len(rows) == 3 * len(result.trace)
-
-
-def test_missing_last_solution_reports_status():
-    from icu_sepsis_cmdp.solvers import SolverResult
-
-    with pytest.raises(ValueError, match="infeasible"):
-        _ = SolverResult(status="infeasible").last_solution
 
 
 def test_mixed_windows_use_last_checkpoints_and_round_up():

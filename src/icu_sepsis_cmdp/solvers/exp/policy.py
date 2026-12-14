@@ -5,7 +5,8 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..._types import ArrayLike
-from ...core import Model, finite_kl_support, trajectory_kl
+from ...core import Model, finite_kl_support
+from ...core.kl import occupancy_kl
 from ..base import SolverResult, validate_iterations
 from ..policy_runner import MirrorStep, PolicyRun, project_multipliers
 from .common import trajectory_budgets, zero_radius
@@ -43,7 +44,7 @@ def solve_npg_pd(
         run.advance(
             mirror.increment(model, run.evaluation, run.logits, prices, eta, prices[2])
         )
-        path_kl = trajectory_kl(model, run.evaluation.edge_occupancy)
+        path_kl = occupancy_kl(model, run.evaluation.edge_occupancy)
         costs = np.r_[run.evaluation.cost_returns, path_kl]
         prices = project_multipliers(prices, steps, costs, limits)
         run.record(k, k, prices, path_kl=path_kl, input_prices=input_prices)

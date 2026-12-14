@@ -13,7 +13,7 @@ from ...core import (
     Evaluation,
     FiniteKLSupport,
     Model,
-    evaluate,
+    evaluate_normalized,
     recover_policy,
     trajectory_kl,
 )
@@ -67,24 +67,21 @@ class ConeVariables:
 
     def solution(self, prices: FloatArray) -> ConicSolution | None:
         """Only expose a solution when every certificate component is present."""
+        mu, t, nu = self.mu.value, self.t.value, self.nu.value
+        flow, marginal = self.flow.dual_value, self.marginal.dual_value
         duals = self.cone.dual_value
-        values = (
-            self.mu.value,
-            self.t.value,
-            self.nu.value,
-            self.flow.dual_value,
-            self.marginal.dual_value,
-        )
-        if duals is None or any(v is None for v in (*values, *duals)):
+        if mu is None or t is None or nu is None or flow is None or marginal is None:
+            return None
+        if duals is None or any(v is None for v in duals):
             return None
         return ConicSolution(
-            mu=np.asarray(self.mu.value),
-            t=np.asarray(self.t.value),
-            nu=np.asarray(self.nu.value),
-            flow_dual=np.asarray(self.flow.dual_value),
-            marginal_dual=np.asarray(self.marginal.dual_value),
-            prices=prices,
-            cone_dual=np.column_stack([np.asarray(v) for v in duals]),
+            mu,
+            t,
+            nu,
+            np.asarray(flow),
+            np.asarray(marginal),
+            prices,
+            np.asarray(duals).T,
         )
 
 
@@ -125,15 +122,14 @@ def within_reference_tol(errors: Sequence[float]) -> bool:
 def policy_metrics(
     model: Model,
     evaluation: Evaluation,
-    budgets: ArrayLike,
+    budgets: FloatArray,
     kl_budget: float | None,
     *,
     equality: BoolArray | None = None,
 ) -> dict[str, Any]:
     """Evaluate clinical and optional KL budgets in their original units for one policy."""
-    budget_arr = np.asarray(budgets, dtype=float)
     kl = trajectory_kl(model, evaluation.edge_occupancy)
-    deviations = evaluation.cost_returns - budget_arr
+    deviations = evaluation.cost_returns - budgets
     if kl_budget is not None:
         deviations = np.r_[deviations, kl - kl_budget]
     violations = (
@@ -169,7 +165,7 @@ def recover_cone_policy(
     """Reevaluate the lifted policy, retaining residuals of the raw cone mass."""
     mu = support.expand_occupancy(conic.mu)
     policy = recover_policy(model, np.maximum(mu, 0.0))
-    evaluation = evaluate(model, policy)
+    evaluation = evaluate_normalized(model, policy)
     kl_budget = float(limits[2]) if limits.size == 3 else None
     diagnostics.update(
         policy_metrics(model, evaluation, limits[:2], kl_budget, equality=equality)
@@ -184,19 +180,22 @@ def recover_cone_policy(
 
 
 def trajectory_budgets(
-    model: Model, budgets: ArrayLike, kl_budget: float
+    model: Model, budgets: ArrayLike, kl_budget: float | None = None
 ) -> FloatArray:
-    """Validate gamma=1, finite clinical budgets, and nonnegative finite kl_budget."""
+    """Radius problems supply only the two clinical limits."""
     if model.discount_factor != 1:
         raise ValueError("trajectory KL requires gamma=1")
-    if not np.isfinite(kl_budget) or kl_budget < 0:
+    clinical = budget_vector(budgets)
+    if kl_budget is None:
+        return clinical
+    if not 0 <= kl_budget < np.inf:
         raise ValueError("kl_budget must be finite and nonnegative")
-    return np.r_[budget_vector(budgets), float(kl_budget)]
+    return np.r_[clinical, kl_budget]
 
 
 def zero_radius(model: Model, limits: FloatArray) -> SolverResult:
     """Solve the analytic kl_budget == 0 case using model.reference_policy directly."""
-    evaluation = evaluate(model, model.reference_policy)
+    evaluation = evaluate_normalized(model, model.reference_policy)
     metrics = policy_metrics(model, evaluation, limits[:2], float(limits[2]))
     if metrics["budget_violation"] > REFERENCE_TOL:
         return SolverResult(status="infeasible", diagnostics=metrics)

@@ -18,7 +18,6 @@ from .common import (
     within_reference_tol,
 )
 
-
 # Numerical tolerance for the dimensionless 0/1 relative-interior LP certificate.
 FACE_INDICATOR_TOL = 1e-8
 
@@ -175,14 +174,12 @@ def _solve_support_lp(
     ):
         return _SupportLpResult(raw_status=raw_status)
 
-    mu_val = np.asarray(mu.value, dtype=float)
-    flow_dual = np.asarray(flow_eq.dual_value, dtype=float)
-    prices = np.asarray(budget_ub.dual_value, dtype=float)
+    mu_val = mu.value
+    flow_dual = np.asarray(flow_eq.dual_value)
+    prices = np.asarray(budget_ub.dual_value)
     primal_obj = float(r_sup @ np.maximum(mu_val, 0.0))
     dual_obj = float(support.initial_distribution @ flow_dual + budgets @ prices)
-    reduced_costs = np.asarray(
-        support.flow.T @ flow_dual + clinical.T @ prices - r_sup, dtype=float
-    )
+    reduced_costs = support.flow.T @ flow_dual + clinical.T @ prices - r_sup
     errors = [
         -mu_val.min(),
         np.max(np.abs(support.flow @ mu_val - support.initial_distribution)),

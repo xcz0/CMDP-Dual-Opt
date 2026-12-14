@@ -9,16 +9,30 @@ from scipy.sparse.linalg import spsolve
 from .._types import ArrayLike, FloatArray, IntArray
 from .bellman import solve_newton_step
 from .evaluation import Evaluation, evaluate_normalized
-from .kl import trajectory_kl
+from .kl import occupancy_kl
 from .model import Model
 from .support import FiniteKLSupport, finite_kl_subgraph
 
 MAX_POLICY_ITERATIONS = 1000
+BELLMAN_TOL = 1e-12
 
 
-def _validate_positive_tol(tol: float) -> None:
-    if not np.isfinite(tol) or tol <= 0:
-        raise ValueError("Bellman residual tolerance must be positive and finite")
+def _dual_inputs(
+    budgets: ArrayLike, prices: ArrayLike, size: int, tol: float
+) -> tuple[FloatArray, FloatArray]:
+    limits = np.asarray(budgets, dtype=float)
+    x = np.asarray(prices, dtype=float)
+    if (
+        limits.shape != (size,)
+        or not np.isfinite(limits).all()
+        or (size == 3 and limits[2] < 0)
+    ):
+        raise ValueError("invalid budgets for fixed-price evaluation")
+    if x.shape != (size,) or not np.isfinite(x).all() or (x < 0).any():
+        raise ValueError("expected finite nonnegative dual prices")
+    if not 0 < tol < np.inf:
+        raise ValueError("Bellman tolerance must be positive and finite")
+    return limits, x
 
 
 @dataclass(frozen=True)
@@ -34,52 +48,37 @@ def fixed_price_dual(
     model: Model,
     budgets: ArrayLike,
     prices: ArrayLike,
-    edges: ArrayLike | None = None,
+    edges: IntArray | None = None,
     *,
-    tol: float = 1e-12,
+    tol: float = BELLMAN_TOL,
 ) -> FixedPriceDual:
     """Howard policy iteration on safe edges. Return g, warm start, and residual."""
-    price_arr = np.asarray(prices, dtype=float)
-    if (
-        price_arr.shape != (2,)
-        or not np.isfinite(price_arr).all()
-        or (price_arr < 0).any()
-    ):
-        raise ValueError("dual prices must be two nonnegative finite numbers")
-    budget_arr = np.asarray(budgets, dtype=float)
-    if budget_arr.shape != (2,) or not np.isfinite(budget_arr).all():
-        raise ValueError("dual evaluation requires two finite budgets")
-    _validate_positive_tol(tol)
+    limits, x = _dual_inputs(budgets, prices, 2, tol)
+    return howard_iteration(model, limits, x, edges, tol=tol)
 
-    reward = model.reward - price_arr @ model.costs
+
+def howard_iteration(
+    model: Model,
+    budgets: FloatArray,
+    prices: FloatArray,
+    edges: IntArray | None = None,
+    *,
+    tol: float = BELLMAN_TOL,
+) -> FixedPriceDual:
+    """Start from the first edge per state or a previous greedy solution."""
+    reward = model.reward - prices @ model.costs
     starts = np.searchsorted(model.edge_states, np.arange(model.n_states))
-    if edges is None:
-        edge_arr = starts.copy()
-    else:
-        edge_arr = np.asarray(edges)
-        if (
-            edge_arr.shape != starts.shape
-            or not np.issubdtype(edge_arr.dtype, np.integer)
-            or (edge_arr < 0).any()
-            or (edge_arr >= len(reward)).any()
-            or not np.array_equal(
-                model.edge_states[edge_arr], np.arange(model.n_states)
-            )
-        ):
-            raise ValueError("warm start requires one safe edge per state")
-
+    edge_arr = starts if edges is None else edges
     residual = float("inf")
     # B[:, edge_arr].T is the deterministic policy's Bellman system.
     for _ in range(MAX_POLICY_ITERATIONS):
-        value = np.asarray(
-            spsolve(model.flow[:, edge_arr].T.tocsc(), reward[edge_arr]), dtype=float
-        )
+        value = spsolve(model.flow[:, edge_arr].T.tocsc(), reward[edge_arr])
         q = reward + model.discount_factor * (model.edge_transition @ value)
         best = np.maximum.reduceat(q, starts)
         residual = float(np.max(np.abs(best - value)))
         if residual <= tol:
             return FixedPriceDual(
-                float(model.initial_distribution @ value + price_arr @ budget_arr),
+                float(model.initial_distribution @ value + prices @ budgets),
                 edge_arr,
                 residual,
             )
@@ -138,85 +137,66 @@ def _regularized_bellman_backup(
     return greedy, target
 
 
-def _initial_dual_value(
-    model: Model, support: FiniteKLSupport, value: ArrayLike | None
-) -> FloatArray:
-    if value is None:
-        return np.zeros(support.n_states, dtype=float)
-    arr = np.asarray(value, dtype=float)
-    if not np.isfinite(arr).all():
-        raise ValueError("warm-start value must be finite")
-    if arr.shape == (model.n_states,):
-        return arr[support.reachable].copy()
-    if arr.shape == (support.n_states,):
-        return arr.copy()
-    raise ValueError("warm-start value must match full or reachable state count")
-
-
 def trajectory_kl_dual(
     model: Model,
     budgets: ArrayLike,
     prices: ArrayLike,
     *,
     support: FiniteKLSupport | None = None,
-    value: ArrayLike | None = None,
-    tol: float = 1e-12,
+    value: FloatArray | None = None,
+    tol: float = BELLMAN_TOL,
 ) -> TrajectoryDual:
     """Evaluate the three-price dual by regularized policy iteration on finite-KL."""
-    budget_arr = np.asarray(budgets, dtype=float)
-    price_arr = np.asarray(prices, dtype=float)
     if model.discount_factor != 1:
         raise ValueError("trajectory KL requires gamma=1")
-    if (
-        budget_arr.shape != (3,)
-        or not np.isfinite(budget_arr).all()
-        or budget_arr[2] < 0
-    ):
-        raise ValueError("expected three finite budgets with a nonnegative KL radius")
-    if (
-        price_arr.shape != (3,)
-        or not np.isfinite(price_arr).all()
-        or (price_arr < 0).any()
-    ):
-        raise ValueError("expected three finite nonnegative prices")
-    _validate_positive_tol(tol)
+    limits, x = _dual_inputs(budgets, prices, 3, tol)
+    if support is None:
+        support = finite_kl_subgraph(model)
+    return trajectory_iteration(model, limits, x, support, value, tol=tol)
 
-    kl_support = finite_kl_subgraph(model) if support is None else support
-    reward = (
-        model.reward[kl_support.edges]
-        - price_arr[:2] @ model.costs[:, kl_support.edges]
-    )
-    tau = float(price_arr[2])
-    edge_ids = np.arange(kl_support.n_edges)
-    val = _initial_dual_value(model, kl_support, value)
+
+def trajectory_iteration(
+    model: Model,
+    budgets: FloatArray,
+    prices: FloatArray,
+    support: FiniteKLSupport,
+    value: FloatArray | None = None,
+    *,
+    tol: float = BELLMAN_TOL,
+) -> TrajectoryDual:
+    """Newton-Bellman iteration, optionally seeded by the previous full value."""
+    reward = model.reward[support.edges] - prices[:2] @ model.costs[:, support.edges]
+    tau = float(prices[2])
+    edge_ids = np.arange(support.n_edges)
+    val = np.zeros(support.n_states) if value is None else value[support.reachable]
     residual = float("inf")
 
     for iteration in range(1, MAX_POLICY_ITERATIONS + 1):
-        q = reward + kl_support.edge_transition @ val
-        greedy, target = _regularized_bellman_backup(q, kl_support, tau)
+        q = reward + support.edge_transition @ val
+        greedy, target = _regularized_bellman_backup(q, support, tau)
         residual = float(np.max(np.abs(target - val)))
         if residual <= tol:
-            full_value = kl_support.expand_value(val)
-            full_policy = kl_support.expand_policy(model, greedy)
+            full_value = support.expand_value(val)
+            full_policy = support.expand_policy(model, greedy)
             evaluation = evaluate_normalized(model, full_policy)
             costs = np.r_[
-                evaluation.cost_returns, trajectory_kl(model, evaluation.edge_occupancy)
+                evaluation.cost_returns, occupancy_kl(model, evaluation.edge_occupancy)
             ]
             return TrajectoryDual(
                 objective=float(
-                    model.initial_distribution @ full_value + budget_arr @ price_arr
+                    model.initial_distribution @ full_value + budgets @ prices
                 ),
                 value=full_value,
                 policy=full_policy,
-                budget_slack=budget_arr - costs,
+                budget_slack=budgets - costs,
                 bellman_residual=residual,
                 policy_evaluations=iteration,
                 evaluation=evaluation,
             )
         # The Newton step for T(V) - V exactly evaluates the greedy policy.
         weights = sparse.csr_matrix(
-            (greedy, (kl_support.edge_states, edge_ids)),
-            shape=kl_support.flow.shape,
+            (greedy, (support.edge_states, edge_ids)),
+            shape=support.flow.shape,
         )
-        val += solve_newton_step(kl_support, weights, target - val)
+        val += solve_newton_step(support, weights, target - val)
     raise RuntimeError(f"Trajectory KL dual failed Bellman residual check: {residual}")

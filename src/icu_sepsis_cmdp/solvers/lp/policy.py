@@ -10,7 +10,6 @@ from ..base import (
     SolverResult,
     budget_vector,
     validate_iterations,
-    validate_positive_int,
 )
 from ..policy_runner import PolicyRun, project_multipliers
 
@@ -128,8 +127,7 @@ def solve_alm_npg(
 ) -> SolverResult:
     """Hold the outer multiplier fixed throughout each batch of inner updates."""
     limits = budget_vector(budgets)
-    validate_iterations(max_iter, log_every, eta=eta, rho=rho)
-    validate_positive_int("inner_steps", inner_steps)
+    validate_iterations(max_iter, log_every, eta=eta, rho=rho, inner_steps=inner_steps)
     scale = _budget_scale(limits, normalize)
     scaled_prices = np.zeros(2)
     run = PolicyRun(model, limits, max_iter, log_every, checkpoints)

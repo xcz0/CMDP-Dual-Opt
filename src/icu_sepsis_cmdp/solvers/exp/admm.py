@@ -60,7 +60,7 @@ class _AffineProjection:
         )
         residual = self.F @ mass - self.rhs
         residual[-2:] += slack[:2]
-        price = np.asarray(self.factor.solve(residual), dtype=float)
+        price = self.factor.solve(residual)
         grad = self.FT @ price
         mass = mass - grad + (self.correction * np.bincount(s, grad))[s]
         z = p * np.bincount(s, mass)[s]

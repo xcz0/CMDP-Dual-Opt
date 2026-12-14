@@ -8,8 +8,8 @@ from ..core import (
     Model,
     evaluate_normalized,
     recover_policy,
-    trajectory_kl,
 )
+from ..core.kl import occupancy_kl
 from .base import (
     Checkpoint,
     PolicySolution,
@@ -69,7 +69,7 @@ class ADMMRun:
         policy = recover_policy(self.model, edge_mass)
         evaluation = evaluate_normalized(self.model, policy)
         occupancy = evaluation.edge_occupancy
-        kl = trajectory_kl(self.model, occupancy) if support is not None else None
+        kl = occupancy_kl(self.model, occupancy) if support is not None else None
         metrics = iterate_metrics(evaluation.returns, kl)
         metrics.update(rho=rho, primal_residual=primal, dual_residual=dual)
         self.trace.append(

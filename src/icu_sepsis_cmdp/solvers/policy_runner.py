@@ -1,6 +1,7 @@
 """Policy-space iteration, occupancy averaging, and checkpoint recovery."""
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -9,12 +10,20 @@ from ..core import (
     Evaluation,
     Model,
     evaluate,
+    evaluate_normalized,
     recover_policy,
     state_softmax,
     trajectory_kl,
 )
-from ..core.evaluation import _evaluate_normalized
-from .base import Checkpoint, iterate_metrics, PolicySolution, RunTimer, SolverResult
+from .base import (
+    Checkpoint,
+    IterateMetrics,
+    PolicySolution,
+    RunTimer,
+    SolverResult,
+    Variant,
+    iterate_metrics,
+)
 
 _LP_ZERO_PRIOR_EPS = 1e-12
 
@@ -31,35 +40,74 @@ def project_multipliers(
     return np.maximum(0.0, multipliers + step * scaled_violation)
 
 
-def mirror_increment(
-    model: Model,
-    ev: Evaluation,
-    logits: FloatArray,
-    prices: FloatArray,
-    eta: float,
-    tau: float,
-    active: BoolArray,
-    log_reference: FloatArray,
-    *,
-    entropy: bool = False,
-) -> FloatArray:
-    """Put the current action penalty in the prox and future penalty in Q."""
-    future = ev.entropy_value if entropy else ev.kl_value
-    assert future is not None
-    q = ev.reward_q - prices[:2] @ ev.cost_q
-    q += (tau if entropy else -tau) * (model.edge_transition @ future)
-    delta = np.zeros_like(q)
-    delta[active] = (
-        eta / (1 + eta * tau) * (q[active] + tau * (log_reference - logits[active]))
-    )
-    return delta
+@dataclass(frozen=True)
+class MirrorStep:
+    """Fixed support and log reference for KL or entropy mirror updates."""
+
+    active: BoolArray
+    log_reference: FloatArray
+    entropy: bool = False
+
+    def increment(
+        self,
+        model: Model,
+        evaluation: Evaluation,
+        logits: FloatArray,
+        prices: FloatArray,
+        eta: float,
+        tau: float,
+    ) -> FloatArray:
+        """Put the current action penalty in the prox and future penalty in Q."""
+        future = evaluation.entropy_value if self.entropy else evaluation.kl_value
+        if future is None:
+            raise ValueError(
+                "Mirror update requires the corresponding regularized value"
+            )
+        q = evaluation.reward_q - prices[:2] @ evaluation.cost_q
+        q += (tau if self.entropy else -tau) * (model.edge_transition @ future)
+        active = self.active
+        delta = np.zeros_like(q)
+        delta[active] = (
+            eta
+            / (1 + eta * tau)
+            * (q[active] + tau * (self.log_reference - logits[active]))
+        )
+        return delta
+
+
+class OccupancyAverager:
+    """Average iterates 1..k and floor(k/2)+1..k using selected prefix sums."""
+
+    def __init__(self, n_edges: int, logged: set[int]) -> None:
+        self.total = np.zeros(n_edges)
+        self.half_steps = {k // 2 for k in logged}
+        self.prefixes: dict[int, FloatArray] = {}
+
+    def add(self, iteration: int, occupancy: FloatArray) -> None:
+        if iteration > 0:
+            self.total += occupancy
+        if iteration in self.half_steps:
+            self.prefixes[iteration] = self.total.copy()
+
+    def averages(
+        self, iteration: int, current: FloatArray
+    ) -> dict[Variant, FloatArray]:
+        if iteration == 0:
+            return {"avg": current, "tail": current}
+        halfway = iteration // 2
+        return {
+            "avg": self.total / iteration,
+            "tail": (self.total - self.prefixes[halfway]) / (iteration - halfway),
+        }
 
 
 def _initial_logits(model: Model, *, with_kl: bool) -> FloatArray:
     # LP mirror steps may explore zero-prior edges; finite path KL excludes them.
-    logits = np.log(np.where(model.expert > 0, model.expert, _LP_ZERO_PRIOR_EPS))
+    logits = np.log(
+        np.where(model.reference_policy > 0, model.reference_policy, _LP_ZERO_PRIOR_EPS)
+    )
     if with_kl:
-        logits[model.expert == 0] = -np.inf
+        logits[model.reference_policy == 0] = -np.inf
     return logits
 
 
@@ -103,11 +151,9 @@ class PolicyRun:
 
         self.milestones: set[int] = _validate_checkpoints(checkpoints, max_iter)
         self.logged: set[int] = set(range(0, max_iter + 1, log_every)) | self.milestones
-        self.mu_sum: FloatArray | None = np.zeros_like(self.logits) if average else None
-        self.half_steps: set[int] = (
-            {k // 2 for k in self.logged} if self.mu_sum is not None else set()
+        self.averager = (
+            OccupancyAverager(model.n_edges, self.logged) if average else None
         )
-        self.prefixes: dict[int, FloatArray] = {}
         self.trace: list[Checkpoint] = []
         self.timer.finish_init()
 
@@ -123,13 +169,13 @@ class PolicyRun:
         lagrangian_value = (
             evaluation.reward_value - budget_multipliers @ evaluation.cost_values
         )
-        return lagrangian_q - lagrangian_value[self.model.states]
+        return lagrangian_q - lagrangian_value[self.model.edge_states]
 
     def advance(self, logit_step: FloatArray) -> None:
         """Apply a logit increment and re-evaluate the resulting softmax policy."""
         self.logits += logit_step
         self.policy = state_softmax(self.model, self.logits)
-        self.evaluation = _evaluate_normalized(
+        self.evaluation = evaluate_normalized(
             self.model,
             self.policy,
             with_kl=self.with_kl,
@@ -148,36 +194,29 @@ class PolicyRun:
     ) -> None:
         """Accumulate occupancy sums and record logged checkpoint diagnostics."""
         evaluation = self.evaluation
-        if self.mu_sum is not None:
-            if iteration > 0:
-                self.mu_sum += evaluation.edge_occupancy
-            if iteration in self.half_steps:
-                self.prefixes[iteration] = self.mu_sum.copy()
+        if self.averager is not None:
+            self.averager.add(iteration, evaluation.edge_occupancy)
         if iteration not in self.logged:
             return
 
         tick, core_s = self.timer.begin_diagnostic()
         if self.with_kl and path_kl is None:
             path_kl = trajectory_kl(self.model, evaluation.edge_occupancy)
-        variants = {"last": iterate_metrics(evaluation.returns, path_kl)}
+        variants: dict[Variant, IterateMetrics] = {
+            "last": iterate_metrics(evaluation.returns, path_kl)
+        }
         save = iteration in self.milestones
-        solutions = (
+        solutions: dict[Variant, PolicySolution] = (
             {"last": PolicySolution(self.policy, evaluation.edge_occupancy)}
             if save
             else {}
         )
-        if self.mu_sum is not None:
-            halfway = iteration // 2
-            average = (
-                self.mu_sum / iteration if iteration else evaluation.edge_occupancy
-            )
-            tail = (
-                (self.mu_sum - self.prefixes[halfway]) / (iteration - halfway)
-                if iteration
-                else evaluation.edge_occupancy
-            )
-            for variant, occupancy in (("avg", average), ("tail", tail)):
-                returns = np.r_[self.model.r @ occupancy, self.model.C @ occupancy]
+        if self.averager is not None:
+            averages = self.averager.averages(iteration, evaluation.edge_occupancy)
+            for variant, occupancy in averages.items():
+                returns = np.r_[
+                    self.model.reward @ occupancy, self.model.costs @ occupancy
+                ]
                 kl = trajectory_kl(self.model, occupancy) if self.with_kl else None
                 variants[variant] = iterate_metrics(returns, kl)
                 if save:

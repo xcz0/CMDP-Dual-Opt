@@ -5,8 +5,7 @@ from collections.abc import Iterable
 import numpy as np
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Model, state_softmax
-from ...core.evaluation import _evaluate_normalized
+from ...core import Model, evaluate_normalized, state_softmax
 from ..base import (
     SolverResult,
     budget_vector,
@@ -99,7 +98,7 @@ def solve_optimistic_npg_pd(
             )
             / scale
         )
-        prediction = _evaluate_normalized(model, state_softmax(model, predicted_logits))
+        prediction = evaluate_normalized(model, state_softmax(model, predicted_logits))
 
         run.advance(eta * run.advantage(predicted_prices, prediction))
         scaled_prices = project_multipliers(

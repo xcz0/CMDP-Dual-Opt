@@ -19,10 +19,11 @@ class _AffineProjection:
 
     def __init__(self, model: Model, budgets: FloatArray) -> None:
         self.A = sparse.bmat(
-            [[model.B, None], [sparse.csr_matrix(model.C), sparse.eye(2)]], format="csr"
+            [[model.flow, None], [sparse.csr_matrix(model.costs), sparse.eye(2)]],
+            format="csr",
         )
         self.transpose = self.A.T.tocsr()
-        self.b = np.r_[model.d0, budgets]
+        self.b = np.r_[model.initial_distribution, budgets]
         gram = (self.A @ self.transpose).toarray(order="F")
         self.factor = cho_factor(gram, lower=True, overwrite_a=True, check_finite=False)
 
@@ -65,7 +66,7 @@ def solve(
     run = ADMMRun(model, max_iter, log_every, rho, tol, alpha)
 
     projection = _AffineProjection(model, budget_arr)
-    c = np.r_[-model.r, 0.0, 0.0]
+    c = np.r_[-model.reward, 0.0, 0.0]
     z = np.zeros_like(c)
     u = np.zeros_like(c)
     rho_updates = 0

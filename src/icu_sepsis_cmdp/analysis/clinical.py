@@ -15,9 +15,13 @@ from ..core import (
     uniform_policy,
     visit_weighted_kl,
 )
-from ..solvers import PolicySolution, SolverResult
+from ..solvers import (
+    FEASIBILITY_TOL,
+    PolicySolution,
+    SolverResult,
+    final_window_summary,
+)
 from ..solvers import lp as lp_solvers
-from ..solvers import FEASIBILITY_TOL, final_window_summary
 
 
 def clinical_baselines(
@@ -32,11 +36,11 @@ def clinical_baselines(
         pairs.append(("Raw expert", raw_metrics))
     pairs.extend(
         [
-            ("Safe expert", evaluate(model, model.expert).returns),
+            ("Safe expert", evaluate(model, model.reference_policy).returns),
             ("Safe uniform", evaluate(model, uniform_policy(model)).returns),
             (
                 "Reward optimum",
-                evaluate(model, unconstrained.solutions["last"].policy).returns,
+                evaluate(model, unconstrained.last_solution.policy).returns,
             ),
         ]
     )
@@ -56,7 +60,7 @@ def solve_lp_budget_point(model: Model, budgets: ArrayLike) -> dict[str, Any]:
     if result.status == "optimal":
         assert result.budget_multipliers is not None
         row.update(
-            reward=float(model.r @ result.solutions["last"].edge_occupancy),
+            reward=float(model.reward @ result.last_solution.edge_occupancy),
             lambda1=float(result.budget_multipliers[0]),
             lambda2=float(result.budget_multipliers[1]),
         )
@@ -83,12 +87,16 @@ def lp_policy_metrics(
         cost2=float(c2),
         violation1=float(c1 - budget_arr[0]),
         violation2=float(c2 - budget_arr[1]),
-        abs_reward_error=float(abs(j - model.r @ ref.edge_occupancy)),
+        abs_reward_error=float(abs(j - model.reward @ ref.edge_occupancy)),
         randomized_states=structure["randomized_states"],
         extra_actions=structure["extra_actions"],
         kl_lp_to_policy=kl,
         flow_residual=float(
-            np.max(np.abs(model.B @ evaluated.edge_occupancy - model.d0))
+            np.max(
+                np.abs(
+                    model.flow @ evaluated.edge_occupancy - model.initial_distribution
+                )
+            )
         ),
     )
 
@@ -117,20 +125,18 @@ def verify_lp_reference(
         if not abs(float(ref.diagnostics[key])) <= 1e-7:
             raise ValueError(f"Reference LP fails {key}: {ref.diagnostics[key]}")
 
-    upper, _, residual = fixed_price_dual(
-        model, budget_arr, np.maximum(ref.budget_multipliers, 0.0)
-    )
-    solution = ref.solutions["last"]
-    reward = float(model.r @ solution.edge_occupancy)
-    if abs(upper - reward) > 1e-8:
+    dual = fixed_price_dual(model, budget_arr, np.maximum(ref.budget_multipliers, 0.0))
+    solution = ref.last_solution
+    reward = float(model.reward @ solution.edge_occupancy)
+    if abs(dual.objective - reward) > 1e-8:
         raise ValueError("LP and fixed-price policy iteration disagree")
 
     reference = dict(
         reward=reward,
         lambda1=float(ref.budget_multipliers[0]),
         lambda2=float(ref.budget_multipliers[1]),
-        dual_value=upper,
-        bellman_residual=residual,
+        dual_value=dual.objective,
+        bellman_residual=dual.bellman_residual,
     )
     lp_summary = lp_policy_metrics(
         model, solution.policy, evaluate(model, solution.policy), solution, budget_arr
@@ -143,7 +149,7 @@ def verify_lp_reference(
         evaluations=0,
         feasible=max(lp_summary["violation1"], lp_summary["violation2"])
         <= FEASIBILITY_TOL,
-        duality_gap=upper - lp_summary["reward"],
+        duality_gap=dual.objective - lp_summary["reward"],
     )
     if (
         not lp_summary["feasible"]

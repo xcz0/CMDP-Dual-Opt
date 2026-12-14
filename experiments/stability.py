@@ -4,31 +4,32 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from joblib import Parallel, delayed, parallel_config
-import pandas as pd
 import numpy as np
-from scipy.special import entr
+import pandas as pd
 import typer
-
-from icu_sepsis_cmdp.plotting import plot_spectrum
+from joblib import Parallel, delayed, parallel_config
+from scipy.special import entr
 
 from icu_sepsis_cmdp._types import FloatArray
-from icu_sepsis_cmdp.analysis.stability import Setting, settings, equilibrium_spectra
+from icu_sepsis_cmdp.analysis.stability import Setting, equilibrium_spectra, settings
 from icu_sepsis_cmdp.core import (
     Model,
     evaluate,
     expert_budgets,
     finite_kl_subgraph,
+    support_model,
     trajectory_kl,
     trajectory_kl_dual,
 )
+from icu_sepsis_cmdp.plotting import plot_spectrum
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
     SolverResult,
     certify_trace,
+    exp,
     final_window_summary,
+    lp,
 )
-from icu_sepsis_cmdp.solvers import exp, lp
 from icu_sepsis_cmdp.solvers.exp.certificates import refine_prices
 from icu_sepsis_cmdp.solvers.lp import regularized
 
@@ -93,11 +94,15 @@ def _inner_diagnostics(
             support=support,
         )
         value = dual.value
-        visits = np.bincount(model.states, solution.edge_occupancy, minlength=model.n)
+        visits = np.bincount(
+            model.edge_states, solution.edge_occupancy, minlength=model.n_states
+        )
         bonus = (
             float(
                 visits
-                @ np.bincount(model.states, entr(solution.policy), minlength=model.n)
+                @ np.bincount(
+                    model.edge_states, entr(solution.policy), minlength=model.n_states
+                )
             )
             if entropy
             else -trajectory_kl(model, solution.edge_occupancy)
@@ -205,7 +210,7 @@ def run(
         plot_spectrum(pd.read_csv(out_dir / "spectrum.csv"), out_dir)
         return
     require_undiscounted(opts.gamma)
-    model = regularized.support_model(read_model(opts).model)
+    model = support_model(read_model(opts).model)
     limits = np.r_[expert_budgets(model, budget_factor), kl_budget]
     clinical = lp.solve_exact(model, limits[:2])
     conic = exp.solve_exact(model, limits[:2], kl_budget=kl_budget)
@@ -230,7 +235,7 @@ def run(
         )
     cases = settings(float(ref.budget_multipliers[2]))
     rewards = [
-        evaluate(model, sol.solutions["last"].policy).reward_return
+        evaluate(model, sol.last_solution.policy).reward_return
         for sol in (clinical, ref)
     ]
     write_json(
@@ -248,8 +253,8 @@ def run(
             iterations=iterations,
             log_every=log_every,
             jobs=jobs,
-            states=model.n,
-            edges=model.r.size,
+            states=model.n_states,
+            edges=model.n_edges,
             lp_prices=clinical.budget_multipliers,
             exp_prices=ref.budget_multipliers,
             reference_rewards=rewards,

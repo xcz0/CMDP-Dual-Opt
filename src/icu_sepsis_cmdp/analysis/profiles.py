@@ -36,15 +36,15 @@ def mixing_state_profiles(
         ("mean_bp", mbp_arr),
         ("lactate", lactate_arr),
     ):
-        if arr.shape != (model.n,):
+        if arr.shape != (model.n_states,):
             raise ValueError(f"{name} must have one entry per transient state")
 
     ev = evaluate(model, solution.policy)
     active = solution.edge_occupancy > OCCUPANCY_THRESHOLD
     counts = active_action_counts(model, solution.edge_occupancy)
     rows: list[dict[str, Any]] = []
-    for edge in np.flatnonzero(active & (counts[model.states] > 1)):
-        s, a = int(model.states[edge]), int(model.actions[edge])
+    for edge in np.flatnonzero(active & (counts[model.edge_states] > 1)):
+        s, a = int(model.edge_states[edge]), int(model.edge_actions[edge])
         iv, vp = action_levels(a)
         qr = float(ev.reward_q[edge])
         q1, q2 = (float(v) for v in ev.cost_q[:, edge])
@@ -58,7 +58,7 @@ def mixing_state_profiles(
                 iv=int(iv),
                 vp=int(vp),
                 lp_prob=float(solution.policy[edge]),
-                expert_prob=float(model.expert[edge]),
+                expert_prob=float(model.reference_policy[edge]),
                 q_reward=qr,
                 q_sofa=q1,
                 q_dose=q2,
@@ -81,8 +81,8 @@ def state_action_profiles(
     policy_arr = np.asarray(policy, dtype=float)
     rows: list[dict[str, Any]] = []
     for s in states:
-        for edge in np.flatnonzero(model.states == s):
-            a = int(model.actions[edge])
+        for edge in np.flatnonzero(model.edge_states == s):
+            a = int(model.edge_actions[edge])
             iv, vp = action_levels(a)
             rows.append(
                 dict(

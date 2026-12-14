@@ -24,10 +24,12 @@ flowchart LR
 ## 建模与评估
 
 - `data/tables.py` 的 `load_tables` 校验官方表。`data/model.py` 的 `build_model` 可复用同一批表构造多个配置，每次检查吸收性，拒绝无折扣下存在封闭瞬态子集的配置。`load_model` 合并上述两步。
-- `LoadedSepsisModel.model` 保存 `core.Model`，`matrix_s` 记录代价和矩阵构造耗时。仅在 `with_audit=True` 时计算原始医生指标 `raw_metrics` 和动作审计 `audit`。状态与动作的对应关系由 `model.states` 和 `model.actions` 给出，见[符号与字段](assumptions_and_defaults.md#二数据编码与符号映射)。
-- `core.evaluate` 返回 `Evaluation`。单次 LU 分解同时用于价值和访问量计算。`with_kl` 与 `with_entropy` 控制可选价值项。`recover_policy` 在零访问状态回退到 `model.expert`。
-- `core/kl.py` 计算轨迹 KL 和访问加权 KL。有限 KL 支撑由从初始分布可达的状态及正先验边构成。`FiniteKLSupport` 管理局部索引与全模型索引的映射，约化最优面保留原始先验权重。
-- `core/duals.py` 的 `fixed_price_dual` 和 `trajectory_kl_dual` 分别对 LP 与 EXP 独立求值。前者可复用贪心边，后者可复用支撑和价值向量。
+- `LoadedSepsisModel.model` 保存 `core.Model`，`matrix_s` 记录代价和矩阵构造耗时。仅在 `with_audit=True` 时计算原始医生指标 `raw_metrics` 和动作审计 `audit`。状态与动作的对应关系由 `model.edge_states` 和 `model.edge_actions` 给出，见[符号与字段](assumptions_and_defaults.md#二数据编码与符号映射)。
+- `core/policy.py` 负责策略校验、按状态归一化和占有测度恢复。`recover_policy` 在零访问状态回退到 `model.reference_policy`。
+- `core/evaluation.py` 提供两个入口。外部策略用 `evaluate`，内部已归一化且满足支撑条件的策略可用 `evaluate_normalized`。两者均返回 `Evaluation`，由 `with_kl` 与 `with_entropy` 控制可选价值项。
+- `core/bellman.py` 按状态数选择稠密或稀疏线性求解。单次 LU 分解同时用于价值和访问量计算，也为 Newton-Bellman 迭代提供线性求解。
+- `core/kl.py` 计算轨迹 KL 和访问加权 KL。`core/support.py` 提供 `support_model`，将模型限制在从初始分布可达的正先验边上。`FiniteKLSupport` 管理局部索引、策略、价值和占有测度的映射。约化最优面保留原始先验质量，独立 Bellman 认证时将先验归一化的修正项计入奖励。
+- `core/duals.py` 的 `fixed_price_dual` 返回 `FixedPriceDual`，以 `greedy_edges` 热启动下一次 LP 求值。`trajectory_kl_dual` 返回包含策略重评结果 `evaluation` 的 `TrajectoryDual`，可复用支撑和价值向量。两个对象均有 `objective` 和 `bellman_residual`。
 
 ## 求解器与分析
 
@@ -37,8 +39,8 @@ flowchart LR
 |---|---|
 | 双预算 LP 参考解 | `lp.solve_exact` 求解占有测度 LP，支持 `action_caps` 和独立显式对偶校验。`lp/exact.py` 与饱和半径求解器共享 LP 组装、变量提取和残差复算 |
 | 三预算 EXP 参考解 | `exp.solve_exact`、`exp.slater_witness` 和两个边界半径求解器共用 `exp/common.py` 的显式锥建模与策略恢复。`exp/certificates.py` 负责 KKT、Bellman 核查和价格精修 |
-| KL 边界与低维对偶 | `exp.solve_min_kl` 与 `exp.solve_saturation_kl` 在 `exp/radii.py` 中处理支撑和约化面。`exp.solve_dual_second_order` 在三维价格空间求解收益问题 |
-| 策略迭代 | 两个包的 `policy.py` 定义各自的更新。`policy_runner.py` 负责 logit 推进、精确评估、占有测度平均和检查点。`lp/regularized.py` 提供共同支撑上的正则化对照 |
+| KL 边界与低维对偶 | `exp.solve_min_kl` 与 `exp.solve_saturation_kl` 在 `exp/radii.py` 中求解最小 KL。`exp/faces.py` 识别临床可行面和 LP 最优面，核查独立支撑 LP 与相对内部见证。`exp.solve_dual_second_order` 在三维价格空间求解收益问题 |
+| 策略迭代 | 两个包的 `policy.py` 定义各自的更新。`policy_runner.py` 中的 `PolicyRun` 推进策略并记录检查点，`MirrorStep` 计算镜面更新，`OccupancyAverager` 维护全程与尾段平均占有测度。`lp/regularized.py` 提供共同支撑上的正则化对照 |
 | 占有测度分裂 | 两个包的 `solve_admm` 通过 `admm_runner.py` 共用停机与策略恢复。各自的 `admm.py` 维护投影与矩阵分解，EXP 批量投影在 `exp/projection.py` |
 | 实验分析 | `analysis/clinical.py` 汇总基线和 LP 证书，`profiles.py` 提取状态画像，`frontier.py` 核查前沿与局部限幅，`stability.py` 生成机制对照与局部谱 |
 
@@ -48,7 +50,7 @@ flowchart LR
 
 | 对象 | 如何读取 |
 |---|---|
-| `SolverResult` | 先看 `status` 和 `diagnostics`，再取 `solutions`、预算乘子 `budget_multipliers`、流量对偶变量 `flow_dual` 与锥证书 `certificate_arrays` |
+| `SolverResult` | 先看 `status` 和 `diagnostics`，有末次解时可直接读取 `last_solution`。其他字段包括 `solutions`、预算乘子 `budget_multipliers`、流量对偶变量 `flow_dual` 与锥证书 `certificate_arrays` |
 | `PolicySolution` | `policy` 与 `edge_occupancy` 成对保存。`last` 是末次策略，支持平均的算法另有 `avg` 与 `tail`，均从平均占有测度恢复 |
 | `Checkpoint` | `result.trace` 中每个检查点共享步数、更新次数、评估次数、价格与计时。`variants` 按轨迹列名存标量，`solutions` 只在指定节点存快照。`input_prices` 可保留更新前价格 |
 

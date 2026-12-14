@@ -2,14 +2,16 @@
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
 from .._types import ArrayLike, FloatArray
 
-
 REFERENCE_TOL = 1e-8
+
+type Variant = Literal["last", "avg", "tail"]
+type IterateMetrics = dict[str, float]
 
 
 @dataclass(frozen=True)
@@ -18,7 +20,7 @@ class PolicySolution:
     edge_occupancy: FloatArray
 
 
-def iterate_metrics(returns: FloatArray, kl: float | None = None) -> dict[str, float]:
+def iterate_metrics(returns: FloatArray, kl: float | None = None) -> IterateMetrics:
     """Record one iterate in the same units and columns used by the trace table."""
     reward, cost1, cost2 = returns
     metrics = dict(reward=float(reward), cost1=float(cost1), cost2=float(cost2))
@@ -36,20 +38,29 @@ class Checkpoint:
     evaluations: int
     prices: FloatArray
     timing: dict[str, float]
-    variants: dict[str, dict[str, float]]
-    solutions: dict[str, PolicySolution] = field(default_factory=dict)
+    variants: dict[Variant, IterateMetrics]
+    solutions: dict[Variant, PolicySolution] = field(default_factory=dict)
     input_prices: FloatArray | None = None
 
 
 @dataclass(kw_only=True)
 class SolverResult:
     status: str
-    solutions: dict[str, PolicySolution] = field(default_factory=dict)
+    solutions: dict[Variant, PolicySolution] = field(default_factory=dict)
     budget_multipliers: FloatArray | None = None
     flow_dual: FloatArray | None = None
     trace: list[Checkpoint] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
     certificate_arrays: dict[str, np.ndarray] = field(default_factory=dict)
+
+    @property
+    def last_solution(self) -> PolicySolution:
+        """Return the last candidate, which may still require certification."""
+        if "last" not in self.solutions:
+            raise ValueError(
+                f"No last solution available (solver status: {self.status})"
+            )
+        return self.solutions["last"]
 
     @classmethod
     def from_trace(

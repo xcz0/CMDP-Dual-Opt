@@ -21,8 +21,8 @@ class _AffineProjection:
         limits: FloatArray,
         support: FiniteKLSupport,
     ) -> None:
-        self.states = s = support.state_indices
-        self.prior = p = support.prior
+        self.edge_states = s = support.edge_states
+        self.reference_policy = p = support.reference_policy
         n, m = support.n_states, support.n_edges
 
         incidence = sparse.csr_matrix((np.ones(m), (s, np.arange(m))), shape=(n, m))
@@ -32,13 +32,15 @@ class _AffineProjection:
 
         # Projecting (mu, z) onto z = p * (H mu)[s] modifies the mu-mu block
         # of the identity to I - H.T diag(correction) H.
-        self.F = sparse.vstack((support.flow, model.C[:, support.edges]), format="csr")
+        self.F = sparse.vstack(
+            (support.flow, model.costs[:, support.edges]), format="csr"
+        )
         self.FT = self.F.T.tocsr()
         sums = self.F @ incidence.T
         gram = self.F @ self.FT - sums @ sparse.diags(self.correction) @ sums.T
         gram += sparse.diags(np.r_[np.zeros(n), 1.0, 1.0])
         self.factor = splu(gram.tocsc())
-        self.rhs = np.r_[support.d0, limits[:2]]
+        self.rhs = np.r_[support.initial_distribution, limits[:2]]
         self.radius = float(limits[2])
 
     def project(
@@ -46,7 +48,7 @@ class _AffineProjection:
     ) -> tuple[FloatArray, FloatArray, FloatArray]:
         """Project (triples, slack) onto the flow, prior-mass, and budget subspace."""
         first, mass, z = w.T
-        s, p = self.states, self.prior
+        s, p = self.edge_states, self.reference_policy
         # Orthogonal projection onto the prior-mass graph, followed by the
         # orthogonal correction within that graph for flow and clinical budgets.
         mass = (
@@ -91,7 +93,7 @@ def solve(
     u = z.copy()
     slack = np.zeros(3)
     u_slack = np.zeros(3)
-    reward_step = model.r[support.edges] / rho
+    reward_step = model.reward[support.edges] / rho
     run.timer.finish_init()
 
     for k in range(1, max_iter + 1):
@@ -117,6 +119,4 @@ def solve(
         ):
             break
 
-    flow_dual = np.zeros(model.n)
-    flow_dual[support.reachable] = rho * dual[:-3]
-    return run.result(flow_dual)
+    return run.result(support.expand_value(rho * dual[:-3]))

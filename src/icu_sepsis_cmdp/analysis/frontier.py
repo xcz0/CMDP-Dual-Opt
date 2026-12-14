@@ -15,13 +15,13 @@ from ..core import (
 )
 from ..solvers import SolverResult
 from ..solvers import exp as exp_solvers
+from ..solvers import lp as lp_solvers
 from ..solvers.exp import (
     REFERENCE_TOL,
     refine_prices,
     solve_min_kl,
     solve_saturation_kl,
 )
-from ..solvers import lp as lp_solvers
 
 
 def frontier_policy_metrics(
@@ -106,7 +106,7 @@ def _solve_frontier_cone(
         )
     if result.budget_multipliers is not None:
         row["kl_price"] = float(result.budget_multipliers[2])
-    return row, result.solutions["last"].policy
+    return row, result.last_solution.policy
 
 
 def solve_kl_frontier_point(
@@ -163,7 +163,7 @@ def _solve_local_action_cap(
     result = lp_solvers.solve_exact(model, budgets, action_caps=caps)
     if result.status != "optimal":
         raise RuntimeError(f"Local LP {group}: {result.status}, {result.diagnostics}")
-    policy = result.solutions["last"].policy
+    policy = result.last_solution.policy
     ev = evaluate(model, policy)
     row: dict[str, Any] = dict(
         limited_states="+".join(str(s) for s, _ in group),
@@ -204,7 +204,8 @@ def solve_local_action_caps(
         raise ValueError("local action-cap comparison requires exactly two targets")
     budget_arr = np.asarray(budgets, dtype=float)
     edges = {
-        (int(s), int(a)): i for i, (s, a) in enumerate(zip(model.states, model.actions))
+        (int(s), int(a)): i
+        for i, (s, a) in enumerate(zip(model.edge_states, model.edge_actions))
     }
     target_edges = {pair: edges.get(pair) for pair in targets}
     first, second = targets
@@ -248,7 +249,7 @@ def _summarize_radius_result(
         summary.pop("saturation_kl", None)
         summary["trajectory_kl"] = "Infinity"
         return summary
-    solution = result.solutions["last"]
+    solution = result.last_solution
     ev = evaluate(model, solution.policy)
     summary.update(frontier_policy_metrics(model, ev, doctor_reward, lp_reward))
     summary.update(

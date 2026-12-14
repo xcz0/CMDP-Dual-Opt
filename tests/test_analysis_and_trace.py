@@ -20,13 +20,13 @@ from icu_sepsis_cmdp.analysis import (
     verify_lp_reference,
 )
 from icu_sepsis_cmdp.core import evaluate, trajectory_kl
-from icu_sepsis_cmdp.solvers import exp as exp_solvers
-from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers import (
     certify_trace,
     final_window_summary,
     verify_checkpoint_policy,
 )
+from icu_sepsis_cmdp.solvers import exp as exp_solvers
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from tests.strategies import feasible_exp_instances, feasible_lp_instances
 
 
@@ -66,10 +66,10 @@ def test_lp_reference_baselines_and_trace_certification(instance):
     assert "last" in run.solutions
     last_row = next(r for r in reversed(certified) if r["variant"] == "last")
     evaluated = verify_checkpoint_policy(
-        model, run.solutions["last"].policy, last_row, problem="LP"
+        model, run.last_solution.policy, last_row, problem="LP"
     )
     metrics = lp_policy_metrics(
-        model, run.solutions["last"].policy, evaluated, ref.solutions["last"], budgets
+        model, run.last_solution.policy, evaluated, ref.last_solution, budgets
     )
     assert metrics["flow_residual"] <= 1e-10
 
@@ -87,7 +87,7 @@ def test_exp_trace_certification_and_window_summary(instance):
     model, budgets, kl_budget, _ = instance
     ref = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
     assert ref.status == "optimal" and "last" in ref.solutions
-    optimum = evaluate(model, ref.solutions["last"].policy).reward_return
+    optimum = evaluate(model, ref.last_solution.policy).reward_return
     limits = np.r_[budgets, kl_budget]
 
     for name, solver in (
@@ -111,7 +111,7 @@ def test_exp_trace_certification_and_window_summary(instance):
         assert "last" in run.solutions
         last_row = next(r for r in reversed(rows) if r["variant"] == "last")
         verify_checkpoint_policy(
-            model, run.solutions["last"].policy, last_row, problem="EXP"
+            model, run.last_solution.policy, last_row, problem="EXP"
         )
         window = final_window_summary(rows, problem="EXP")
         assert window["peak_to_peak"].shape == (3,)
@@ -140,16 +140,16 @@ def test_mixing_profiles_and_chord_knee(one_step_model):
 
 
 def test_frontier_point_and_local_action_caps_inclusion(two_state_model):
-    doctor = evaluate(two_state_model, two_state_model.expert)
+    doctor = evaluate(two_state_model, two_state_model.reference_policy)
     budgets = 0.9 * doctor.cost_returns
     lp = lp_solvers.solve_exact(two_state_model, budgets)
     assert lp.status == "optimal" and "last" in lp.solutions
-    lp_eval = evaluate(two_state_model, lp.solutions["last"].policy)
+    lp_eval = evaluate(two_state_model, lp.last_solution.policy)
     row, policy, ev = solve_kl_frontier_point(
         two_state_model,
         budgets,
         0.05,
-        lp_policy=lp.solutions["last"].policy,
+        lp_policy=lp.last_solution.policy,
         lp_eval=lp_eval,
         lp_kl=trajectory_kl(two_state_model, lp_eval.edge_occupancy),
         doctor_reward=doctor.reward_return,
@@ -179,8 +179,8 @@ def test_matched_methods_count_actual_evaluations(sequential_model, monkeypatch)
     from icu_sepsis_cmdp.core import evaluation
 
     # Count one joint value/occupancy solve per exact policy evaluation.
-    counter = Mock(wraps=evaluation._solve_bellman_system)
-    monkeypatch.setattr(evaluation, "_solve_bellman_system", counter)
+    counter = Mock(wraps=evaluation.solve_values_and_visits)
+    monkeypatch.setattr(evaluation, "solve_values_and_visits", counter)
     for name, solve, params in clinical.evaluation_methods(31, 12, inner_steps=3):
         counter.reset_mock()
         result = solve(sequential_model, [0.4, 0.5], **params)
@@ -198,3 +198,58 @@ def test_pareto_rejects_worse_outcome_after_budget_relaxation(relaxed):
     ]
     with pytest.raises(ValueError, match="monotonicity"):
         check_monotonicity(pd.DataFrame(rows))
+
+
+@pytest.mark.parametrize("problem", ["LP", "EXP"])
+def test_sparse_checkpoints_share_one_price_evaluation(
+    sequential_model, problem, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from icu_sepsis_cmdp.solvers import trace
+
+    model = sequential_model
+    budgets = np.array([1.0, 1.0])
+    options = dict(max_iter=7, log_every=4, checkpoints=(3, 6))
+    if problem == "LP":
+        solver = lp_solvers.solve_npg_pd
+        limits = budgets
+        dual_name = "fixed_price_dual"
+    else:
+        solver = exp_solvers.solve_npg_pd
+        options["kl_budget"] = 0.5
+        limits = np.r_[budgets, 0.5]
+        dual_name = "trajectory_kl_dual"
+
+    result = solver(model, budgets, **options)
+    dense = solver(model, budgets, **(options | dict(checkpoints=range(8))))
+    assert [point.iteration for point in result.trace] == [0, 3, 4, 6, 7]
+    for point in result.trace:
+        if point.iteration in (0, 4):
+            assert not point.solutions
+            continue
+        masses = [
+            step.solutions["last"].edge_occupancy
+            for step in dense.trace[1 : point.iteration + 1]
+        ]
+        for variant, start in (("avg", 0), ("tail", point.iteration // 2)):
+            assert_allclose(
+                point.solutions[variant].edge_occupancy,
+                np.mean(masses[start:], axis=0),
+                atol=1e-12,
+            )
+
+    counter = Mock(wraps=getattr(trace, dual_name))
+    monkeypatch.setattr(trace, dual_name, counter)
+    rows = certify_trace(
+        model, result, problem=problem, method="NPG-PD", limits=limits, optimum=0.0
+    )
+    assert counter.call_count == len(result.trace)
+    assert len(rows) == 3 * len(result.trace)
+
+
+def test_missing_last_solution_reports_status():
+    from icu_sepsis_cmdp.solvers import SolverResult
+
+    with pytest.raises(ValueError, match="infeasible"):
+        _ = SolverResult(status="infeasible").last_solution

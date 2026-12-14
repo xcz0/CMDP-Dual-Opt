@@ -3,8 +3,13 @@
 from math import isfinite
 
 from .._types import FloatArray
-from ..core import FiniteKLSupport, Model, recover_policy, trajectory_kl
-from ..core.evaluation import _evaluate_normalized
+from ..core import (
+    FiniteKLSupport,
+    Model,
+    evaluate_normalized,
+    recover_policy,
+    trajectory_kl,
+)
 from .base import (
     Checkpoint,
     PolicySolution,
@@ -62,7 +67,7 @@ class ADMMRun:
         if support is not None:
             edge_mass = support.expand_occupancy(edge_mass)
         policy = recover_policy(self.model, edge_mass)
-        evaluation = _evaluate_normalized(self.model, policy)
+        evaluation = evaluate_normalized(self.model, policy)
         occupancy = evaluation.edge_occupancy
         kl = trajectory_kl(self.model, occupancy) if support is not None else None
         metrics = iterate_metrics(evaluation.returns, kl)

@@ -19,18 +19,18 @@ from ...core import (
 from ..base import SolverResult
 from .certificates import (
     certified_cone_result,
-    primal_within_tolerance,
     kkt_certificate,
+    primal_within_tolerance,
     verify_bellman_dual,
 )
 from .common import (
+    REFERENCE_TOL,
     ConeVariables,
     cone_diagnostics,
     cone_failure_status,
-    REFERENCE_TOL,
     policy_metrics,
-    trajectory_budgets,
     recover_cone_policy,
+    trajectory_budgets,
     zero_radius,
 )
 
@@ -51,11 +51,11 @@ def _solve_cone(
 ) -> tuple[cp.Problem, ConeVariables, cp.Constraint]:
     """Solve the reward problem or maximize the common Phase-I margin."""
     cone = ConeVariables(support)
-    clinical = sparse.csc_matrix(model.C[:, support.edges])
+    clinical = sparse.csc_matrix(model.costs[:, support.edges])
     lhs = cp.hstack([cp.matmul(clinical, cone.mu), cp.sum(cone.t)])
     if margin_scales is None:
         budget = lhs <= limits
-        objective = cp.Maximize(model.r[support.edges] @ cone.mu)
+        objective = cp.Maximize(model.reward[support.edges] @ cone.mu)
     else:
         margin = cp.Variable()
         budget = lhs <= limits - margin * margin_scales
@@ -74,7 +74,7 @@ def _evaluate_slater_mixture(
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     mu = support.expand_occupancy(np.maximum(np.asarray(phase_mass, dtype=float), 0.0))
     candidate = evaluate(model, recover_policy(model, mu))
-    clinician = evaluate(model, model.expert)
+    clinician = evaluate(model, model.reference_policy)
     clinical_slack = budgets - candidate.cost_returns
     if np.min(clinical_slack / scales[:2]) <= REFERENCE_TOL:
         return {}, {}
@@ -88,7 +88,10 @@ def _evaluate_slater_mixture(
     slack = -metrics["budget_deviations"]
 
     mass = witness.edge_occupancy[support.edges]
-    reference = witness.state_occupancy[model.states[support.edges]] * support.prior
+    reference = (
+        witness.state_occupancy[model.edge_states[support.edges]]
+        * support.reference_policy
+    )
     entropy = rel_entr(mass, reference)
     t = entropy + slack[2] / (2.0 * len(mass))
     details: dict[str, Any] = dict(
@@ -171,7 +174,9 @@ def solve(model: Model, budgets: ArrayLike, *, kl_budget: float) -> SolverResult
         )
 
     primal_obj = float(np.asarray(problem.value).item())
-    dual_obj = float(support.d0 @ conic.flow_dual + limits @ conic.prices)
+    dual_obj = float(
+        support.initial_distribution @ conic.flow_dual + limits @ conic.prices
+    )
     diagnostics.update(
         primal_objective=primal_obj,
         dual_objective=dual_obj,

@@ -166,19 +166,44 @@ budgets = expert_budgets(model, factor=0.9)
 # 双临床预算精确 LP
 lp = lp_solvers.solve_exact(model, budgets, verify_dual=True)
 assert lp.status == "optimal", lp.diagnostics
-lp_eval = evaluate(model, lp.solutions["last"].policy)
+lp_eval = evaluate(model, lp.last_solution.policy)
 print("LP survival:", lp_eval.reward_return, "prices:", lp.budget_multipliers)
 
 # 三预算轨迹 KL（1 nat）精确 EXP
 exp = exp_solvers.solve_exact(model, budgets, kl_budget=1.0)
 assert exp.status == "optimal", exp.diagnostics
-exp_eval = evaluate(model, exp.solutions["last"].policy)
+exp_eval = evaluate(model, exp.last_solution.policy)
 print("EXP survival:", exp_eval.reward_return, "prices:", exp.budget_multipliers)
 ```
+
+`last_solution` 等价于 `solutions["last"]`，没有末次候选解时会抛出带求解状态的 `ValueError`。需要全程平均或尾平均时，分别读取 `solutions["avg"]`、`solutions["tail"]`。
 
 默认加载会验证安全动作图的吸收性。需要原始医生基线和动作映射报告时，使用 `load_model("data", with_audit=True)`，分别从返回值的 `raw_metrics` 和 `audit` 读取。
 
 迭代求解器也从 `lp_solvers` 和 `exp_solvers` 调用。两者均提供 `solve_npg_pd` 和 `solve_admm`，EXP 需额外传入 `kl_budget`。读取平均策略、检查点与锥证书时参见[求解结果与检查点](architecture.md#求解结果与检查点)。
+
+### Python 接口迁移
+
+旧版脚本需要同步修改 `Model` 的构造参数、属性访问和 `dataclasses.replace` 的关键字参数。命令行选项和产物字段保持原名。各数组的维度和单位见[字段对照表](assumptions_and_defaults.md#二数据编码与符号映射)。
+
+| 旧字段 | 新字段 |
+|---|---|
+| `n` | `n_states`，另可通过 `n_edges` 读取安全边数 |
+| `states`、`actions` | `edge_states`、`edge_actions` |
+| `B`、`r`、`C` | `flow`、`reward`、`costs` |
+| `d0`、`gamma`、`expert` | `initial_distribution`、`discount_factor`、`reference_policy` |
+
+共同支撑模型改用 `from icu_sepsis_cmdp.core import support_model`。`FiniteKLSupport` 中的 `state_indices`、`transition`、`d0`、`prior` 也分别改为 `edge_states`、`edge_transition`、`initial_distribution`、`reference_policy`。EXP 锥变量、证书工具和面识别常量分别从 `solvers.exp.common`、`solvers.exp.certificates` 和 `solvers.exp.faces` 导入。
+
+LP 固定价格求值改为读取具名字段。以下示例沿用上面的模型、预算和 LP 参考解。
+
+```python
+from icu_sepsis_cmdp.core import fixed_price_dual
+
+dual = fixed_price_dual(model, budgets, lp.budget_multipliers)
+print(dual.objective, dual.bellman_residual)
+warm = fixed_price_dual(model, budgets, lp.budget_multipliers, edges=dual.greedy_edges)
+```
 
 ## 跨版本复核
 

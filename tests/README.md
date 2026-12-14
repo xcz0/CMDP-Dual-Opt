@@ -22,13 +22,13 @@ HYPOTHESIS_PROFILE=ci uv run python -m pytest -q
 | 测试 | 核心判据 |
 |---|---|
 | [数据与端到端重评](test_env_loader.py) | 动作筛选、剂量、吸收性、医生回退，以及从合成表到 LP 和 EXP 策略重评的解析实例 |
-| [MDP 算子](test_mdp_ops.py) | Bellman 方程、流平衡、策略恢复、访问加权 KL、固定价格对偶界与包络梯度 |
+| [MDP 算子](test_mdp_ops.py) | Bellman 方程、流平衡、策略恢复、有限支撑约化与扩展、访问加权 KL、固定价格对偶界与包络梯度 |
 | [临床 LP](test_lp_solvers.py) | 独立对偶与 KKT、逐项放宽预算的单调性、条件动作限幅、PD-PG 梯度、NPG-PD 占有测度平均、ALM-NPG 乘子、ADMM-LP 解析最优解 |
 | [轨迹 KL 与 ADMM](test_exp_solvers.py) | Slater、锥和 Bellman 证书、零先验与零半径、KL 放宽与 LP 极限、NPG-PD-EXP 和 ADMM-EXP 的二元解析边界、两类 ADMM 的残差和终止策略 |
 | [KL 半径](test_kl_radii.py) | 最小可行与饱和半径的次序、最优面退化、预算缩放、近并列收益、不可达支撑和证书不确定性 |
 | [指数锥投影](test_exp_projection.py) | Moreau 分解、极端射线、幂等性、正齐次性与非扩张性 |
 | [二阶法](test_exp_second_order.py)、[机制分析](test_stability.py) | Hessian、活跃集、零温度混合、镜面更新与局部谱的有限差分复核 |
-| [分析与轨迹](test_analysis_and_trace.py) | 原单位对偶界、尾窗统计、实际评估次数、Pareto 单调性、局部限幅 |
+| [分析与轨迹](test_analysis_and_trace.py) | 原单位对偶界、各检查点单次认证、奇偶步尾平均、尾窗统计、实际评估次数、Pareto 单调性、局部限幅 |
 | [实验冒烟](test_experiments_cli.py) | 运行 9 个子命令。对 6 个出图命令及等评估模式，删除代表图后用不存在的数据目录执行 `--plot-only`，核查当次产物能独立重绘 |
 
 随机 ADMM 实例达到步数上限时核查终止步和残差，收敛时再与精确解比较。两种情况都重评返回策略。使用官方表比较不同实现时，见[跨版本复核](../docs/reproduction.md#跨版本复核)。

@@ -32,7 +32,7 @@ def run(
     opts: ModelOptions = ctx.obj
     require_undiscounted(opts.gamma)
     model = read_model(opts).model
-    expert = evaluate(model, model.expert)
+    expert = evaluate(model, model.reference_policy)
     budgets = budget_factor * expert.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
     exp = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
@@ -58,9 +58,7 @@ def run(
         status=exp.status, budget_multipliers=exp.budget_multipliers, **exp.diagnostics
     )
     if "last" in exp.solutions:
-        exp_row["structure"] = policy_structure(
-            model, exp.solutions["last"].edge_occupancy
-        )
+        exp_row["structure"] = policy_structure(model, exp.last_solution.edge_occupancy)
 
     report = {
         "config": run_config(
@@ -70,7 +68,7 @@ def run(
             budget_factor=budget_factor,
             kl_budget=kl_budget,
         ),
-        "safe_pairs": len(model.states),
+        "safe_pairs": model.n_edges,
         "clinical_budgets": budgets,
         "kl_budget": kl_budget,
         "safe_expert": policy_metrics(model, expert, budgets, kl_budget),
@@ -82,12 +80,12 @@ def run(
     write_json(output, report)
 
     arrays: dict[str, Any] = dict(
-        states=model.states, actions=model.actions, status=exp.status
+        states=model.edge_states, actions=model.edge_actions, status=exp.status
     )
     if exp.status == "optimal":
         arrays.update(
-            policy=exp.solutions["last"].policy,
-            edge_occupancy=exp.solutions["last"].edge_occupancy,
+            policy=exp.last_solution.policy,
+            edge_occupancy=exp.last_solution.edge_occupancy,
         )
     arrays.update(exp.certificate_arrays)
     arrays.update(witness_arrays)

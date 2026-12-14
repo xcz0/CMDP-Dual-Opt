@@ -4,7 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from numpy.testing import assert_allclose
 
 from icu_sepsis_cmdp.core import evaluate, fixed_price_dual, recover_policy
@@ -35,51 +36,51 @@ def test_lp_exact_strong_duality_kkt_and_finite_randomization(instance):
     ):
         assert abs(res.diagnostics[key]) <= 1e-8
 
-    upper, _, bellman_res = fixed_price_dual(
-        model, budgets, np.maximum(res.budget_multipliers, 0.0)
-    )
-    assert bellman_res <= 1e-11
+    dual = fixed_price_dual(model, budgets, np.maximum(res.budget_multipliers, 0.0))
+    assert dual.bellman_residual <= 1e-11
     assert_allclose(
-        upper, float(res.solutions["last"].edge_occupancy @ model.r), atol=1e-7
+        dual.objective,
+        float(res.last_solution.edge_occupancy @ model.reward),
+        atol=1e-7,
     )
     assert res.diagnostics["extra_actions"] <= 2
 
-    reward = evaluate(model, res.solutions["last"].policy).reward_return
+    reward = evaluate(model, res.last_solution.policy).reward_return
     assert reward >= evaluate(model, witness).reward_return - 1e-8
     for increment in 0.1 * np.eye(2):
         relaxed = lp_solvers.solve_exact(model, budgets + increment)
         assert relaxed.status == "optimal"
-        assert model.r @ relaxed.solutions["last"].edge_occupancy >= reward - 1e-8
+        assert model.reward @ relaxed.last_solution.edge_occupancy >= reward - 1e-8
 
 
 def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
     result = lp_solvers.solve_exact(one_step_model, [0.2, 0.3])
     assert result.status == "optimal"
     assert_allclose(
-        result.solutions["last"].edge_occupancy, [0.5, 0.2, 0.3, 0, 0], atol=1e-8
+        result.last_solution.edge_occupancy, [0.5, 0.2, 0.3, 0, 0], atol=1e-8
     )
     assert_allclose(result.budget_multipliers, [0.6, 0.8], atol=1e-8)
     assert result.flow_dual is not None
     assert_allclose(result.flow_dual[0], 0.1, atol=1e-8)
     assert result.flow_dual[1] >= 0.2 - 1e-8
     assert_allclose(
-        recover_policy(one_step_model, result.solutions["last"].edge_occupancy),
+        recover_policy(one_step_model, result.last_solution.edge_occupancy),
         [0.5, 0.2, 0.3, 0.25, 0.75],
     )
     assert_allclose(
-        evaluate(one_step_model, result.solutions["last"].policy).returns,
+        evaluate(one_step_model, result.last_solution.policy).returns,
         [0.46, 0.2, 0.3],
     )
-    assert np.count_nonzero(result.solutions["last"].edge_occupancy > 1e-8) - 1 == 2
+    assert np.count_nonzero(result.last_solution.edge_occupancy > 1e-8) - 1 == 2
 
     free = lp_solvers.solve_exact(one_step_model, None)
     assert free.status == "optimal"
     assert_allclose(
-        evaluate(one_step_model, free.solutions["last"].policy).returns, [0.9, 0, 1]
+        evaluate(one_step_model, free.last_solution.policy).returns, [0.9, 0, 1]
     )
 
     # Every visit to the initial state costs at least one unit.
-    one_step_model.C[0] += 1.0
+    one_step_model.costs[0] += 1.0
     infeasible = lp_solvers.solve_exact(one_step_model, [0.9, 2.0])
     assert infeasible.status == "infeasible"
     assert infeasible.diagnostics["solver_status"] == "infeasible"
@@ -88,10 +89,10 @@ def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
 @given(st.data())
 def test_lp_exact_action_caps_property(data):
     model, budgets, witness = data.draw(feasible_lp_instances(allow_unreachable=True))
-    edge = data.draw(st.integers(0, len(model.r) - 1))
+    edge = data.draw(st.integers(0, model.n_edges - 1))
     cap_slack = data.draw(finite_floats(0.0, 0.3))
     cap = min(1.0, float(witness[edge]) + cap_slack)
-    caps = {(int(model.states[edge]), int(model.actions[edge])): cap}
+    caps = {(int(model.edge_states[edge]), int(model.edge_actions[edge])): cap}
 
     uncapped = lp_solvers.solve_exact(model, budgets)
     capped = lp_solvers.solve_exact(model, budgets, action_caps=caps)
@@ -100,24 +101,27 @@ def test_lp_exact_action_caps_property(data):
     assert "last" in capped.solutions
     assert abs(capped.diagnostics["explicit_duality_gap"]) <= 1e-8
 
-    ev = evaluate(model, capped.solutions["last"].policy)
-    if ev.state_occupancy[model.states[edge]] > 1e-10:
-        assert capped.solutions["last"].policy[edge] <= cap + 1e-8
+    ev = evaluate(model, capped.last_solution.policy)
+    if ev.state_occupancy[model.edge_states[edge]] > 1e-10:
+        assert capped.last_solution.policy[edge] <= cap + 1e-8
     assert (
         ev.reward_return
-        <= float(uncapped.solutions["last"].edge_occupancy @ model.r) + 1e-8
+        <= float(uncapped.last_solution.edge_occupancy @ model.reward) + 1e-8
     )
 
 
 def test_lp_exact_action_caps_analytic(two_state_model):
-    budgets = 0.9 * evaluate(two_state_model, two_state_model.expert).cost_returns
+    budgets = (
+        0.9 * evaluate(two_state_model, two_state_model.reference_policy).cost_returns
+    )
     caps = {(0, 3): 0.3, (1, 3): 0.6}
     result = lp_solvers.solve_exact(two_state_model, budgets, action_caps=caps)
     assert result.status == "optimal"
-    assert_allclose(result.solutions["last"].policy, [0.7, 0.3, 0.4, 0.6])
+    assert_allclose(result.last_solution.policy, [0.7, 0.3, 0.4, 0.6])
     assert_allclose(
-        result.solutions["last"].edge_occupancy,
-        result.solutions["last"].policy * two_state_model.d0[two_state_model.states],
+        result.last_solution.edge_occupancy,
+        result.last_solution.policy
+        * two_state_model.initial_distribution[two_state_model.edge_states],
     )
     expected = 0.25 * (0.1 + 0.8 * 0.3) + 0.75 * (0.2 + 0.5 * 0.6)
     assert_allclose(result.diagnostics["explicit_dual_objective"], expected)
@@ -128,10 +132,10 @@ def test_lp_exact_action_caps_analytic(two_state_model):
 
 def test_lp_caps_without_budgets_and_free_flow_dual(binary_model):
     # A negative optimal reward requires an unrestricted flow variable.
-    model = replace(binary_model, r=np.array([-2.0, -1.0]))
+    model = replace(binary_model, reward=np.array([-2.0, -1.0]))
     result = lp_solvers.solve_exact(model, action_caps={(0, 1): 0.25})
     assert result.status == "optimal"
-    assert_allclose(result.solutions["last"].policy, [0.75, 0.25])
+    assert_allclose(result.last_solution.policy, [0.75, 0.25])
     assert_allclose(result.flow_dual, [-1.75])
     assert_allclose(result.budget_multipliers, [0, 0])
     assert_allclose(result.diagnostics["explicit_dual_objective"], -1.75)
@@ -168,7 +172,7 @@ def test_lp_optional_dual_and_invalid_marginals(one_step_model, monkeypatch):
 def test_pd_pg_step_matches_finite_difference(data):
     model = data.draw(absorbing_models())
     eta = data.draw(finite_floats(0.1, 1.0))
-    logits = np.log(model.expert)
+    logits = np.log(model.reference_policy)
     gradient = np.empty_like(logits)
     for i in range(len(logits)):
         delta = np.zeros_like(logits)
@@ -179,7 +183,7 @@ def test_pd_pg_step_matches_finite_difference(data):
 
     result = lp_solvers.solve_pd_pg(model, [10.0, 10.0], eta=eta, max_iter=1)
     assert_allclose(
-        result.solutions["last"].policy,
+        result.last_solution.policy,
         policy_from_logits(model, logits + eta * gradient),
         rtol=1e-6,
         atol=1e-7,
@@ -203,11 +207,15 @@ def test_npg_pd_occupancy_averages_preserve_returns(data):
         ev = evaluate(model, solution.policy)
         assert_allclose(ev.edge_occupancy, expected, atol=1e-11)
         assert_allclose(
-            ev.returns, np.vstack((model.r, model.C)) @ expected, atol=1e-11
+            ev.returns, np.vstack((model.reward, model.costs)) @ expected, atol=1e-11
         )
 
-    assert_allclose(full.trace[0].solutions["avg"].policy, model.expert, atol=1e-12)
-    assert_allclose(full.trace[0].solutions["tail"].policy, model.expert, atol=1e-12)
+    assert_allclose(
+        full.trace[0].solutions["avg"].policy, model.reference_policy, atol=1e-12
+    )
+    assert_allclose(
+        full.trace[0].solutions["tail"].policy, model.reference_policy, atol=1e-12
+    )
 
 
 @given(st.data())
@@ -217,17 +225,17 @@ def test_alm_npg_single_step_matches_effective_multiplier(data):
     rho = data.draw(finite_floats(0.1, 2.0))
     eta = data.draw(finite_floats(0.1, 1.0))
 
-    ev = evaluate(model, model.expert)
+    ev = evaluate(model, model.reference_policy)
     effective = np.maximum(0.0, rho * (ev.cost_returns - budgets))
     lagrangian_q = ev.reward_q - effective @ ev.cost_q
     expected_policy = policy_from_logits(
-        model, np.log(model.expert) + eta * lagrangian_q
+        model, np.log(model.reference_policy) + eta * lagrangian_q
     )
 
     result = lp_solvers.solve_alm_npg(
         model, budgets, rho=rho, eta=eta, max_iter=1, inner_steps=1
     )
-    assert_allclose(result.solutions["last"].policy, expected_policy, atol=1e-11)
+    assert_allclose(result.last_solution.policy, expected_policy, atol=1e-11)
     expected_mult = np.maximum(
         0.0, rho * (evaluate(model, expected_policy).cost_returns - budgets)
     )
@@ -238,19 +246,17 @@ def test_alm_npg_single_step_matches_effective_multiplier(data):
 @given(st.data())
 def test_normalized_prices_match_explicitly_scaled_model(solver, data):
     model, budgets, _ = data.draw(feasible_lp_instances(max_states=3))
-    scaled = replace(model, C=model.C / budgets[:, None])
+    scaled = replace(model, costs=model.costs / budgets[:, None])
     raw = solver(scaled, np.ones(2), max_iter=3)
     norm = solver(model, budgets, max_iter=3, normalize=True)
 
-    assert_allclose(
-        norm.solutions["last"].policy, raw.solutions["last"].policy, atol=1e-12
-    )
+    assert_allclose(norm.last_solution.policy, raw.last_solution.policy, atol=1e-12)
     assert_allclose(
         norm.budget_multipliers, raw.budget_multipliers / budgets, atol=1e-12
     )
     assert_allclose(
         [norm.trace[-1].variants["last"][k] for k in ("cost1", "cost2")],
-        model.C @ norm.solutions["last"].edge_occupancy,
+        model.costs @ norm.last_solution.edge_occupancy,
         atol=1e-12,
     )
 
@@ -276,7 +282,7 @@ def test_admm_lp_converges_to_analytic_optimum(one_step_model, alpha, adaptive, 
     assert result.status == "converged"
     assert_allclose(result.budget_multipliers, [0.6, 0.8], atol=1e-7)
     assert_allclose(
-        evaluate(one_step_model, result.solutions["last"].policy).returns,
+        evaluate(one_step_model, result.last_solution.policy).returns,
         [0.46, 0.2, 0.3],
         atol=1e-7,
     )
@@ -294,9 +300,9 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
     result = lp_solvers.solve_admm(
         model, budgets, alpha=1.6, adaptive=True, max_iter=max_iter, tol=tol
     )
-    ev = evaluate(model, result.solutions["last"].policy)
+    ev = evaluate(model, result.last_solution.policy)
     last = result.trace[-1]
-    assert_allclose(result.solutions["last"].edge_occupancy, ev.edge_occupancy)
+    assert_allclose(result.last_solution.edge_occupancy, ev.edge_occupancy)
     assert_allclose(
         [last.variants["last"][k] for k in ("reward", "cost1", "cost2")], ev.returns
     )
@@ -316,7 +322,7 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
         assert np.all(ev.cost_returns <= budgets + 1e-5)
         assert_allclose(
             ev.reward_return,
-            float(model.r @ ref.solutions["last"].edge_occupancy),
+            float(model.reward @ ref.last_solution.edge_occupancy),
             atol=1e-4,
         )
 
@@ -324,7 +330,7 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
 @pytest.mark.parametrize("normalize", [False, True])
 def test_optimistic_npg_prediction_and_correction(sequential_model, normalize):
     model = sequential_model
-    pi = model.expert
+    pi = model.reference_policy
     base = evaluate(model, pi)
     budgets = base.cost_returns * [0.6, 1.1]
     scale = budgets if normalize else np.ones(2)
@@ -358,11 +364,11 @@ def test_optimistic_npg_last_converges_at_two_budget_kink(one_step_model):
     result = lp_solvers.solve_optimistic_npg_pd(
         one_step_model, budgets, eta=1.0, dual_step=1.0, max_iter=1200, log_every=200
     )
-    last = result.solutions["last"]
+    last = result.last_solution
     assert_allclose(last.edge_occupancy, [0.4, 0.25, 0.35, 0, 0], atol=1e-8, rtol=0)
     assert_allclose(result.budget_multipliers, [0.6, 0.8], atol=1e-8, rtol=0)
     ev = evaluate(one_step_model, last.policy)
     assert np.max(ev.cost_returns - budgets) <= 1e-8
-    upper, _, _ = fixed_price_dual(one_step_model, budgets, result.budget_multipliers)
-    assert abs(upper - ev.reward_return) <= 1e-8
+    dual = fixed_price_dual(one_step_model, budgets, result.budget_multipliers)
+    assert abs(dual.objective - ev.reward_return) <= 1e-8
     assert result.diagnostics["policy_evaluations"] == 2401

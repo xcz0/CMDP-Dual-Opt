@@ -26,9 +26,13 @@
 
 | 数学符号 | Python 属性 / 变量 | 实验 CSV / JSON 字段 | 含义与顺序 |
 |---|---|---|---|
+| $N, M$ | `model.n_states`、`model.n_edges` | — | 瞬态状态数与安全边数 |
+| $d_0$ | `model.initial_distribution` | — | 初始状态分布，形状 $(N,)$ |
+| $\gamma$ | `model.discount_factor` | `gamma` | 折扣因子 |
+| $\pi_0$ | `model.reference_policy` | — | 参考策略，形状 $(M,)$，各状态内归一化 |
 | $P_{\mathcal{E}}$ | `model.edge_transition` | — | 稀疏矩阵 $(M \times N)$，安全边到瞬态后继状态 |
-| $B$ | `model.B` | — | 流量守恒矩阵 $(N \times M)$，$I_{\text{inc}} - \gamma P_{\mathcal{E}}^\top$ |
-| $r,\ C$ | `model.r`、`model.C` | — | 即时存活奖励 $(M,)$；代价矩阵 $(2, M)$，行序为 `[SOFA, dose]` |
+| $B$ | `model.flow` | — | 流量守恒矩阵 $(N \times M)$，$I_{\text{inc}} - \gamma P_{\mathcal{E}}^\top$ |
+| $r,\ C$ | `model.reward`、`model.costs` | — | 即时存活奖励 $(M,)$；代价矩阵 $(2, M)$，行序为 `[SOFA, dose]` |
 | $\mu^\pi,\ \nu^\pi$ | `ev.edge_occupancy`、`ev.state_occupancy` | `edge_occupancy` | 各安全边、各瞬态状态的期望（折扣）访问次数 |
 | $J_R^\pi,\ (J_1^\pi, J_2^\pi)$ | `ev.reward_return`、`ev.cost_returns` | `reward`、`cost1`、`cost2` | 存活收益；SOFA 高危步数、加权高剂量步数 |
 | $J_{\mathrm{KL}}(\pi)$ | `trajectory_kl(model, mu)` | `trajectory_kl` | 相对安全医生的全病程轨迹 KL（单位：nat/病程） |
@@ -39,7 +43,7 @@
 | $J_i^\pi - d_i$ | — | `violation1`、`violation2`、`violation_kl` / `budget_deviations` | 预算有符号偏差（正数表示超支） |
 | $g(\lambda)-J_R^\pi$ | — | `duality_gap` | 固定价格 Bellman 对偶值的数值近似减策略收益（保留符号）；非无误差的严格上界 |
 
-> 策略、动作价值与边占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。
+> 策略、动作价值与边占有测度均按安全边索引，条目 `i` 对应 `(model.edge_states[i], model.edge_actions[i])`。
 
 轨迹表中 `dual_lambda1`、`dual_lambda2`、`dual_tau` 是将当前乘子投影到非负域后的认证价格。`reward_error` 和 `dual_suboptimality` 分别用策略收益和 `dual_value` 减去同一参考收益。`exp-race` 使用该半径下首个末点通过验收的方法作为参考，无通过者时这两列留空。`reference` 在 `lp.budget_deviations` 中也列出相对 KL 预算的偏差，评估双预算 LP 的可行性时只看前两项。
 
@@ -101,12 +105,12 @@
 | 检查 / 指标项 | 容差 / 常量 | 源码位置 |
 |---|---|---|
 | 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `data/tables.py` |
-| 策略动作概率和校验（`evaluate`） | `1e-10` | `core/evaluation.py` |
-| 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/evaluation.py` |
+| 策略动作概率和校验（`evaluate`） | `1e-10` | `core/policy.py` |
+| 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/policy.py` |
 | HiGHS 双单纯形原始与对偶可行性容差（含相对内部 LP） | `1e-9` | `solvers/lp/exact.py` |
 | Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
-| Clarabel 最小可行/饱和 KL 半径及有限支撑 LP 容差（`qdldl`） | `1e-10` | `solvers/exp/radii.py` |
-| 相对内部 LP 原对偶见证与 0/1 指示量验收容差 | `FACE_INDICATOR_TOL = 1e-8` | `solvers/exp/radii.py` |
+| Clarabel 最小可行/饱和 KL 半径及有限支撑 LP 容差（`qdldl`） | `1e-10` | `solvers/exp/common.py` |
+| 相对内部 LP 原对偶见证与 0/1 指示量验收容差 | `FACE_INDICATOR_TOL = 1e-8` | `solvers/exp/faces.py` |
 | LP 与 EXP 参考解、Slater 与最小可行/饱和半径验收容差（流残差/预算/KKT/Bellman 间隙） | `REFERENCE_TOL = 1e-8` | `solvers/base.py` |
 | 基准检查点预算可行判定容差（`feasible`） | `FEASIBILITY_TOL = 1e-8` | `solvers/trace.py` |
 | 固定价格 Bellman / Soft-Bellman 策略迭代残差容差 | `tol = 1e-12`（最多 1,000 步） | `core/duals.py` |

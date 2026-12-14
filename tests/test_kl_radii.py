@@ -62,7 +62,7 @@ def test_min_kl_analytic_binary_zero_and_infeasible():
     expected_kl = 0.25 * np.log(0.5) + 0.75 * np.log(1.5)
     res = solve_min_kl(model, [0.25, 1.0])
     _assert_certified_radius(res)
-    assert_allclose(res.solutions["last"].policy, [0.25, 0.75], atol=1e-8)
+    assert_allclose(res.last_solution.policy, [0.25, 0.75], atol=1e-8)
     assert_allclose(res.diagnostics["min_kl"], expected_kl, atol=1e-8)
     assert_allclose(res.diagnostics["bellman"]["lower_bound"], expected_kl, atol=1e-8)
     assert_allclose(res.budget_multipliers, [np.log(3.0), 0.0], atol=1e-5)
@@ -73,7 +73,7 @@ def test_min_kl_analytic_binary_zero_and_infeasible():
     assert zero_res.diagnostics["method"] == "zero_kl_feasible"
     assert_allclose(zero_res.diagnostics["min_kl"], 0.0, atol=1e-12)
     assert_allclose(zero_res.budget_multipliers, [0.0, 0.0], atol=1e-12)
-    assert_allclose(zero_res.solutions["last"].policy, model.expert, atol=1e-12)
+    assert_allclose(zero_res.last_solution.policy, model.reference_policy, atol=1e-12)
 
     # Clinically infeasible budgets -> infinite minimum KL radius.
     infeasible = solve_min_kl(model, [-0.1, 1.0])
@@ -88,10 +88,10 @@ def test_min_kl_analytic_binary_zero_and_infeasible():
 def test_saturation_keeps_signed_face_prices_in_original_units(binary_model):
     # The LP maximizes p under 4p <= 3. On the optimal face, 4p = 3
     # fixes p above the prior, so minimizing KL gives a negative multiplier.
-    binary_model.C[1, 1] = 4
+    binary_model.costs[1, 1] = 4
     result = solve_saturation_kl(binary_model, [1, 3])
     _assert_certified_radius(result)
-    assert_allclose(result.solutions["last"].policy, [0.25, 0.75], atol=1e-8)
+    assert_allclose(result.last_solution.policy, [0.25, 0.75], atol=1e-8)
     assert_allclose(result.certificate_arrays["lp_budget_prices"], [0, 0.25])
     assert_allclose(result.certificate_arrays["lp_reduced_costs"], [0, 0])
     assert_allclose(result.budget_multipliers, [0, -np.log(3) / 4], atol=1e-5)
@@ -112,7 +112,7 @@ def test_saturation_kl_multidimensional_lp_optimal_face():
     sat = solve_saturation_kl(model, [1.0, 1.0])
     _assert_certified_radius(sat)
     expected_kl = float(np.log(1.0 / 0.8))
-    assert_allclose(sat.solutions["last"].policy, [0.0, 0.375, 0.625], atol=1e-5)
+    assert_allclose(sat.last_solution.policy, [0.0, 0.375, 0.625], atol=1e-5)
     assert_allclose(sat.diagnostics["saturation_kl"], expected_kl, atol=1e-8)
     assert_allclose(sat.diagnostics["bellman"]["lower_bound"], expected_kl, atol=1e-8)
     assert sat.diagnostics["face_certificate"]["face_edges"] == 2
@@ -135,7 +135,7 @@ def test_saturation_kl_dual_degenerate_lp():
     sat = solve_saturation_kl(model, [0.0, 1.0])
     _assert_certified_radius(sat)
     expected_kl = float(-np.log(0.3))
-    assert_allclose(sat.solutions["last"].policy, [0.0, 1.0, 0.0], atol=1e-8)
+    assert_allclose(sat.last_solution.policy, [0.0, 1.0, 0.0], atol=1e-8)
     assert_allclose(sat.diagnostics["saturation_kl"], expected_kl, atol=1e-8)
     assert sat.diagnostics["face_certificate"]["face_edges"] == 1
     assert sat.diagnostics["face_certificate"]["tight_budgets"] == [True, False]
@@ -175,7 +175,7 @@ def test_saturation_kl_zero_prior_regimes():
     sat = solve_saturation_kl(tied_model, [1.0, 1.0])
     _assert_certified_radius(sat)
     assert_allclose(sat.diagnostics["saturation_kl"], -np.log(0.6), atol=1e-8)
-    assert_allclose(sat.solutions["last"].policy, [0.0, 1.0, 0.0], atol=1e-8)
+    assert_allclose(sat.last_solution.policy, [0.0, 1.0, 0.0], atol=1e-8)
 
     # Full LP feasible only via zero-prior edge -> support clinically infeasible.
     support_infeas_model = make_model(
@@ -195,11 +195,11 @@ def test_saturation_kl_zero_prior_regimes():
 
 
 def test_radii_unreachable_states(one_step_model):
-    doctor = evaluate(one_step_model, one_step_model.expert)
+    doctor = evaluate(one_step_model, one_step_model.reference_policy)
     budgets = np.array([0.2, 0.3])
     lp = lp_solvers.solve_exact(one_step_model, budgets)
     assert lp.status == "optimal"
-    lp_eval = evaluate(one_step_model, lp.solutions["last"].policy)
+    lp_eval = evaluate(one_step_model, lp.last_solution.policy)
     lp_kl = trajectory_kl(one_step_model, lp_eval.edge_occupancy)
 
     min_sum, sat_sum, min_res, sat_res = solve_kl_radii(
@@ -214,7 +214,9 @@ def test_radii_unreachable_states(one_step_model):
     assert 0.0 <= min_sum["trajectory_kl"] <= sat_sum["trajectory_kl"] + REFERENCE_TOL
     assert sat_sum["trajectory_kl"] <= lp_kl + REFERENCE_TOL
     # Unreachable state 1 stays at fallback expert policy.
-    assert_allclose(sat_res.solutions["last"].policy[3:], one_step_model.expert[3:])
+    assert_allclose(
+        sat_res.last_solution.policy[3:], one_step_model.reference_policy[3:]
+    )
 
 
 @settings(max_examples=20)
@@ -223,7 +225,7 @@ def test_kl_radii_ordering_and_phase_transitions(instance):
     model, budgets, _ = instance
     lp = lp_solvers.solve_exact(model, budgets)
     assert lp.status == "optimal"
-    lp_eval = evaluate(model, lp.solutions["last"].policy)
+    lp_eval = evaluate(model, lp.last_solution.policy)
     lp_reward = lp_eval.reward_return
     lp_kl = trajectory_kl(model, lp_eval.edge_occupancy)
 
@@ -243,10 +245,10 @@ def test_kl_radii_ordering_and_phase_transitions(instance):
             model,
             budgets,
             radius,
-            lp_policy=lp.solutions["last"].policy,
+            lp_policy=lp.last_solution.policy,
             lp_eval=lp_eval,
             lp_kl=lp_kl,
-            doctor_reward=evaluate(model, model.expert).reward_return,
+            doctor_reward=evaluate(model, model.reference_policy).reward_return,
         )
         assert row["status"] == "optimal", row
         return row
@@ -346,7 +348,7 @@ def test_min_kl_budget_forces_zero_mass():
     )
     res = solve_min_kl(model, [0, 1])
     _assert_certified_radius(res)
-    assert_allclose(res.solutions["last"].policy, [0, 1])
+    assert_allclose(res.last_solution.policy, [0, 1])
     assert_allclose(res.diagnostics["min_kl"], np.log(2), atol=REFERENCE_TOL)
 
 
@@ -373,12 +375,12 @@ def test_unverified_support_infeasibility_preserves_uncertainty(
     binary_model, monkeypatch, status
 ):
     # The full LP witness already uses only positive-prior actions.
-    from icu_sepsis_cmdp.solvers.exp import radii
+    from icu_sepsis_cmdp.solvers.exp import faces
 
     monkeypatch.setattr(
-        radii,
+        faces,
         "_solve_support_lp",
-        lambda *args: radii._SupportLpResult(raw_status=status),
+        lambda *args: faces._SupportLpResult(raw_status=status),
     )
     res = solve_saturation_kl(binary_model, [1, 1])
     assert res.status == "inaccurate"
@@ -388,11 +390,11 @@ def test_unverified_support_infeasibility_preserves_uncertainty(
 @pytest.mark.parametrize("scale", [1e-6, 1e3])
 def test_binding_budget_units_preserve_both_radii(binary_model, scale):
     # At p <= 1/4 both minimizing KL and maximizing reward select the boundary.
-    binary_model.C[0, 1] = scale
+    binary_model.costs[0, 1] = scale
     for solve in (solve_min_kl, solve_saturation_kl):
         result = solve(binary_model, [scale / 4, 1])
         _assert_certified_radius(result)
-        assert_allclose(result.solutions["last"].policy, [0.75, 0.25], atol=1e-8)
+        assert_allclose(result.last_solution.policy, [0.75, 0.25], atol=1e-8)
         assert_allclose(result.budget_multipliers[0] * scale, np.log(3), atol=2e-5)
 
 
@@ -418,9 +420,11 @@ def test_forced_zero_removes_downstream_state_and_preserves_prior_mass():
 
 
 def test_unverified_face_stops_frontier(binary_model, monkeypatch):
-    from icu_sepsis_cmdp.solvers.exp import radii
+    from icu_sepsis_cmdp.solvers.exp import faces
 
-    monkeypatch.setattr(radii, "_feasible_face", lambda *args: "inaccurate")
+    monkeypatch.setattr(
+        faces, "feasible_face", lambda *args: faces.FaceFailure("inaccurate", {})
+    )
     with pytest.raises(RuntimeError, match="Unverified saturation KL"):
         solve_kl_radii(
             binary_model, [1, 1], doctor_reward=0.5, lp_reward=1, lp_kl=np.log(2)

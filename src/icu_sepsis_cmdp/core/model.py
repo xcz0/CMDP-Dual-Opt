@@ -15,22 +15,26 @@ ACTION_GRID_SIZE = 5
 class Model:
     """Transient CMDP with N states and M safe edges ordered by (state, action).
 
-    edge_transition[e, s_next] is P_E (M x N); B is the flow matrix (N x M).
-    r[e] is one-step survival reward. C[:, e] is high-SOFA steps followed
-    by weighted high-dose steps. d0 is a state distribution; expert is an
-    edge-indexed policy conditional on the safe action set.
+    edge_transition[e, s_next] is P_E (M x N); flow is the flow matrix (N x M).
+    reward[e] is one-step survival reward. costs[:, e] is high-SOFA steps followed
+    by weighted high-dose steps. initial_distribution sets the starting state law.
+    reference_policy is an edge-indexed policy conditional on the safe action set.
     """
 
-    n: int
-    states: IntArray
-    actions: IntArray
+    n_states: int
+    edge_states: IntArray
+    edge_actions: IntArray
     edge_transition: sparse.csr_matrix
-    B: sparse.csc_matrix
-    r: FloatArray
-    C: FloatArray
-    d0: FloatArray
-    gamma: float
-    expert: FloatArray
+    flow: sparse.csc_matrix
+    reward: FloatArray
+    costs: FloatArray
+    initial_distribution: FloatArray
+    discount_factor: float
+    reference_policy: FloatArray
+
+    @property
+    def n_edges(self) -> int:
+        return int(self.reward.size)
 
 
 @overload

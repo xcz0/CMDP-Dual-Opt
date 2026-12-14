@@ -109,16 +109,16 @@ def _build_safe_model(
         (np.ones(len(states)), (states, np.arange(len(states)))), shape=(n, len(states))
     )
     model = Model(
-        n=n,
-        states=states,
-        actions=actions,
+        n_states=n,
+        edge_states=states,
+        edge_actions=actions,
         edge_transition=edge_transition,
-        B=(incidence - gamma * edge_transition.T).tocsc(),
-        r=selected[:, n + 1].copy(),
-        C=np.stack([high_sofa[states], dose[actions]]),
-        d0=tables.d0.copy(),
-        gamma=gamma,
-        expert=expert,
+        flow=(incidence - gamma * edge_transition.T).tocsc(),
+        reward=selected[:, n + 1].copy(),
+        costs=np.stack([high_sofa[states], dose[actions]]),
+        initial_distribution=tables.d0.copy(),
+        discount_factor=gamma,
+        reference_policy=expert,
     )
     return model, selected[:, n : n + 2].sum(axis=1)
 
@@ -160,15 +160,15 @@ def _action_grid_audit(
 def _model_counts(
     tables: SepsisTables, model: Model, high_sofa: FloatArray
 ) -> dict[str, int]:
-    n = model.n
-    actions_per_state = np.bincount(model.states, minlength=n)
+    n = model.n_states
+    actions_per_state = np.bincount(model.edge_states, minlength=n)
     return {
         "n_transient": n,
         "n_actions": tables.clinician.shape[1],
         "death_state": n,
         "survival_state": n + 1,
         "absorbing_state": n + 2,
-        "safe_pairs": len(model.states),
+        "safe_pairs": model.n_edges,
         "admissible_pairs": int(tables.admissible.sum()),
         "safe_actions_min": int(actions_per_state.min()),
         "safe_actions_max": int(actions_per_state.max()),
@@ -202,7 +202,7 @@ def build_model(
     matrix_s = perf_counter() - matrix_start
 
     layers, closed_states = _absorption_layers(
-        model.edge_transition, model.states, terminal_probability, n
+        model.edge_transition, model.edge_states, terminal_probability, n
     )
     if gamma == 1 and closed_states:
         raise ValueError(

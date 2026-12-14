@@ -2,7 +2,8 @@
 
 import numpy as np
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 from numpy.testing import assert_allclose
 
 from icu_sepsis_cmdp.core import action_levels, evaluate, trajectory_kl
@@ -27,11 +28,11 @@ def test_loader_masks_forbidden_actions_and_decodes_doses(make_loader_dir):
     root, tx = make_loader_dir()
     loaded = load_model(root, with_audit=True)
     model = loaded.model
-    assert_allclose(model.states, [0, 0, 1])
-    assert_allclose(model.actions, [3, 15, 15])
-    assert_allclose(model.expert, [0.4, 0.6, 1.0])
-    assert_allclose(model.C, [[1, 1, 0], [1, 0.5, 0.5]])
-    assert_allclose(model.r, [1, 1, 1])
+    assert_allclose(model.edge_states, [0, 0, 1])
+    assert_allclose(model.edge_actions, [3, 15, 15])
+    assert_allclose(model.reference_policy, [0.4, 0.6, 1.0])
+    assert_allclose(model.costs, [[1, 1, 0], [1, 0.5, 0.5]])
+    assert_allclose(model.reward, [1, 1, 1])
     assert loaded.raw_metrics is not None
     assert loaded.raw_metrics[0] == pytest.approx(0.6 * 0.5 + 0.4 * 0.015)
 
@@ -42,7 +43,7 @@ def test_loader_masks_forbidden_actions_and_decodes_doses(make_loader_dir):
     build_model(tables, tau_hard=0.25)  # Excludes the self-loop.
     with pytest.raises(ValueError, match="nonabsorbing"):
         build_model(tables, tau_hard=0.01)
-    assert load_model(root, gamma=0.9).model.gamma == 0.9
+    assert load_model(root, gamma=0.9).model.discount_factor == 0.9
 
 
 def test_safe_model_build_skips_a_singular_raw_clinician(make_loader_dir):
@@ -56,8 +57,8 @@ def test_safe_model_build_skips_a_singular_raw_clinician(make_loader_dir):
     np.savetxt(root / "transitionFunction.csv", tx.reshape(-1, 5), delimiter=",")
 
     loaded = load_model(root)
-    assert_allclose(loaded.model.actions, [0, 15])
-    assert_allclose(loaded.model.expert, [1.0, 1.0])
+    assert_allclose(loaded.model.edge_actions, [0, 15])
+    assert_allclose(loaded.model.reference_policy, [1.0, 1.0])
     assert loaded.raw_metrics is loaded.audit is None
 
 
@@ -69,9 +70,9 @@ def test_loader_falls_back_when_admissible_actions_have_zero_clinician_mass(
     model = loaded.model
 
     # Both actions pass the zero threshold; only the first admissible argmax gets mass.
-    second_state = model.states == 1
-    assert_allclose(model.actions[second_state], [3, 15])
-    assert_allclose(model.expert[second_state], [1.0, 0.0])
+    second_state = model.edge_states == 1
+    assert_allclose(model.edge_actions[second_state], [3, 15])
+    assert_allclose(model.reference_policy[second_state], [1.0, 0.0])
     assert loaded.audit["argmax_fallback_states"] == 0
     assert loaded.audit["raw_clinician_unsafe_action_fraction"] == pytest.approx(
         0.6 * 0.495 + 0.4
@@ -106,13 +107,15 @@ def test_loaded_model_clinical_and_trajectory_optima(make_loader_dir):
     # For p = policy(3 | 0), reward = 0.7 + 0.3p and dose = 0.5 + 0.3p.
     for result, reward, dose in ((lp, 0.95, 0.75), (exp, 0.88082299, 0.68082299)):
         assert result.status == "optimal", result.diagnostics
-        ev = evaluate(model, result.solutions["last"].policy)
+        ev = evaluate(model, result.last_solution.policy)
         assert_allclose(ev.returns, [reward, 0.6, dose], atol=1e-8, rtol=0)
         assert np.all(ev.cost_returns <= budgets + 1e-8)
         assert_allclose(
-            ev.edge_occupancy, result.solutions["last"].edge_occupancy, atol=1e-8
+            ev.edge_occupancy, result.last_solution.edge_occupancy, atol=1e-8
         )
-        assert_allclose(model.B @ ev.edge_occupancy, model.d0, atol=1e-8)
+        assert_allclose(
+            model.flow @ ev.edge_occupancy, model.initial_distribution, atol=1e-8
+        )
         kl = trajectory_kl(model, ev.edge_occupancy)
         if result is exp:
             assert_allclose(kl, radius, atol=1e-8, rtol=0)

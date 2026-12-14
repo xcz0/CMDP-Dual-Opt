@@ -43,16 +43,16 @@ def make_model(
         shape=(n, len(states_arr)),
     )
     return Model(
-        n=n,
-        states=states_arr,
-        actions=np.asarray(actions, dtype=int),
+        n_states=n,
+        edge_states=states_arr,
+        edge_actions=np.asarray(actions, dtype=int),
         edge_transition=transition,
-        B=(origin - float(gamma) * transition.T).tocsc(),
-        r=np.asarray(rewards, dtype=float),
-        C=np.asarray(costs, dtype=float),
-        d0=np.asarray(d0, dtype=float),
-        gamma=float(gamma),
-        expert=np.asarray(expert, dtype=float),
+        flow=(origin - float(gamma) * transition.T).tocsc(),
+        reward=np.asarray(rewards, dtype=float),
+        costs=np.asarray(costs, dtype=float),
+        initial_distribution=np.asarray(d0, dtype=float),
+        discount_factor=float(gamma),
+        reference_policy=np.asarray(expert, dtype=float),
     )
 
 
@@ -60,8 +60,8 @@ def policy_from_logits(model: Model, logits) -> np.ndarray:
     """Compute per-state softmax policy while preserving -inf masked actions."""
     logits_arr = np.asarray(logits, dtype=float)
     policy = np.zeros_like(logits_arr, dtype=float)
-    for state in range(model.n):
-        mask = model.states == state
+    for state in range(model.n_states):
+        mask = model.edge_states == state
         local = logits_arr[mask]
         finite = np.isfinite(local)
         peak = local[finite].max()
@@ -186,12 +186,12 @@ def policies_for(
     respect_expert_support: bool = False,
 ) -> np.ndarray:
     """Sample a valid normalized policy on model's safe edges."""
-    policy = np.zeros_like(model.expert, dtype=float)
-    for s in range(model.n):
-        mask = model.states == s
+    policy = np.zeros_like(model.reference_policy, dtype=float)
+    for s in range(model.n_states):
+        mask = model.edge_states == s
         indices = np.flatnonzero(mask)
         if respect_expert_support:
-            eligible = indices[model.expert[indices] > 0]
+            eligible = indices[model.reference_policy[indices] > 0]
         else:
             eligible = indices
         weights = np.array(
@@ -251,7 +251,7 @@ def feasible_exp_instances(
     )
     base = draw(policies_for(model, respect_expert_support=True))
     alpha = draw(finite_floats(0.25, 1.0))
-    witness = (1.0 - alpha) * base + alpha * model.expert
+    witness = (1.0 - alpha) * base + alpha * model.reference_policy
     ev = evaluate(model, witness)
     kl_w = trajectory_kl(model, ev.edge_occupancy)
     clinical_slack = np.array(

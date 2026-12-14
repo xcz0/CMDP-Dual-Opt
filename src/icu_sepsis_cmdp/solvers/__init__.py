@@ -1,10 +1,11 @@
 """Clinical LP and trajectory-KL EXP solvers."""
 
+from . import exp, lp
 from .base import (
     Checkpoint,
-    iterate_metrics,
     PolicySolution,
     SolverResult,
+    iterate_metrics,
 )
 from .trace import (
     FEASIBILITY_TOL,
@@ -16,8 +17,6 @@ from .trace import (
     final_window_summary,
     verify_checkpoint_policy,
 )
-
-from . import exp, lp
 
 __all__ = [
     "exp",

@@ -19,6 +19,13 @@ from ...core import (
 )
 from ..base import REFERENCE_TOL, PolicySolution, SolverResult, budget_vector
 
+CLARABEL_RADIUS_OPTIONS: dict[str, Any] = {
+    "direct_solve_method": "qdldl",
+    "tol_gap_abs": 1e-10,
+    "tol_gap_rel": 1e-10,
+    "tol_feas": 1e-10,
+}
+
 
 @dataclass(frozen=True)
 class ConicSolution:
@@ -38,11 +45,13 @@ class ConeVariables:
 
     def __init__(self, support: FiniteKLSupport):
         n, m = support.n_states, support.n_edges
-        states, edges = support.state_indices, np.arange(m)
+        states, edges = support.edge_states, np.arange(m)
         incidence = sparse.csc_matrix((np.ones(m), (states, edges)), shape=(n, m))
-        reference = sparse.csc_matrix((support.prior, (edges, states)), shape=(m, n))
+        reference = sparse.csc_matrix(
+            (support.reference_policy, (edges, states)), shape=(m, n)
+        )
         self.mu, self.t, self.nu = cp.Variable(m), cp.Variable(m), cp.Variable(n)
-        self.flow = cp.matmul(support.flow, self.mu) == support.d0
+        self.flow = cp.matmul(support.flow, self.mu) == support.initial_distribution
         self.marginal = cp.matmul(incidence, self.mu) - self.nu == 0
         self.cone = cp.ExpCone(-self.t, self.mu, cp.matmul(reference, self.nu))
 
@@ -139,7 +148,11 @@ def policy_metrics(
         budget_deviations=deviations,
         budget_violation=float(violations.max(initial=0.0)),
         policy_flow_residual=float(
-            np.max(np.abs(model.B @ evaluation.edge_occupancy - model.d0))
+            np.max(
+                np.abs(
+                    model.flow @ evaluation.edge_occupancy - model.initial_distribution
+                )
+            )
         ),
     )
 
@@ -162,7 +175,9 @@ def recover_cone_policy(
         policy_metrics(model, evaluation, limits[:2], kl_budget, equality=equality)
     )
     diagnostics.update(
-        flow_residual=float(np.max(np.abs(model.B @ mu - model.d0))),
+        flow_residual=float(
+            np.max(np.abs(model.flow @ mu - model.initial_distribution))
+        ),
         negative_mass=float(-mu.min(initial=0.0)),
     )
     return policy, evaluation
@@ -172,7 +187,7 @@ def trajectory_budgets(
     model: Model, budgets: ArrayLike, kl_budget: float
 ) -> FloatArray:
     """Validate gamma=1, finite clinical budgets, and nonnegative finite kl_budget."""
-    if model.gamma != 1:
+    if model.discount_factor != 1:
         raise ValueError("trajectory KL requires gamma=1")
     if not np.isfinite(kl_budget) or kl_budget < 0:
         raise ValueError("kl_budget must be finite and nonnegative")
@@ -180,15 +195,17 @@ def trajectory_budgets(
 
 
 def zero_radius(model: Model, limits: FloatArray) -> SolverResult:
-    """Solve the analytic kl_budget == 0 case using model.expert directly."""
-    evaluation = evaluate(model, model.expert)
+    """Solve the analytic kl_budget == 0 case using model.reference_policy directly."""
+    evaluation = evaluate(model, model.reference_policy)
     metrics = policy_metrics(model, evaluation, limits[:2], float(limits[2]))
     if metrics["budget_violation"] > REFERENCE_TOL:
         return SolverResult(status="infeasible", diagnostics=metrics)
     return SolverResult(
         status="optimal",
         solutions={
-            "last": PolicySolution(model.expert.copy(), evaluation.edge_occupancy)
+            "last": PolicySolution(
+                model.reference_policy.copy(), evaluation.edge_occupancy
+            )
         },
         diagnostics=metrics,
     )

@@ -7,7 +7,7 @@ import numpy as np
 from ..._types import ArrayLike
 from ...core import Model, finite_kl_support, trajectory_kl
 from ..base import SolverResult, validate_iterations
-from ..policy_runner import PolicyRun, mirror_increment, project_multipliers
+from ..policy_runner import MirrorStep, PolicyRun, project_multipliers
 from .common import trajectory_budgets, zero_radius
 
 
@@ -35,22 +35,13 @@ def solve_npg_pd(
     run = PolicyRun(
         model, limits, max_iter, log_every, checkpoints, average=True, with_kl=True
     )
-    log_prior = run.logits[active].copy()
+    mirror = MirrorStep(active, run.logits[active])
     prices = np.zeros(3)
     steps = np.array([dual_step, dual_step, kl_step])
     for k in range(1, max_iter + 1):
         input_prices = prices
         run.advance(
-            mirror_increment(
-                model,
-                run.evaluation,
-                run.logits,
-                prices,
-                eta,
-                prices[2],
-                active,
-                log_prior,
-            )
+            mirror.increment(model, run.evaluation, run.logits, prices, eta, prices[2])
         )
         path_kl = trajectory_kl(model, run.evaluation.edge_occupancy)
         costs = np.r_[run.evaluation.cost_returns, path_kl]

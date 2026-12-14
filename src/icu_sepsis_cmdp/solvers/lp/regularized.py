@@ -6,29 +6,11 @@ from dataclasses import replace
 import numpy as np
 
 from ..._types import ArrayLike, FloatArray
-from ...core import Model, finite_kl_subgraph, uniform_policy, trajectory_kl_dual
+from ...core import Model, finite_kl_subgraph, trajectory_kl_dual, uniform_policy
 from ..base import SolverResult, budget_vector, validate_iterations
-from ..policy_runner import PolicyRun, mirror_increment, project_multipliers
-
+from ..policy_runner import MirrorStep, PolicyRun, project_multipliers
 
 ANNEAL_STEPS = 500
-
-
-def support_model(model: Model) -> Model:
-    """Restrict all four experiments to exactly the same reachable prior support."""
-    sub = finite_kl_subgraph(model)
-    return Model(
-        n=sub.n_states,
-        states=sub.state_indices,
-        actions=model.actions[sub.edges],
-        edge_transition=sub.transition,
-        B=sub.flow,
-        r=model.r[sub.edges],
-        C=model.C[:, sub.edges],
-        d0=sub.d0,
-        gamma=model.gamma,
-        expert=sub.prior,
-    )
 
 
 def temperature(initial: float, step: int, anneal: bool) -> float:
@@ -40,7 +22,9 @@ def soft_model(model: Model, tau: float, entropy: bool) -> Model:
     if not entropy:
         return model
     uniform = uniform_policy(model)
-    return replace(model, expert=uniform, r=model.r - tau * np.log(uniform))
+    return replace(
+        model, reference_policy=uniform, reward=model.reward - tau * np.log(uniform)
+    )
 
 
 def solve(
@@ -61,7 +45,7 @@ def solve(
     limits = budget_vector(budgets)
     validate_iterations(max_iter, log_every, tau=tau, eta=eta, dual_step=dual_step)
     sub = finite_kl_subgraph(model)
-    if model.gamma != 1 or not np.all(sub.edges):
+    if model.discount_factor != 1 or not np.all(sub.edges):
         raise ValueError(
             "regularized solver requires the undiscounted reachable positive-prior model"
         )
@@ -78,8 +62,11 @@ def solve(
         with_kl=not entropy,
         with_entropy=entropy,
     )
-    active = np.ones_like(model.r, dtype=bool)
-    log_reference = np.zeros_like(model.r) if entropy else np.log(model.expert)
+    active = np.ones_like(model.reward, dtype=bool)
+    log_reference = (
+        np.zeros_like(model.reward) if entropy else np.log(model.reference_policy)
+    )
+    mirror = MirrorStep(active, log_reference, entropy=entropy)
     value: FloatArray | None = None
     evaluations = 1
     for k in range(1, max_iter + 1):
@@ -91,22 +78,11 @@ def solve(
             )
             value = dual.value
             run.policy = dual.policy
-            assert dual.evaluation is not None
             run.evaluation = dual.evaluation
             evaluations += dual.policy_evaluations
         else:
             run.advance(
-                mirror_increment(
-                    model,
-                    run.evaluation,
-                    run.logits,
-                    prices,
-                    eta,
-                    t,
-                    active,
-                    log_reference,
-                    entropy=entropy,
-                )
+                mirror.increment(model, run.evaluation, run.logits, prices, eta, t)
             )
             evaluations += 1
         prices = project_multipliers(

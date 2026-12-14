@@ -19,8 +19,8 @@ from icu_sepsis_cmdp.analysis import (
 )
 from icu_sepsis_cmdp.core import ACTION_GRID_SIZE, Model, evaluate
 from icu_sepsis_cmdp.plotting import plot_kl_frontier
-from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers import SolverResult
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
 from .common import (
     BudgetFactorOption,
@@ -70,14 +70,14 @@ def _radii_certificate_arrays(
 ) -> dict[str, Any]:
     """Pack primal solutions and conic certificate arrays for both boundary radii."""
     arrays: dict[str, Any] = dict(
-        states=model.states,
-        actions=model.actions,
+        states=model.edge_states,
+        actions=model.edge_actions,
         min_kl_status=min_res.status,
         sat_kl_status=sat_res.status,
     )
     for prefix, res in (("min_kl", min_res), ("sat_kl", sat_res)):
         if res.status == "optimal":
-            sol = res.solutions["last"]
+            sol = res.last_solution
             arrays[f"{prefix}_policy"] = sol.policy
             arrays[f"{prefix}_edge_occupancy"] = sol.edge_occupancy
         for key, value in res.certificate_arrays.items():
@@ -103,7 +103,7 @@ def _scan_with_certificates(
     if (
         len(targets) != 2
         or len(set(states)) != 2
-        or any(s < 0 or s >= model.n for s in states)
+        or any(s < 0 or s >= model.n_states for s in states)
     ):
         raise ValueError(
             "The case study requires two distinct target states in the model"
@@ -116,13 +116,13 @@ def _scan_with_certificates(
     if any(not np.isfinite(r) or r < 0 for r in grid):
         raise ValueError("KL scan radii must be finite and nonnegative")
 
-    doctor = evaluate(model, model.expert)
+    doctor = evaluate(model, model.reference_policy)
     budgets = budget_factor * doctor.cost_returns
     lp = lp_solvers.solve_exact(model, budgets)
     if lp.status != "optimal":
         raise RuntimeError(f"Clinical LP: {lp.status}, {lp.diagnostics}")
 
-    lp_policy = lp.solutions["last"].policy
+    lp_policy = lp.last_solution.policy
     lp_eval = evaluate(model, lp_policy)
     doctor_reward, lp_reward = doctor.reward_return, lp_eval.reward_return
     lp_metrics: dict[str, Any] = dict(
@@ -142,7 +142,7 @@ def _scan_with_certificates(
     min_kl = min_res.diagnostics["min_kl"]
     sat_kl = sat_res.diagnostics["saturation_kl"]
     if sat_res.status == "optimal":
-        plateau_policy = sat_res.solutions["last"].policy
+        plateau_policy = sat_res.last_solution.policy
         plateau_eval = evaluate(model, plateau_policy)
         grid.update((sat_kl, 1.1 * sat_kl))
     else:
@@ -150,7 +150,7 @@ def _scan_with_certificates(
         plateau_policy, plateau_eval = lp_policy, lp_eval
 
     profiles = state_action_profiles(
-        model, states, model.expert, doctor, source="safe_doctor"
+        model, states, model.reference_policy, doctor, source="safe_doctor"
     )
     profiles += state_action_profiles(
         model, states, lp_policy, lp_eval, source="clinical_lp"
@@ -215,7 +215,7 @@ def _scan_with_certificates(
         )
     )
     summary: dict[str, Any] = dict(
-        safe_pairs=len(model.states),
+        safe_pairs=model.n_edges,
         clinical_budgets=budgets,
         targets=targets,
         safe_doctor=frontier_policy_metrics(model, doctor, doctor_reward, lp_reward),

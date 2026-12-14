@@ -29,7 +29,7 @@ def run(
     loaded = read_model(opts, with_audit=True)
     model = loaded.model
     baselines = clinical_baselines(model, raw_metrics=loaded.raw_metrics)
-    expert_costs = evaluate(model, model.expert).cost_returns
+    expert_costs = evaluate(model, model.reference_policy).cost_returns
     scan = [
         dict(factor=factor, **solve_lp_budget_point(model, factor * expert_costs))
         for factor in PROBE_FACTORS
@@ -41,7 +41,7 @@ def run(
         {
             "config": run_config(opts, out_dir=out_dir, budget_factor=budget_factor),
             "model": loaded.audit,
-            "safe_pairs": int(model.states.size),
+            "safe_pairs": model.n_edges,
             "main_budgets": budget_factor * expert_costs,
         },
     )

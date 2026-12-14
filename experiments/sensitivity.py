@@ -44,7 +44,7 @@ def _sensitivity_row(
         scan=scan,
         budget_mode=mode,
         **parameters,
-        safe_pairs=len(model.r),
+        safe_pairs=model.n_edges,
         doctor_reward=float(doctor[0]),
         doctor_cost1=float(doctor[1]),
         doctor_cost2=float(doctor[2]),
@@ -54,7 +54,7 @@ def _sensitivity_row(
     )
     if result.status == "optimal":
         assert "last" in result.solutions
-        j, c1, c2 = evaluate(model, result.solutions["last"].policy).returns
+        j, c1, c2 = evaluate(model, result.last_solution.policy).returns
         if max(c1 - budgets[0], c2 - budgets[1]) > 1e-8:
             raise ValueError("LP policy violates a sensitivity budget")
         row.update(
@@ -89,13 +89,13 @@ def run(
 
     base = dict(tau_hard=opts.tau_hard, w_vp=opts.w_vp, w_iv=opts.w_iv)
     model = build_variant(**base)
-    doctor = evaluate(model, model.expert).returns
+    doctor = evaluate(model, model.reference_policy).returns
     main_budget = budget_factor * doctor[1:]
     ref = lp_solvers.solve_exact(model, main_budget)
     if ref.status != "optimal":
         raise RuntimeError(f"Cannot profile the reference policy: {ref.status}")
 
-    mean_bp, lactate = cluster_features(opts.data_dir, model.n)
+    mean_bp, lactate = cluster_features(opts.data_dir, model.n_states)
     write_csv(
         out_dir / "state_profiles.csv",
         mixing_state_profiles(model, ref, tables.sofa, mean_bp, lactate),
@@ -106,7 +106,7 @@ def run(
     for tau in sorted({*DEFAULT_THRESHOLDS, opts.tau_hard}):
         params = base | dict(tau_hard=tau)
         m = model if params == base else build_variant(**params)
-        expert = evaluate(m, m.expert).returns
+        expert = evaluate(m, m.reference_policy).returns
         solved: dict[tuple[float, float], SolverResult] = {}
         for mode, budgets in (
             ("fixed", main_budget),
@@ -134,7 +134,7 @@ def run(
     for vp, iv in sorted({*DEFAULT_WEIGHTS, (opts.w_vp, opts.w_iv)}):
         params = base | dict(w_vp=vp, w_iv=iv)
         m = model if params == base else build_variant(**params)
-        expert = evaluate(m, m.expert).returns
+        expert = evaluate(m, m.reference_policy).returns
         budgets = budget_factor * expert[1:]
         result = (
             ref if m is model else lp_solvers.solve_exact(m, budgets, verify_dual=False)

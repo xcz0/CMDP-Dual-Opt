@@ -42,11 +42,11 @@ def test_three_binding_constraints(method):
     ref = exp.solve_exact(model, limits, kl_budget=radius)
     result = exp.solve_dual_second_order(model, limits, kl_budget=radius, method=method)
     assert result.status == ref.status == "optimal"
-    assert_allclose(result.solutions["last"].policy, target, atol=8e-8)
+    assert_allclose(result.last_solution.policy, target, atol=8e-8)
     assert_allclose(result.budget_multipliers, prices, atol=5e-7)
     assert abs(result.diagnostics["reward"] - ref.diagnostics["reward"]) < 2e-8
     assert result.trace[-1].evaluations == result.diagnostics["dual_evaluations"]
-    assert result.trace[-1].solutions["last"] is result.solutions["last"]
+    assert result.trace[-1].solutions["last"] is result.last_solution
 
 
 @pytest.mark.parametrize("method", ["lbfgsb", "newton"])
@@ -57,9 +57,7 @@ def test_slack_clinical_budgets_and_binary_kl_limits(binary_model, method, radiu
         binary_model, [1, 1], kl_budget=radius, method=method
     )
     assert result.status == ref.status == "optimal"
-    assert_allclose(
-        result.solutions["last"].policy, ref.solutions["last"].policy, atol=2e-8
-    )
+    assert_allclose(result.last_solution.policy, ref.last_solution.policy, atol=2e-8)
     assert_allclose(result.budget_multipliers[:2], 0)
     assert result.diagnostics["budget_violation"] <= 1e-8
     assert abs(result.diagnostics["duality_gap"]) <= 1e-8
@@ -73,15 +71,15 @@ def test_zero_temperature_recovers_clinically_feasible_mixture(one_step_model, m
     ref = exp.solve_exact(one_step_model, [0.2, 0.15], kl_budget=1.0)
     assert result.status == ref.status == "optimal"
     assert result.budget_multipliers[2] <= 1e-8
-    assert_allclose(
-        result.solutions["last"].policy, ref.solutions["last"].policy, atol=2e-8
-    )
-    assert_allclose(result.solutions["last"].policy[:3], [0.65, 0.2, 0.15], atol=2e-8)
+    assert_allclose(result.last_solution.policy, ref.last_solution.policy, atol=2e-8)
+    assert_allclose(result.last_solution.policy[:3], [0.65, 0.2, 0.15], atol=2e-8)
 
 
 @pytest.mark.parametrize("method", ["lbfgsb", "newton"])
 def test_zero_radius_and_restricted_prior(one_step_model, method):
-    model = replace(one_step_model, expert=np.array([0.6, 0.4, 0.0, 0.25, 0.75]))
+    model = replace(
+        one_step_model, reference_policy=np.array([0.6, 0.4, 0.0, 0.25, 0.75])
+    )
     for budgets, status in (([1.0, 1.0], "optimal"), ([0.0, 0.0], "infeasible")):
         result = exp.solve_dual_second_order(model, budgets, kl_budget=0, method=method)
         assert result.status == status
@@ -89,8 +87,8 @@ def test_zero_radius_and_restricted_prior(one_step_model, method):
         model, [1.0, 1.0], kl_budget=0.05, method=method
     )
     assert result.status == "optimal"
-    sol = result.solutions["last"]
-    assert_allclose(sol.policy[2:], model.expert[2:])
+    sol = result.last_solution
+    assert_allclose(sol.policy[2:], model.reference_policy[2:])
     assert_allclose(sol.edge_occupancy, evaluate(model, sol.policy).edge_occupancy)
 
 
@@ -106,7 +104,9 @@ def test_early_stop_reports_unaccepted_candidate(binary_model):
 def test_tied_reward_face_minimum_kl_recovery(binary_model, method):
     # Every policy has optimal reward, but the clinician violates the clinical
     # limit and the deterministic LP vertex violates the KL radius.
-    model = replace(binary_model, r=np.zeros(2), C=np.array([[0.0, 1.0], [0.0, 0.0]]))
+    model = replace(
+        binary_model, reward=np.zeros(2), costs=np.array([[0.0, 1.0], [0.0, 0.0]])
+    )
     result = exp.solve_dual_second_order(
         model, [0.4, 1.0], kl_budget=0.03, method=method
     )

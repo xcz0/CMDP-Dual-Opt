@@ -27,10 +27,10 @@ from .common import (
     read_model,
     read_trace,
     require_undiscounted,
+    run_benchmark_method,
     run_config,
     trace_frame,
     write_benchmark,
-    run_benchmark_method,
 )
 
 DEFAULT_OUT_DIR = Path("results/trajectory_benchmark")
@@ -96,15 +96,15 @@ def run(
     rows: list[dict[str, Any]] = []
     methods: dict[str, Any] = {}
     references: dict[str, Any] = {}
-    arrays: dict[str, Any] = dict(states=model.states, actions=model.actions)
+    arrays: dict[str, Any] = dict(states=model.edge_states, actions=model.edge_actions)
 
     for problem, ref in refs.items():
         references[problem] = dict(status=ref.status, prices=ref.budget_multipliers)
         if "last" not in ref.solutions:
             continue
-        optimum = evaluate(model, ref.solutions["last"].policy).reward_return
+        optimum = evaluate(model, ref.last_solution.policy).reward_return
         references[problem]["reward"] = optimum
-        arrays[f"{problem}_reference"] = ref.solutions["last"].policy
+        arrays[f"{problem}_reference"] = ref.last_solution.policy
         problem_limits = limits if problem == "EXP" else budgets
 
         for method, solver, params in _comparison_methods(
@@ -156,7 +156,7 @@ def run(
             admm_iterations=admm_iterations,
             log_every=log_every,
         ),
-        safe_pairs=len(model.r),
+        safe_pairs=model.n_edges,
         budgets=limits,
         feasibility_tolerance=FEASIBILITY_TOL,
         references=references,

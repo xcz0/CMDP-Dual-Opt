@@ -10,23 +10,27 @@ from icu_sepsis_cmdp.analysis.stability import Setting, equilibrium, settings, s
 from icu_sepsis_cmdp.core import (
     evaluate,
     state_softmax,
+    support_model,
     trajectory_kl,
     trajectory_kl_dual,
 )
 from icu_sepsis_cmdp.solvers import SolverResult, lp
-from icu_sepsis_cmdp.solvers.policy_runner import mirror_increment
-from icu_sepsis_cmdp.solvers.lp.regularized import soft_model, solve, support_model
+from icu_sepsis_cmdp.solvers.lp.regularized import soft_model, solve
+from icu_sepsis_cmdp.solvers.policy_runner import MirrorStep
 from tests.strategies import make_model
 
 
 def test_common_support_excludes_zero_prior_and_unreachable(one_step_model):
-    model = replace(one_step_model, expert=np.array([0.7, 0, 0.3, 0.25, 0.75]))
+    model = replace(
+        one_step_model, reference_policy=np.array([0.7, 0, 0.3, 0.25, 0.75])
+    )
     cut = support_model(model)
-    np.testing.assert_array_equal(cut.actions, [0, 15])
-    np.testing.assert_array_equal(cut.expert, [0.7, 0.3])
-    assert cut.n == 1
+    np.testing.assert_array_equal(cut.edge_actions, [0, 15])
+    np.testing.assert_array_equal(cut.reference_policy, [0.7, 0.3])
+    assert cut.n_states == 1
     np.testing.assert_allclose(
-        evaluate(cut, cut.expert).returns, evaluate(model, model.expert).returns
+        evaluate(cut, cut.reference_policy).returns,
+        evaluate(model, model.reference_policy).returns,
     )
 
 
@@ -43,29 +47,20 @@ def test_regularized_gradient_and_one_step(entropy):
         [0.2, 0.8, 0.1, 0.6, 0.3],
     )
     eta, tau = 0.3, 0.2
-    x = np.log(m.expert)
-    p = m.expert
+    x = np.log(m.reference_policy)
+    p = m.reference_policy
     ev = evaluate(m, p, with_kl=True, with_entropy=True)
     log_prior = np.zeros_like(x) if entropy else x
-    delta = mirror_increment(
-        m,
-        ev,
-        x,
-        np.zeros(2),
-        eta,
-        tau,
-        np.ones(len(p), bool),
-        log_prior,
-        entropy=entropy,
-    )
+    mirror = MirrorStep(np.ones(len(p), bool), log_prior, entropy=entropy)
+    delta = mirror.increment(m, ev, x, np.zeros(2), eta, tau)
     q = delta * (1 + eta * tau) / eta
-    grad = ev.edge_occupancy * (q - np.bincount(m.states, p * q)[m.states])
+    grad = ev.edge_occupancy * (q - np.bincount(m.edge_states, p * q)[m.edge_states])
 
     def objective(logits):
         policy = state_softmax(m, logits)
         v = evaluate(m, policy)
         bonus = (
-            v.state_occupancy @ np.bincount(m.states, entr(policy))
+            v.state_occupancy @ np.bincount(m.edge_states, entr(policy))
             if entropy
             else -trajectory_kl(m, v.edge_occupancy)
         )
@@ -78,9 +73,7 @@ def test_regularized_gradient_and_one_step(entropy):
             abs=1e-9,
         )
     result = solve(m, [1.0, 1.0], tau=tau, eta=eta, entropy=entropy, max_iter=1)
-    np.testing.assert_allclose(
-        result.solutions["last"].policy, state_softmax(m, x + delta)
-    )
+    np.testing.assert_allclose(result.last_solution.policy, state_softmax(m, x + delta))
     oracle = trajectory_kl_dual(soft_model(m, tau, entropy), [1, 1, 0], [0, 0, tau])
     assert objective(np.log(oracle.policy)) == pytest.approx(
         oracle.objective, abs=1e-12
@@ -121,17 +114,9 @@ def test_full_finite_difference_jacobian(sequential_model, family):
         pp = z[2:]
         t = pp[2] if learned else tau
         v = evaluate(m, state_softmax(m, logits), with_kl=True, with_entropy=entropy)
-        delta = mirror_increment(
-            m,
-            v,
-            logits,
-            pp,
-            eta,
-            t,
-            np.ones(len(p), bool),
-            np.zeros_like(p) if entropy else np.log(m.expert),
-            entropy=entropy,
-        )
+        log_reference = np.zeros_like(p) if entropy else np.log(m.reference_policy)
+        mirror = MirrorStep(np.ones(len(p), bool), log_reference, entropy=entropy)
+        delta = mirror.increment(m, v, logits, pp, eta, t)
         policy = state_softmax(m, logits + delta)
         new = evaluate(m, policy)
         violation = (
@@ -177,9 +162,9 @@ def test_lp_face_and_partly_active_projection():
     np.testing.assert_allclose(eq.boundary_advantages, [-0.2])
     assert spectrum(eq, Setting("lp"), 0.0)["spectral_radius"] == pytest.approx(1.0)
     # Perturb onto the excluded action from its feasible side.
-    p = ref.solutions["last"].policy * (1 - 1e-7)
+    p = ref.last_solution.policy * (1 - 1e-7)
     p[2] = 1e-7
-    q = m.r - eq.prices @ m.C
+    q = m.reward - eq.prices @ m.costs
     new = p * np.exp(0.5 * q)
     assert (new / new.sum())[2] / 1e-7 == pytest.approx(np.exp(-0.1))
     eq.slack[1] = 0.0
@@ -233,9 +218,9 @@ def test_learned_price_and_fixed_price_share_the_same_mirror_update(sequential_m
         - tau * (m.edge_transition @ ev.kl_value)
     )
     expected = state_softmax(
-        m, (np.log(p) + eta * (q + tau * np.log(m.expert))) / (1 + eta * tau)
+        m, (np.log(p) + eta * (q + tau * np.log(m.reference_policy))) / (1 + eta * tau)
     )
     np.testing.assert_allclose(
-        result.solutions["last"].policy, expected, rtol=0, atol=1e-14
+        result.last_solution.policy, expected, rtol=0, atol=1e-14
     )
     np.testing.assert_array_equal(result.trace[-1].input_prices, first.prices)

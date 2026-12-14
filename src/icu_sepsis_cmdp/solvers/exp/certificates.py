@@ -1,5 +1,6 @@
 """KKT certification, Bellman dual verification, and price refinement for EXP."""
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -15,10 +16,10 @@ from ...core import (
     finite_kl_subgraph,
     trajectory_kl_dual,
 )
-from ..base import SolverResult, PolicySolution
+from ..base import PolicySolution, SolverResult
 from .common import (
-    ConicSolution,
     REFERENCE_TOL,
+    ConicSolution,
     policy_metrics,
     trajectory_budgets,
     within_reference_tol,
@@ -55,8 +56,10 @@ def kkt_certificate(
     policy_slack: FloatArray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """Certify maximum reward on the finite-KL support."""
-    objective = float(support.d0 @ conic.flow_dual + limits @ conic.prices)
-    slack = limits - np.r_[model.C[:, support.edges] @ conic.mu, conic.t.sum()]
+    objective = float(
+        support.initial_distribution @ conic.flow_dual + limits @ conic.prices
+    )
+    slack = limits - np.r_[model.costs[:, support.edges] @ conic.mu, conic.t.sum()]
     return cone_kkt(
         model,
         support,
@@ -64,7 +67,7 @@ def kkt_certificate(
         slack,
         policy_slack,
         equality=np.zeros(3, dtype=bool),
-        reward=model.r[support.edges],
+        reward=model.reward[support.edges],
         temperature=conic.prices[2],
         dual_objective=objective,
         gap=objective - evaluation.reward_return,
@@ -92,10 +95,10 @@ def cone_kkt(
     cone_dual = conic.cone_dual.reshape(support.n_edges, 3)
     u, v, w = cone_dual.T
 
-    states = support.state_indices
-    prior = support.prior
+    states = support.edge_states
+    prior = support.reference_policy
     flow = support.flow
-    clinical = model.C[:, support.edges]
+    clinical = model.costs[:, support.edges]
     reference = nu[states] * prior
     inequality = ~equality
     stationarity = np.r_[
@@ -109,7 +112,7 @@ def cone_kkt(
     ]
 
     report: dict[str, Any] = dict(
-        flow_residual=float(np.max(abs(flow @ mu - support.d0))),
+        flow_residual=float(np.max(abs(flow @ mu - support.initial_distribution))),
         marginal_residual=float(np.max(abs(np.bincount(states, mu) - nu))),
         cone_budget_slack=cone_slack,
         cone_budget_violation=float(
@@ -158,7 +161,7 @@ def verify_bellman_dual(
         return {"error": str(error)}, None, None
 
     visits = evaluation.state_occupancy
-    tv = 0.5 * (visits[model.states] @ np.abs(policy - dual.policy)) / visits.sum()
+    tv = 0.5 * (visits[model.edge_states] @ np.abs(policy - dual.policy)) / visits.sum()
     report = dict(
         objective=dual.objective,
         duality_gap=dual.objective - evaluation.reward_return,
@@ -169,6 +172,51 @@ def verify_bellman_dual(
         visit_weighted_policy_tv=float(tv),
     )
     return report, dual.value, dual.policy
+
+
+def verify_kl_min_bellman_dual(
+    model: Model,
+    face: FiniteKLSupport,
+    budgets: FloatArray,
+    tight_mask: BoolArray,
+    policy: FloatArray,
+    evaluation: Evaluation,
+    kl_value: float,
+    prices: FloatArray,
+) -> tuple[dict[str, Any], FloatArray, FloatArray]:
+    """Run independent tau=1 Soft-Bellman dual evaluation on the face subgraph."""
+    bellman_prices = np.where(tight_mask, prices, np.maximum(prices, 0.0))
+    prior_mass = np.bincount(
+        face.edge_states, weights=face.reference_policy, minlength=face.n_states
+    )
+    prior_tilde = face.reference_policy / prior_mass[face.edge_states]
+    r_tilde = np.log(prior_mass[face.edge_states]) - np.asarray(
+        model.costs[:, face.edges].T @ bellman_prices, dtype=float
+    )
+    # Renormalization on a proper face adds log(retained mass) to reward.
+    face_model = replace(
+        face.restrict_model(model),
+        reward=r_tilde,
+        costs=np.zeros((2, face.n_edges), dtype=float),
+        reference_policy=prior_tilde,
+    )
+    dual = trajectory_kl_dual(face_model, np.zeros(3), [0.0, 0.0, 1.0])
+    lower_bound = -(dual.objective + float(budgets @ bellman_prices))
+    full_value = face.expand_value(dual.value)
+    full_policy = face.expand_policy(model, dual.policy)
+
+    visits = evaluation.state_occupancy
+    tv = 0.5 * (visits[model.edge_states] @ np.abs(policy - full_policy)) / visits.sum()
+    bellman_eval = evaluate(model, full_policy)
+    report: dict[str, Any] = dict(
+        lower_bound=lower_bound,
+        duality_gap=kl_value - lower_bound,
+        residual=dual.bellman_residual,
+        prices=bellman_prices,
+        budget_slack=budgets - bellman_eval.cost_returns,
+        visit_weighted_policy_tv=float(tv),
+    )
+    return report, full_value, full_policy
 
 
 def certificates_within_tolerance(

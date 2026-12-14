@@ -1,12 +1,12 @@
 """Equilibrium linearization of the sequential policy and projected-price updates."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from itertools import product
 from typing import Any
-from collections.abc import Sequence
 
 import numpy as np
-from scipy.optimize import minimize, least_squares
+from scipy.optimize import least_squares, minimize
 
 from .._types import BoolArray, FloatArray
 from ..core import (
@@ -179,9 +179,11 @@ def equilibrium(
     if tau == 0:
         # Occupancy LP fixes the visited-state mixture. Complete zero-visit states
         # with an optimal continuation so off-face advantages are well defined.
-        sol = reference.solutions["last"]
-        visits = np.bincount(model.states, sol.edge_occupancy, minlength=model.n)
-        policy = np.where(visits[model.states] > 0, sol.policy, dual.policy)
+        sol = reference.last_solution
+        visits = np.bincount(
+            model.edge_states, sol.edge_occupancy, minlength=model.n_states
+        )
+        policy = np.where(visits[model.edge_states] > 0, sol.policy, dual.policy)
     else:
         policy = dual.policy
         if not learned and not entropy:
@@ -196,24 +198,26 @@ def equilibrium(
         q += tau * (model.edge_transition @ future)
         # Bellman log probabilities remain finite when exp(log p) underflows.
         log_ratio = (
-            opt_model.r
-            - prices[:2] @ model.C
+            opt_model.reward
+            - prices[:2] @ model.costs
             + model.edge_transition @ dual.value
-            - dual.value[model.states]
+            - dual.value[model.edge_states]
         ) / tau
-        log_penalty = log_ratio + np.log(opt_model.expert) if entropy else log_ratio
+        log_penalty = (
+            log_ratio + np.log(opt_model.reference_policy) if entropy else log_ratio
+        )
         q -= tau * log_penalty
         if learned:
             budget_q = np.vstack(
                 [budget_q, log_ratio + model.edge_transition @ ev.kl_value]
             )
-        dimension = len(policy) - model.n
+        dimension = len(policy) - model.n_states
     else:
-        dimension = int(np.count_nonzero(policy) - model.n)
+        dimension = int(np.count_nonzero(policy) - model.n_states)
 
     def center(row: FloatArray) -> FloatArray:
-        mean = np.bincount(model.states, policy * row, minlength=model.n)
-        return row - mean[model.states]
+        mean = np.bincount(model.edge_states, policy * row, minlength=model.n_states)
+        return row - mean[model.edge_states]
 
     advantage = center(q)
     residual = float(np.max(np.abs(advantage)))

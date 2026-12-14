@@ -1,11 +1,11 @@
 """Compare exact and iterative solvers under two expected cumulative cost budgets."""
 
+import os
+import platform
 from collections import deque
 from collections.abc import Callable, Sequence
 from math import lcm
-import os
 from pathlib import Path
-import platform
 from time import perf_counter
 from typing import Annotated, Any
 
@@ -15,7 +15,7 @@ import typer
 
 from icu_sepsis_cmdp.analysis import verify_lp_reference
 from icu_sepsis_cmdp.analysis.clinical import evaluation_summary
-from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets
+from icu_sepsis_cmdp.core import Model, evaluate, expert_budgets, support_model
 from icu_sepsis_cmdp.plotting import plot_benchmark, plot_dual_phase
 from icu_sepsis_cmdp.solvers import (
     FEASIBILITY_TOL,
@@ -25,7 +25,6 @@ from icu_sepsis_cmdp.solvers import (
     archive_label,
 )
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
-from icu_sepsis_cmdp.solvers.lp.regularized import support_model
 
 from .common import (
     BudgetFactorOption,
@@ -35,12 +34,12 @@ from .common import (
     read_json,
     read_model,
     read_trace,
+    run_benchmark_method,
     run_config,
     trace_frame,
+    write_benchmark,
     write_csv,
     write_json,
-    write_benchmark,
-    run_benchmark_method,
     write_trace,
 )
 
@@ -267,8 +266,8 @@ def _run_repeated(
     policies: dict[str, np.ndarray] = {}
     diagnostics: dict[str, Any] = {}
 
-    reference = ref.solutions["last"]
-    optimum = float(model.r @ reference.edge_occupancy)
+    reference = ref.last_solution
+    optimum = float(model.reward @ reference.edge_occupancy)
     for repeat in range(1, repeats + 1):
         start = perf_counter()
         result, trace, summary = run_benchmark_method(
@@ -360,6 +359,8 @@ def _best_feasible_npg(
     best = candidates.loc[candidates["reward"].idxmax()]
     method = str(best["method"])
     variant = str(best["variant"])
+    if variant not in ("last", "avg", "tail"):
+        raise ValueError(f"Unknown NPG variant {variant!r}")
     step = int(best["iteration"])
     params: dict[str, Any] = dict(
         npg_params[method],
@@ -515,7 +516,9 @@ def run(
     summary: list[dict[str, Any]] = [lp_summary]
     npg_params: dict[str, dict[str, Any]] = {}
     policies: dict[str, Any] = dict(
-        states=model.states, actions=model.actions, lp=ref.solutions["last"].policy
+        states=model.edge_states,
+        actions=model.edge_actions,
+        lp=ref.last_solution.policy,
     )
     pending_methods = deque(methods)
     while pending_methods:

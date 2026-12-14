@@ -1,6 +1,6 @@
 # 问题数学建模与对偶理论
 
-本文统一给出 `ICU-Sepsis` 约束马尔可夫决策过程（CMDP）两条主线的严格数学建模与对偶理论：**双临床预算线性规划（LP）**与**轨迹级 KL 三预算指数锥规划（EXP）**。符号约定、数据编码与默认参数见[假设、口径与默认值规范](../assumptions_and_defaults.md)；具体求解算法推导见[求解算法设计](algorithms.md)。
+从同一组安全动作和临床代理代价出发，先构造双预算占有测度 LP，再加入轨迹 KL 约束，推导 EXP 的锥对偶与正则化 Bellman 方程。本文讨论数学可行性、最优解结构和证书成立条件。[实验口径与默认参数](../assumptions_and_defaults.md)给出数据编码和数值阈值，[求解算法](algorithms.md)说明如何计算这些量。
 
 ---
 
@@ -14,7 +14,7 @@
 
 $$\mathcal{A}_{\text{safe}}(s) = \Big\{a \in \mathcal{A}_{\text{adm}}(s) \;\Big\vert{}\; \pi_{\text{expert}}(a \mid s) \ge \tau_{\text{hard}}\Big\} \cup \Big\{\arg\max_{a \in \mathcal{A}_{\text{adm}}(s)} \pi_{\text{expert}}(a \mid s)\Big\}$$
 
-安全状态–动作支撑集为 $\mathcal{E} = \{(s, a) \mid s \in \mathcal{S}_{\text{trans}},\; a \in \mathcal{A}_{\text{safe}}(s)\}$，维数 $M = \vert\mathcal{E}\vert$（默认 $M = 2{,}238$）。将医生策略限制在 $\mathcal{A}_{\text{safe}}(s)$ 上重新归一化，得到安全医生策略 $\pi_0 \equiv \pi_{\text{safe}}$。
+安全状态–动作支撑集为 $\mathcal{E} = \{(s, a) \mid s \in \mathcal{S}_{\text{trans}},\; a \in \mathcal{A}_{\text{safe}}(s)\}$，维数 $M = \vert\mathcal{E}\vert$（默认 $M = 2{,}238$）。将医生策略限制在 $\mathcal{A}_{\text{safe}}(s)$ 上重新归一化（保留质量为零时取容许集中首个最大概率动作），得到安全医生策略 $\pi_0 \equiv \pi_{\text{safe}}$。
 
 在无折扣模型（$\gamma=1$）下，加载器递归剔除所有必然可逃逸至终态的状态，验证安全动作图不存在封闭瞬态子集。因此任意安全平稳策略均满足 $\rho(P_\pi)<1$；有限状态动作集进一步给出统一的有限期望吸收时间上界 $H_{\max}=\sup_{\pi,s}\mathbb E_s^\pi[T]<\infty$。这里的安全动作集是统计行为支持约束，并非临床安全保证。
 
@@ -86,7 +86,7 @@ $$\sum_{s:\,\nu^\star(s) > 0} \Big(\big\vert\operatorname{supp}(\pi^\star(\cdot 
 
 $$\partial g(\lambda)=\operatorname{conv}\{d-J_C^\pi:\pi\in\arg\max_{\pi'}[J_R^{\pi'}-\lambda^\top(J_C^{\pi'}-d)]\}.$$
 
-故在同一价格下存在不同累计代价向量的内层最优策略，才会导致对偶不可微；动作价值并列本身不充分。在本实例的状态 187、648 上，两组并列动作的累计代价存在非零差异（见[实验结果](../results.md)）。固定其他状态策略，在其中一个正访问状态将混合策略替换为一个并列的纯动作，仍满足复合奖励 Bellman 最优性。由性能差引理，新策略与原混合策略的累计代价之差等于新策略在该状态的正访问量乘以该动作相对原混合策略的代价优势；若两个混合动作的代价动作价值不同，至少一个代价优势非零，故存在不同累计代价向量的内层最优策略。这为该实例最优价格处的折角提供依据（数值上按容差核查）。折角和内层策略切换是末次迭代波动的可能机制，而非任意原始–对偶算法必然震荡的证明。
+故在同一价格下存在不同累计代价向量的内层最优策略，才会导致对偶不可微；动作价值并列本身不充分。固定其他状态策略，在其中一个正访问状态将混合策略替换为一个并列的纯动作，仍满足复合奖励 Bellman 最优性。由性能差引理，新策略与原混合策略的累计代价之差等于新策略在该状态的正访问量乘以该动作相对原混合策略的代价优势；若两个混合动作的代价动作价值不同，至少一个代价优势非零，故存在不同累计代价向量的内层最优策略。[临界状态的动作价值](../results.md#3-两个随机化状态的临床画像与互补松弛权衡)给出该判据的数值实例。折角和内层策略切换是末次迭代波动的可能机制，而非任意原始–对偶算法必然震荡的证明。
 
 ---
 
@@ -197,7 +197,7 @@ $$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qqu
 2. **最小收益饱和半径（P-SAT-FACE）**：记原安全边集 $\mathcal E$ 上的临床 LP 最优值为 $J_R^{\mathrm{LP}\star}$，受限于有限 KL 支撑 $\mathcal E_+$ 的临床 LP 最优值为 $J_R^{\mathrm{LP}+}=\max_{\mu\in\mathcal F_{\mathrm{clin}}^+}r_+^\top\mu\le J_R^{\mathrm{LP}\star}$。最小收益饱和半径定义为 LP 最优面与有限 KL 支撑交集 $\mathcal F_{\mathrm{LP}}^+=\{\mu\in\mathcal F_{\mathrm{clin}}^+\mid r_+^\top\mu=J_R^{\mathrm{LP}\star}\}$ 上的最小轨迹 KL：
    $$d_{\mathrm{KL}}^{\mathrm{sat}}(d_1,d_2) := \min_{\mu\in\mathcal F_{\mathrm{LP}}^+} J_{\mathrm{KL}}(\mu)$$
    - **有限饱和半径存在判据**：$\mathcal F_{\mathrm{LP}}^+\ne\emptyset$ 当且仅当 $J_R^{\mathrm{LP}+}=J_R^{\mathrm{LP}\star}$。若 $\mathcal F_{\mathrm{clin}}^+$ 为空或 $J_R^{\mathrm{LP}+}<J_R^{\mathrm{LP}\star}$（由受限 LP 的对偶上界 $D_{\mathrm{LP}+}<J_R^{\mathrm{LP}\star}$ 严格认证），则不存在有限的收益饱和半径，记 $d_{\mathrm{KL}}^{\mathrm{sat}}=+\infty$。
-   - **严格互补最优面约化**：在全支撑 $\mathcal E_+$ 上直接附加 $r_+^\top\mu\ge J_R^{\mathrm{LP}\star}$ 会迫使所有正简约代价边恒满足 $\mu_e=0$ 而落于 $\partial K_{\exp}$，且因 $\tau\to 0^+$ 导致该收益约束的拉格朗日乘子 $\beta=1/\tau\to+\infty$，破坏 Slater 条件与对偶可达性。由线性规划严格互补性，对受限 LP 的任意最优对偶 $(V^{\mathrm{LP}},\lambda^{\mathrm{LP}})$，令简约代价 $s_e^{\mathrm{LP}}=(B_+^\top V^{\mathrm{LP}}+C_+^\top\lambda^{\mathrm{LP}}-r_+)_e\ge0$，恒等式
+   - **严格互补最优面约化**：在全支撑 $\mathcal E_+$ 上直接附加 $r_+^\top\mu\ge J_R^{\mathrm{LP}\star}$ 会迫使所有正简约代价边恒满足 $\mu_e=0$ 而落于 $\partial K_{\exp}$，且因 $\tau\to 0^+$ 导致该收益约束的拉格朗日乘子 $\beta=1/\tau\to+\infty$，破坏 Slater 条件与对偶可达性。当有限支撑 LP 与原 LP 同值时，由强对偶性，对受限 LP 的任意最优对偶 $(V^{\mathrm{LP}},\lambda^{\mathrm{LP}})$，令简约代价 $s_e^{\mathrm{LP}}=(B_+^\top V^{\mathrm{LP}}+C_+^\top\lambda^{\mathrm{LP}}-r_+)_e\ge0$，恒等式
      $$J_R^{\mathrm{LP}\star}-r_+^\top\mu = (s^{\mathrm{LP}})^\top\mu + (\lambda^{\mathrm{LP}})^\top(d-C_+\mu)$$
      表明 $\mu\in\mathcal F_{\mathrm{LP}}^+$ 当且仅当 $s_e^{\mathrm{LP}}>0\implies\mu_e=0$ 且 $\lambda_i^{\mathrm{LP}}>0\implies c_i^\top\mu=d_i$。实现从原安全边 LP 的一个最优对偶出发，将互补条件与有限支撑相交，再以相对内部 LP 确定可取正质量的边与可取正值的预算松弛量（见[求解算法](algorithms.md)）。核查从 $\{s:d_{0+}(s)>0\}$ 出发的前向可达闭包后，约化至自封闭最优面子图 $(\mathcal S_{\mathrm{face}},\mathcal E_{\mathrm{face}})$ 及紧/松预算划分 $(\mathcal I_{\mathrm{eq}},\mathcal I_{\mathrm{ub}})$，并保留原始未归一化先验 $\pi_0(e)$ 求解约化指数锥规划：
      $$\begin{aligned}
@@ -216,7 +216,7 @@ $$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qqu
 |---|---|---|
 | **锥几何结构** | 对称自对偶锥 $\mathbb R_+^M$ | 非对称非自对偶锥 $K_{\exp}^{\lvert\mathcal E_+\rvert}$ |
 | **最优策略支撑** | 存在至多 2 个访问状态随机化的最优解 | 可达正先验支撑上全支撑严格正概率 |
-| **内层解唯一性** | 可能存在多个内层最优策略；默认实例出现动作价值并列 | 固定正温度时逐状态严格凹的正则 Bellman 子问题给出唯一可达策略及占有测度 |
+| **内层解唯一性** | 可能存在多个内层最优策略 | 固定正温度时逐状态严格凹的正则 Bellman 子问题给出唯一可达策略及占有测度 |
 | **对偶函数光滑性** | 分段线性；当最优策略的累计代价向量不同才存在折角 | 在 $\tau>0$ 上连续可微，梯度为预算余量；不自动意味着强凸或耦合迭代收敛 |
 | **乘子边际含义** | 最优乘子是预算价值函数的超梯度，在可微处等于边际收益 | KL 最优乘子同理，在可微处给出每 nat 的局部边际存活率收益 |
 
@@ -224,6 +224,6 @@ $$B^\top V + H^\top h + C^\top \lambda - r - v, \qquad \tau \mathbf{1} + u, \qqu
 
 $$0\le J_R^\star-J_R(\pi)\le g(\lambda)-J_R(\pi).$$
 
-EXP 的价格向量含 $\tau$，且定义域固定为 $\Pi_+$。实际浮点计算中，预算偏差 $\le10^{-8}$ 仅表示数值验收通过，Bellman 残差达标也不保证近似对偶值严格为上界。因此记录有符号间隙，允许数值量级的负值，并称其为**数值最优性证书**，不宣称无容差的严格次优度保证。
+EXP 的价格向量含 $\tau$，且定义域固定为 $\Pi_+$。实际浮点计算中，预算偏差满足[容差](../assumptions_and_defaults.md#四数值容差与计时口径)仅表示数值验收通过，Bellman 残差达标也不保证近似对偶值严格为上界。因此记录有符号间隙，允许数值量级的负值，并称其为**数值最优性证书**，不宣称无容差的严格次优度保证。
 
 若需严格证书，可在无折扣 SSP 下使用经证明的统一吸收时间上界 $H_{\max}$：若 $\|\widehat V-T\widehat V\|_\infty\le\epsilon_B$，则 $g(\lambda)\le\widehat g(\lambda)+H_{\max}\epsilon_B$，由固定策略评估及 Bellman 最优性得到。对于轻微超额的真实策略占有测度 $\mu$，若有 Slater 见证 $\mu_w$，令各预算偏差 $v_i=[J_i(\mu)-d_i]_+$、见证余量 $s_i=d_i-J_i(\mu_w)>0$，取 $\alpha\ge\max_i v_i/(v_i+s_i)$，则 $\widetilde\mu=(1-\alpha)\mu+\alpha\mu_w$ 满足所有预算（KL 使用凸性）。对修复策略重评后可与修正对偶上界配对；若要涵盖浮点舍入，还须使用经过验证的误差界。以上是理论上的证书增强方案，非当前实验已实施的严格验证。

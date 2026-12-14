@@ -1,6 +1,6 @@
 # 求解算法设计
 
-本文档给出 `CMDP-Dual-Opt` 中全部精确基准求解器与手写迭代算法的数学公式、更新机制与计算亮点。数学问题定义见[问题数学建模与对偶理论](math_modeling.md)；默认超参数与容差汇总见[假设、口径与默认值规范](../assumptions_and_defaults.md)。
+本文说明如何计算参考解、更新策略与价格、恢复可评估策略，并分析平衡点附近的动力学。原始问题和对偶符号见[数学建模](math_modeling.md)，步长、迭代上限与验收阈值见[实验口径与默认参数](../assumptions_and_defaults.md)。
 
 ---
 
@@ -10,12 +10,12 @@
 |---|---|---|---|---|---|
 | **精确基准** | HiGHS LP | LP | 占有测度 $\mu$ | SciPy `linprog`（HiGHS 对偶单纯形）+ 独立显式对偶验证 + 可选局部动作限幅 | `solvers/lp/exact.py` |
 | **精确基准** | Clarabel EXP | EXP | $(\mu, \nu, t)$ | CVXPY 向量化 `ExpCone` 建模（Clarabel 内点法后端）+ Phase-I Slater 见证 + KKT/Bellman 复算、价格精修及最小可行/饱和半径精确求解 | `solvers/exp/cone_exact.py`、`certificates.py`、`radii.py` |
-| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降（反面病态基准） | `solvers/lp/policy.py` 的 `solve_pd_pg` |
+| **LP 手写迭代** | PD-PG | LP | 策略参数 $\theta$ | Softmax 精确策略梯度 + 投影对偶下降 | `solvers/lp/policy.py` 的 `solve_pd_pg` |
 | **LP 手写迭代** | 乐观 NPG-PD | LP | 策略与两项价格 | 策略 KL 镜面步与价格投影的外梯度预测–校正 | `solvers/lp/policy.py` 的 `solve_optimistic_npg_pd` |
 | **LP 手写迭代** | NPG-PD | LP | 策略空间 $\pi$ | 逐状态 KL 镜面上升（乘法权重）+ 投影对偶下降 + 均匀/尾平均与预算归一化 | `solvers/lp/policy.py` 的 `solve_npg_pd` |
 | **LP 手写迭代** | ALM-NPG | LP | 策略空间 $\pi$ | Rockafellar-Wets 不等式增广拉格朗日 + 动态有效乘子 NPG 内循环 | `solvers/lp/policy.py` 的 `solve_alm_npg` |
 | **LP 手写迭代** | ADMM-LP | LP | 占有测度 $\mu$ | 变量分裂 + 预缓存 $AA^\top$ Cholesky 分解 + 可选超松弛与自适应 $\rho$ | `solvers/lp/admm.py` |
-| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三乘子投影上升 | `solvers/exp/policy.py`、`solvers/policy_runner.py` |
+| **EXP 手写迭代** | NPG-PD-EXP | EXP | 策略空间 $\pi$ | 正则化性能差引理 + 复合镜面上升几何平均更新 + 三项乘子的投影对偶下降 | `solvers/exp/policy.py`、`solvers/policy_runner.py` |
 | **EXP 手写迭代** | ADMM-EXP | EXP | 锥三元组 $(-t, \mu, z)$ | 消元约化稀疏 LU 仿射投影 + 向量化一维牛顿三维指数锥欧氏投影 | `solvers/exp/admm.py`、`solvers/exp/projection.py` |
 | **EXP 对偶二阶法** | L-BFGS-B / 投影阻尼牛顿 | EXP | 三维价格 | 热启动 Soft-Bellman 精确梯度，拟牛顿近似或解析 Hessian 与 Armijo 回溯 | `solvers/exp/dual_second_order.py` |
 | **机制对照** | Regularized NPG-PD | LP（同支撑正则化） | 策略空间 $\pi$ | 可达正先验支撑上的固定/退火累计熵、固定 KL 单步复合镜面上升与精确 Soft-Bellman 内层 | `solvers/lp/regularized.py`、`solvers/policy_runner.py` |
@@ -34,13 +34,15 @@ $$(I - \gamma P_\pi) V_R^\pi = r_\pi, \qquad (I - \gamma P_\pi) V_i^\pi = c_{i,\
 
 ### 2. 占有测度全程平均与尾平均
 
-对 NPG 类算法在第 $K > 0$ 个检查点，取 $h = \lfloor K / 2 \rfloor$，利用更新后的边占有测度 $\mu^{\pi^{(k)}}$ 维护前缀和，定义全程平均与尾平均占有测度：
+对提供平均策略的 NPG 类算法，在第 $K > 0$ 步记录检查点时，取 $h = \lfloor K / 2 \rfloor$，利用更新后的边占有测度 $\mu^{\pi^{(k)}}$ 维护前缀和，定义全程平均与尾平均占有测度：
 
 $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\mathrm{tail}}^{(K)} = \frac{1}{K - h}\sum_{k=h+1}^K \mu^{\pi^{(k)}}$$
 
 第 0 步两个平均均取初始策略占有测度。通过边缘归一化 $\bar\pi(a \mid s) = \bar\mu(s, a)/\bar\nu(s)$（零访问状态回退至 $\pi_0$）恢复对应平均策略。
 
-### 3. 预算无量纲化
+### 3. 价格更新与预算无量纲化
+
+这里的原问题最大化收益，对偶问题最小化价格函数。给定策略时，拉格朗日函数对价格的梯度是预算余量 $d-J_C^\pi$。因此投影下降沿超额 $J_C^\pi-d$ 更新价格，超支时提高相应价格。若策略是当前价格下的内层最优解，该余量就是对偶函数的一个次梯度。
 
 当 `normalize=True`（且 $d_i > 0$）时，LP 线的 NPG-PD、乐观 NPG-PD 与 ALM-NPG 将代价按预算缩放为 $\tilde c_i = c_i / d_i$（对应单位预算 1），在缩放空间更新内部乘子 $\hat\lambda_i$，而计算复合动作价值和对外记录轨迹时始终换回原预算单位 $\lambda_i = \hat\lambda_i / d_i$。
 
@@ -57,17 +59,17 @@ $$\bar\mu^{(K)} = \frac{1}{K}\sum_{k=1}^K \mu^{\pi^{(k)}}, \qquad \bar\mu_{\math
 
 - 调用 SciPy `linprog(method="highs-ds")` 最小化 $-r^\top\mu$，变量下界为零。临床预算行排在局部限幅行之前。没有临床预算时仍可单独传入 `action_caps`。
 - 从 `x` 读取占有测度。因目标取负，$V$ 和不等式乘子分别取 `-eqlin.marginals` 与 `-ineqlin.marginals`。全部不等式参与 KKT 复算，返回的双临床价格只含预算对应的两项。简约代价直接取 `lower.marginals`，保留基变量的精确零值。
-- `verify_dual=True` 时另建显式对偶 LP，用同一对偶单纯形方法独立求解。流量变量自由，预算和限幅乘子非负。检查负质量、流平衡、预算与限幅、对偶可行性、简约代价、互补松弛和目标间隙，残差超过 $10^{-8}$ 时返回 `inaccurate`。
+- `verify_dual=True` 时另建显式对偶 LP，用同一对偶单纯形方法独立求解。流量变量自由，预算和限幅乘子非负。检查负质量、流平衡、预算与限幅、对偶可行性、简约代价、互补松弛和目标间隙，残差超过参考解验收容差时返回 `inaccurate`。
 
 ### 2. Clarabel 精确指数锥规划（`solvers/exp/cone_exact.py`、`certificates.py`）
 
-- 在可达正先验支撑上以 CVXPY 变量 $(\mu, t, \nu)$ 与向量化 `cp.constraints.ExpCone(-t, mu, R @ nu)` 声明式构造指数锥规划，指定 `cp.CLARABEL` 后端（`qdldl` 直接线性求解器，容差 $10^{-9}$）求解并直接从约束对象提取结构化对偶变量 `ConicSolution`。
+- 在可达正先验支撑上以 CVXPY 变量 $(\mu, t, \nu)$ 与向量化 `cp.constraints.ExpCone(-t, mu, R @ nu)` 声明式构造指数锥规划，指定 `cp.CLARABEL` 后端（`qdldl` 直接线性求解器）求解并直接从约束对象提取结构化对偶变量 `ConicSolution`。
 - 主问题、Phase-I 与边界半径共用支撑图构造、流量和边缘等式及显式锥。保留逐边 $t$ 和锥乘子，便于独立复核驻点与互补性。`cp.rel_entr` 将这些变量置于内部锥规约中。单次调用独立建模，不缓存跨半径的 `cp.Parameter` 或 DPP 编译结果。
-- **验收与双重证书**：正半径解必须返回 `optimal`，并通过 $10^{-8}$ 容差的负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙核查，数值不准确或残差超限时标记为 `inaccurate`。缺少必要的锥证书时返回 `failed`。`infeasible_inaccurate` 不能证明不可行。求解器抛出的异常直接传播。
+- **验收与双重证书**：正半径解必须返回 `optimal`，并按参考解容差核查负质量、流残差、独立策略重评预算超额、锥 KKT（驻点/原始锥/对偶锥/逐边互补/预算互补）以及独立 Soft-Bellman 对偶间隙。数值不准确或残差超限时标记为 `inaccurate`。缺少必要的锥证书时返回 `failed`。`infeasible_inaccurate` 不能证明不可行。求解器抛出的异常直接传播。
 - **Phase-I Slater 见证**：引入自由共同余量 $\delta$，将三项预算右端收紧为 $d_i-\delta\max(1,|d_i|)$ 并最大化 $\delta$。若取得正余量，将占有测度与安全医生按保留至少一半临床余量的比例 $\alpha$ 混合，确保全可达支撑严格正质量。由于医生 KL 为零，凸性保证混合不增加 KL；再为各 $t_e$ 分配总量小于剩余 KL 余量的正上境余量。数值见证应以独立重评核查。
 - **Bellman 价格精修**：在极小 KL 半径（如 0.05、0.1 nat）内点法恢复策略出现微超额时，以锥乘子为初值，在三维非负乘子空间上用 scipy.optimize.least_squares 求解互补方程 $\min(\lambda_i,d_i-J_i(\pi_{\lambda,\tau}^\star))=0$（第三项以 $\tau$ 为乘子），再独立验收预算、Bellman 残差和间隙。正温度下的闭式策略适合该过程；零温度时可能需要在并列最优动作之间恢复满足预算的混合策略，不能保证任一贪心策略均可行。
 - **最小可行 KL 半径与最小收益饱和半径（`solvers/exp/radii.py`）**：
-  - `solve_min_kl` 先评估安全医生。若其满足临床预算，返回解析零半径。一般情形下，先求临床可行面的最大支撑，保留原先验权重，再在该面上最小化 $\sum_e t_e$。这也涵盖预算强制某些正先验动作占有量为零的情形。半径锥问题使用 Clarabel 的 `1e-10` 容差，按 $10^{-8}$ 验收策略重评、锥 KKT 和该面上的单位温度 Soft-Bellman 间隙。
+  - `solve_min_kl` 先评估安全医生。若其满足临床预算，返回解析零半径。一般情形下，先求临床可行面的最大支撑，保留原先验权重，再在该面上最小化 $\sum_e t_e$。这也涵盖预算强制某些正先验动作占有量为零的情形。半径锥问题单独设置 Clarabel 容差，再按参考解标准验收策略重评、锥 KKT 和该面上的单位温度 Soft-Bellman 间隙。
   - `solve_saturation_kl` 以 HiGHS 对偶单纯形求原安全边 LP，复算原对偶可行性、目标间隙与互补性。基变量的界乘子直接读自单纯形结果。正简约代价强制边占有量为零，正预算乘子强制松弛量为零。将这些条件与有限 KL 支撑相交，再求最大支撑。独立 Clarabel 支撑 LP 提供收益上界；支撑临床不可行，或交集不可行且上界低于原 LP 收益时，报告 `no_finite_saturation`。无法判别的简约代价和 `infeasible_inaccurate` 等未认证状态保留为 `inaccurate`。
   - 两个问题共用一个相对内部 LP。设 $Ax=b,\ x\ge0$ 的坐标为候选边占有量和允许的预算松弛量，预算行先按二的幂缩放。令 $x=(z+h)/t$，在 $A(z+h)=bt,\ 0\le z\le1,\ h\ge0,\ t\ge1$ 下最大化 $\sum_i z_i$。对各可正坐标的可行见证取平均并放大 $t$，即可同时取得 $z_i=1$。复算原始见证及对偶 $y$：在保留坐标上 $A_i^\top y=0$，在强制零坐标上 $A_i^\top y\ge1$，且 $b^\top y=0$。用此结果剔除强制零边、标记恒紧预算。最优面维数按保留边数减去流量行与恒紧预算行的堆叠矩阵数值秩计算。
 
@@ -116,7 +118,7 @@ u_{k+1}=[u_k+\eta_\lambda S^{-1}(J_C^{\tilde\pi}-d)]_+.$$
 $$\mathcal{L}_\rho(\pi, \lambda) = J_R^\pi - \frac{1}{2\rho}\sum_{i \in \mathcal{I}} \Big(\big[\lambda_i + \rho(J_i^\pi - d_i)\big]_+^2 - \lambda_i^2\Big)$$
 
 其策略梯度等价于在**动态有效乘子** $\lambda_{i,\mathrm{eff}}(\pi) = \max\big(0,\, \lambda_i + \rho(J_i^\pi - d_i)\big)$ 下的标准复合策略梯度：
-- **内层循环**（$T_{\text{in}}$ 步，默认 5 步）：固定外层 $\lambda^{(k)}$，每步重算 $\lambda_{\mathrm{eff}}^{(k,t)}$ 并执行一步 NPG logit 更新 $\theta \leftarrow \theta + \eta_\pi A_{\lambda_{\mathrm{eff}}^{(k,t)}}^{\pi^{(k,t)}}$；
+- **内层循环**（$T_{\text{in}}$ 步）：固定外层 $\lambda^{(k)}$，每步重算 $\lambda_{\mathrm{eff}}^{(k,t)}$ 并执行一步 NPG logit 更新 $\theta \leftarrow \theta + \eta_\pi A_{\lambda_{\mathrm{eff}}^{(k,t)}}^{\pi^{(k,t)}}$；
 - **外层更新**：$\lambda_i^{(k+1)} = \max\big(0,\, \lambda_i^{(k)} + \rho(J_i^{\pi^{(k+1)}} - d_i)\big)$。
 
 ### 4. Occupancy-Space ADMM（`solvers/lp/admm.py`）
@@ -174,7 +176,7 @@ $$\lambda_i^{(k+1)} = \big[\lambda_i^{(k)} + \eta_\lambda (J_{C_i}^{\pi^{(k+1)}}
 - 锥内部（$b>0, c>0, a \le b\log(c/b)$）：原样返回；
 - 极锥 $-K_{\exp}^*$（$a>0, c<0, b \le a(1 + \log(-c/a))$）：投影至原点 $(0,0,0)$；
 - 平坦边界面（$a \le 0, b \le 0$）：投影至 $(a, 0, \max(c, 0))$；
-- 曲面边界区域：以射线参数 $k=x/y$ 表示候选最近点 $y(k,1,e^k)$ 及法向量 $d(1,1-k,-e^{-k})$，由前两维解出 $y(k),d(k)\ge0$，求第三维残差 $y(k)e^k-d(k)e^{-k}-c=0$。当前实现的数值搜索区间为 $[-45,45]$，带二分兜底的一维牛顿法容差 $2\times10^{-14}$、上限 80 步。真实曲面参数域为 $\mathbb R$，输入归一化不限制 $x/y$，故固定区间本身不能证明全局精确投影。当前应视为带数值截断的投影算法；全域边界正确性待核查。建议用自适应括区，并按 Moreau 条件验证 $p\in K_{\exp}$、$v-p\in-K_{\exp}^*$、$\langle p,v-p\rangle=0$（实际计算采用尺度相关容差），见[后续计划](../future_work/algorithms_and_solvers.md)。
+- 曲面边界区域：以射线参数 $k=x/y$ 表示候选最近点 $y(k,1,e^k)$ 及法向量 $d(1,1-k,-e^{-k})$，由前两维解出 $y(k),d(k)\ge0$，求第三维残差 $y(k)e^k-d(k)e^{-k}-c=0$。当前实现的数值搜索区间为 $[-45,45]$，带二分兜底的一维牛顿法容差 $2\times10^{-14}$、上限 80 步。真实曲面参数域为 $\mathbb R$，输入归一化不限制 $x/y$，故固定区间本身不能证明全局精确投影。可用 Moreau 条件核查 $p\in K_{\exp}$、$v-p\in-K_{\exp}^*$、$\langle p,v-p\rangle=0$。全域误差验证见[锥投影与数值认证](../future_work/algorithms_and_solvers.md)。
 
 ### 3. 三维价格对偶上的 L-BFGS-B 与投影阻尼牛顿
 
@@ -237,4 +239,4 @@ $$
 
 对 $0<a<1$，该二次式的两根都在单位圆内的条件为 $0<b h_i<2(1+a)$。其余独立策略方向的特征值为 $a$，互不独立的紧约束可留下价格方向特征值 1。严格松弛的零价格在投影后的导数为零。价格与松弛同时接近零时，方向导数使用 $\max(0,\delta p+D\,\delta C^+)$，表中给出候选线性分支谱半径范围。精确内层消去策略坐标，对偶 Hessian 为 $G/\tau$，价格迭代的特征值为 $1-h_i/\tau$。实验以独立 Soft-Bellman 松弛量差分复核该谱半径。
 
-LP 的零概率动作使用单侧概率坐标。最优面内随机化动作对应 $a=1$ 的耦合模态，面外动作按 $\exp(\eta_\pi A^\star(s,a))$ 增长。局部谱计算同时包含这两部分。退火在起始、中点及末步温度各自的平衡点冻结分析。所有谱值都经过平衡点残差和预算互补性检查，距单位圆 $10^{-8}$ 以内单列为数值临界。谱半径描述指定平衡点附近的一阶动力学，有限步尾窗与全局收敛另行判断。
+LP 的零概率动作使用单侧概率坐标。最优面内随机化动作对应 $a=1$ 的耦合模态，面外动作按 $\exp(\eta_\pi A^\star(s,a))$ 增长。局部谱计算同时包含这两部分。退火在起始、中点及末步温度各自的平衡点冻结分析。所有谱值都经过平衡点残差和预算互补性检查，按[近单位圆容差](../assumptions_and_defaults.md#四数值容差与计时口径)单列数值临界情形。谱半径描述指定平衡点附近的一阶动力学，有限步尾窗与全局收敛另行判断。

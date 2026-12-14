@@ -1,8 +1,13 @@
 # 测试说明
 
-从仓库根目录运行。pytest 使用临时目录中的合成 ICU 表和小型吸收 CMDP，无需下载官方数据。
+在仓库根目录执行 `uv sync` 后运行。pytest 使用临时目录中的合成 ICU 表和小型吸收 CMDP，无需下载官方数据。
 
 ```bash
+uv run ruff check src experiments tests
+uv run ruff format --check src experiments tests
+# 可选的静态类型检查
+uv run pyright
+
 export OPENBLAS_NUM_THREADS=1
 # 数学性质、解析解与核心回归
 uv run python -m pytest -q --ignore=tests/test_experiments_cli.py
@@ -26,4 +31,4 @@ HYPOTHESIS_PROFILE=ci uv run python -m pytest -q
 | [分析与轨迹](test_analysis_and_trace.py) | 原单位对偶界、尾窗统计、实际评估次数、Pareto 单调性、局部限幅 |
 | [实验冒烟](test_experiments_cli.py) | 运行 9 个子命令。对 6 个出图命令及等评估模式，删除代表图后用不存在的数据目录执行 `--plot-only`，核查当次产物能独立重绘 |
 
-随机 ADMM 实例达到步数上限时核查终止步和残差，收敛时再与精确解比较。两种情况都重评返回策略。官方表的固定配置和跨版本结果见[重构复核](../docs/architecture.md#五重构复核)。
+随机 ADMM 实例达到步数上限时核查终止步和残差，收敛时再与精确解比较。两种情况都重评返回策略。使用官方表比较不同实现时，见[跨版本复核](../docs/reproduction.md#跨版本复核)。

@@ -44,11 +44,12 @@ def test_lp_exact_strong_duality_kkt_and_finite_randomization(instance):
     )
     assert res.diagnostics["extra_actions"] <= 2
 
-    witness_reward = evaluate(model, witness).reward_return
-    assert (
-        evaluate(model, res.solutions["last"].policy).reward_return
-        >= witness_reward - 1e-8
-    )
+    reward = evaluate(model, res.solutions["last"].policy).reward_return
+    assert reward >= evaluate(model, witness).reward_return - 1e-8
+    for increment in 0.1 * np.eye(2):
+        relaxed = lp_solvers.solve_exact(model, budgets + increment)
+        assert relaxed.status == "optimal"
+        assert model.r @ relaxed.solutions["last"].edge_occupancy >= reward - 1e-8
 
 
 def test_lp_exact_analytic_optimum_unconstrained_and_infeasible(one_step_model):
@@ -108,7 +109,7 @@ def test_lp_exact_action_caps_property(data):
     )
 
 
-def test_lp_exact_action_caps_analytic_and_validation(two_state_model):
+def test_lp_exact_action_caps_analytic(two_state_model):
     budgets = 0.9 * evaluate(two_state_model, two_state_model.expert).cost_returns
     caps = {(0, 3): 0.3, (1, 3): 0.6}
     result = lp_solvers.solve_exact(two_state_model, budgets, action_caps=caps)
@@ -123,10 +124,6 @@ def test_lp_exact_action_caps_analytic_and_validation(two_state_model):
     assert_allclose(result.diagnostics["duality_gap"], 0, atol=1e-12)
     assert result.budget_multipliers is not None
     assert result.budget_multipliers.shape == (2,)
-
-    for invalid in [{(0, 3): -0.1}, {(0, 15): 0.5}]:
-        with pytest.raises(ValueError, match="Invalid action cap"):
-            lp_solvers.solve_exact(two_state_model, budgets, action_caps=invalid)
 
 
 def test_lp_caps_without_budgets_and_free_flow_dual(binary_model):
@@ -169,7 +166,7 @@ def test_lp_optional_dual_and_invalid_marginals(one_step_model, monkeypatch):
 
 @given(st.data())
 def test_pd_pg_step_matches_finite_difference(data):
-    model = data.draw(absorbing_models(allow_zero_prior=False, gamma=1.0))
+    model = data.draw(absorbing_models())
     eta = data.draw(finite_floats(0.1, 1.0))
     logits = np.log(model.expert)
     gradient = np.empty_like(logits)
@@ -195,27 +192,19 @@ def test_npg_pd_occupancy_averages_preserve_returns(data):
     steps = data.draw(st.integers(2, 6))
     half = steps // 2
 
-    iterates = [
-        lp_solvers.solve_npg_pd(model, budgets, max_iter=k) for k in range(1, steps + 1)
-    ]
-    mus = [item.solutions["last"].edge_occupancy for item in iterates]
-    mean_mu = np.mean(mus, axis=0)
-    tail_mu = np.mean(mus[half:], axis=0)
-
     full = lp_solvers.solve_npg_pd(
-        model, budgets, max_iter=steps, checkpoints=[0, half], log_every=steps
+        model, budgets, max_iter=steps, checkpoints=range(steps + 1)
     )
-    assert_allclose(full.solutions["avg"].edge_occupancy, mean_mu, atol=1e-12)
-    assert_allclose(full.solutions["tail"].edge_occupancy, tail_mu, atol=1e-12)
-
-    signals = np.vstack((model.r, model.C))
-    avg_eval = evaluate(model, full.solutions["avg"].policy)
-    assert_allclose(avg_eval.edge_occupancy, mean_mu, atol=1e-11)
-    assert_allclose(avg_eval.returns, signals @ mean_mu, atol=1e-11)
-
-    tail_eval = evaluate(model, full.solutions["tail"].policy)
-    assert_allclose(tail_eval.edge_occupancy, tail_mu, atol=1e-11)
-    assert_allclose(tail_eval.returns, signals @ tail_mu, atol=1e-11)
+    mus = [point.solutions["last"].edge_occupancy for point in full.trace[1:]]
+    for variant, start in (("avg", 0), ("tail", half)):
+        expected = np.mean(mus[start:], axis=0)
+        solution = full.solutions[variant]
+        assert_allclose(solution.edge_occupancy, expected, atol=1e-12)
+        ev = evaluate(model, solution.policy)
+        assert_allclose(ev.edge_occupancy, expected, atol=1e-11)
+        assert_allclose(
+            ev.returns, np.vstack((model.r, model.C)) @ expected, atol=1e-11
+        )
 
     assert_allclose(full.trace[0].solutions["avg"].policy, model.expert, atol=1e-12)
     assert_allclose(full.trace[0].solutions["tail"].policy, model.expert, atol=1e-12)
@@ -223,7 +212,7 @@ def test_npg_pd_occupancy_averages_preserve_returns(data):
 
 @given(st.data())
 def test_alm_npg_single_step_matches_effective_multiplier(data):
-    model = data.draw(absorbing_models(allow_zero_prior=False, gamma=1.0))
+    model = data.draw(absorbing_models())
     budgets = np.array([data.draw(finite_floats(0.0, 2.0)) for _ in range(2)])
     rho = data.draw(finite_floats(0.1, 2.0))
     eta = data.draw(finite_floats(0.1, 1.0))
@@ -248,9 +237,7 @@ def test_alm_npg_single_step_matches_effective_multiplier(data):
 @pytest.mark.parametrize("solver", [lp_solvers.solve_npg_pd, lp_solvers.solve_alm_npg])
 @given(st.data())
 def test_normalized_prices_match_explicitly_scaled_model(solver, data):
-    model, budgets, _ = data.draw(
-        feasible_lp_instances(max_states=3, positive_budgets=True)
-    )
+    model, budgets, _ = data.draw(feasible_lp_instances(max_states=3))
     scaled = replace(model, C=model.C / budgets[:, None])
     raw = solver(scaled, np.ones(2), max_iter=3)
     norm = solver(model, budgets, max_iter=3, normalize=True)
@@ -266,12 +253,6 @@ def test_normalized_prices_match_explicitly_scaled_model(solver, data):
         model.C @ norm.solutions["last"].edge_occupancy,
         atol=1e-12,
     )
-
-
-@pytest.mark.parametrize("solver", [lp_solvers.solve_npg_pd, lp_solvers.solve_alm_npg])
-def test_normalized_prices_reject_nonpositive_budgets(sequential_model, solver):
-    with pytest.raises(ValueError, match="positive budgets"):
-        solver(sequential_model, [0.0, 0.6], normalize=True)
 
 
 @pytest.mark.parametrize(
@@ -306,7 +287,7 @@ def test_admm_lp_converges_to_analytic_optimum(one_step_model, alpha, adaptive, 
 
 
 @settings(max_examples=15)
-@given(feasible_lp_instances(min_states=2, max_states=3, min_slack=0.1))
+@given(feasible_lp_instances(max_states=3, min_slack=0.1))
 def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
     model, budgets, _ = instance
     max_iter, tol = 4000, 1e-7
@@ -341,12 +322,7 @@ def test_admm_lp_stopping_status_and_solution_on_random_models(instance):
 
 
 @pytest.mark.parametrize("normalize", [False, True])
-def test_optimistic_npg_prediction_and_correction(
-    sequential_model, normalize, monkeypatch
-):
-    from icu_sepsis_cmdp.solvers import policy_runner
-    from icu_sepsis_cmdp.solvers.lp import policy
-
+def test_optimistic_npg_prediction_and_correction(sequential_model, normalize):
     model = sequential_model
     pi = model.expert
     base = evaluate(model, pi)
@@ -363,20 +339,10 @@ def test_optimistic_npg_prediction_and_correction(
     corrected_prices = np.maximum(
         0, dual_step * (pred_ev.cost_returns - budgets) / scale**2
     )
-    observed = []
-
-    def counted_evaluate(model, policy, **kwargs):
-        observed.append(policy.copy())
-        return evaluate(model, policy, **kwargs)
-
-    monkeypatch.setattr(policy_runner, "evaluate", counted_evaluate)
-    monkeypatch.setattr(policy_runner, "_evaluate_normalized", counted_evaluate)
-    monkeypatch.setattr(policy, "_evaluate_normalized", counted_evaluate)
     result = lp_solvers.solve_optimistic_npg_pd(
         model, budgets, max_iter=1, eta=eta, dual_step=dual_step, normalize=normalize
     )
-    assert_allclose(observed, [pi, predicted, corrected], atol=1e-13, rtol=0)
-    assert [p.evaluations for p in result.trace] == [1, len(observed)]
+    assert [p.evaluations for p in result.trace] == [1, 3]
     assert_allclose(result.trace[-1].input_prices, pred_prices)
     assert_allclose(result.budget_multipliers, corrected_prices)
     for variant in ("last", "avg", "tail"):

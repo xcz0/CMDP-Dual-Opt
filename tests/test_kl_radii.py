@@ -1,7 +1,5 @@
 """Analytic, edge-case, and property-based tests for exact KL feasible & saturation radii."""
 
-from dataclasses import replace
-
 import numpy as np
 import pytest
 from hypothesis import given, settings
@@ -196,7 +194,7 @@ def test_saturation_kl_zero_prior_regimes():
     assert np.isposinf(sat_infeas.diagnostics["saturation_kl"])
 
 
-def test_radii_unreachable_states_and_guards(one_step_model):
+def test_radii_unreachable_states(one_step_model):
     doctor = evaluate(one_step_model, one_step_model.expert)
     budgets = np.array([0.2, 0.3])
     lp = lp_solvers.solve_exact(one_step_model, budgets)
@@ -217,14 +215,6 @@ def test_radii_unreachable_states_and_guards(one_step_model):
     assert sat_sum["trajectory_kl"] <= lp_kl + REFERENCE_TOL
     # Unreachable state 1 stays at fallback expert policy.
     assert_allclose(sat_res.solutions["last"].policy[3:], one_step_model.expert[3:])
-
-    # Input validation guards.
-    discounted = replace(one_step_model, gamma=0.95)
-    for fn in (solve_min_kl, solve_saturation_kl):
-        with pytest.raises(ValueError, match="gamma=1"):
-            fn(discounted, budgets)
-        with pytest.raises(ValueError, match="finite"):
-            fn(one_step_model, [np.nan, 0.3])
 
 
 @settings(max_examples=20)

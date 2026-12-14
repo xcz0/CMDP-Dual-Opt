@@ -9,25 +9,14 @@ import pytest
 
 from tests.strategies import make_model
 
-settings.register_profile(
-    "default",
-    max_examples=40,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-settings.register_profile(
-    "thorough",
-    max_examples=120,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
-settings.register_profile(
-    "ci",
-    max_examples=50,
-    derandomize=True,
-    deadline=None,
-    suppress_health_check=[HealthCheck.too_slow],
-)
+for profile, count in (("default", 40), ("ci", 50), ("thorough", 120)):
+    settings.register_profile(
+        profile,
+        max_examples=count,
+        derandomize=profile == "ci",
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow],
+    )
 settings.load_profile(os.getenv("HYPOTHESIS_PROFILE", "default"))
 
 
@@ -90,14 +79,10 @@ def two_state_model():
 @pytest.fixture
 def make_loader_dir(tmp_path):
     """Return a factory creating synthetic ICU-Sepsis CSV/JSON/TXT fixture dirs."""
-    counter = 0
 
     def _write(*, second_state_probabilities=(0.985, 0.006, 0.009)):
-        nonlocal counter
-        root = tmp_path / f"fixture_{counter}"
-        counter += 1
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "extras").mkdir(exist_ok=True)
+        root = tmp_path / "data"
+        (root / "extras").mkdir(parents=True)
         (root / "metadata.json").write_text(
             json.dumps({"n_states": 5, "n_actions": 25})
         )

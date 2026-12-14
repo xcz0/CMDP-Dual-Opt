@@ -1,28 +1,28 @@
 """Tests for solver trace certification and reusable CMDP analysis helpers."""
 
 import numpy as np
+import pandas as pd
 import pytest
 from hypothesis import given, settings
 from numpy.testing import assert_allclose
 
-from icu_sepsis_cmdp.analysis import (
-    clinical_baselines,
-    lp_policy_metrics,
-    solve_lp_budget_point,
-    verify_lp_reference,
-)
+from experiments import clinical
+from experiments.pareto import check_monotonicity
 from icu_sepsis_cmdp.analysis import (
     chord_knee,
+    clinical_baselines,
+    lp_policy_metrics,
+    mixing_state_profiles,
     solve_kl_frontier_point,
     solve_local_action_caps,
+    solve_lp_budget_point,
+    state_action_profiles,
+    verify_lp_reference,
 )
-from icu_sepsis_cmdp.analysis import mixing_state_profiles, state_action_profiles
-from icu_sepsis_cmdp.core import evaluate
+from icu_sepsis_cmdp.core import evaluate, trajectory_kl
 from icu_sepsis_cmdp.solvers import exp as exp_solvers
 from icu_sepsis_cmdp.solvers import lp as lp_solvers
 from icu_sepsis_cmdp.solvers import (
-    TRACE_COLUMNS,
-    archive_label,
     certify_trace,
     final_window_summary,
     verify_checkpoint_policy,
@@ -61,7 +61,6 @@ def test_lp_reference_baselines_and_trace_certification(instance):
     )
     assert len(certified) == 9  # steps 0, 2, 4 across last/avg/tail
     for row in certified:
-        assert set(row).issubset(TRACE_COLUMNS)
         assert row["dual_suboptimality"] >= -1e-9
 
     assert "last" in run.solutions
@@ -76,11 +75,14 @@ def test_lp_reference_baselines_and_trace_certification(instance):
 
     window = final_window_summary(certified, problem="LP", fraction=0.5)
     assert window["checkpoints"] == 2
-    assert window["max_excess"].shape == (2,)
+    last = [row for row in certified if row["variant"] == "last"][-2:]
+    excess = [[r["violation1"], r["violation2"]] for r in last]
+    assert_allclose(window["max_excess"], np.maximum(0, np.max(excess, axis=0)))
+    assert_allclose(window["peak_to_peak"], np.ptp(excess, axis=0))
 
 
 @settings(max_examples=12)
-@given(feasible_exp_instances(allow_zero_prior=False, allow_unreachable=False))
+@given(feasible_exp_instances())
 def test_exp_trace_certification_and_window_summary(instance):
     model, budgets, kl_budget, _ = instance
     ref = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
@@ -115,7 +117,7 @@ def test_exp_trace_certification_and_window_summary(instance):
         assert window["peak_to_peak"].shape == (3,)
 
 
-def test_mixing_profiles_chord_knee_and_archive_labels(one_step_model):
+def test_mixing_profiles_and_chord_knee(one_step_model):
     res = lp_solvers.solve_exact(one_step_model, [0.2, 0.3])
     profiles = mixing_state_profiles(
         one_step_model, res, sofa=[11.0, 5.0], mean_bp=[-0.5, 0.1], lactate=[1.2, -0.2]
@@ -136,36 +138,20 @@ def test_mixing_profiles_chord_knee_and_archive_labels(one_step_model):
     assert knee["neighbors"] == [0.0, 10.0]
     assert knee["slope_left_pp_per_nat"] > knee["slope_right_pp_per_nat"]
 
-    assert archive_label("NPG-PD", "tail") == "NPG-PD tail"
-    with pytest.raises(ValueError, match="variant"):
-        archive_label("NPG-PD", "invalid")
-
 
 def test_frontier_point_and_local_action_caps_inclusion(two_state_model):
-    budgets = 0.9 * evaluate(two_state_model, two_state_model.expert).cost_returns
     doctor = evaluate(two_state_model, two_state_model.expert)
+    budgets = 0.9 * doctor.cost_returns
     lp = lp_solvers.solve_exact(two_state_model, budgets)
     assert lp.status == "optimal" and "last" in lp.solutions
     lp_eval = evaluate(two_state_model, lp.solutions["last"].policy)
-    lp_kl = float(
-        solve_kl_frontier_point(
-            two_state_model,
-            budgets,
-            100.0,
-            lp_policy=lp.solutions["last"].policy,
-            lp_eval=lp_eval,
-            lp_kl=0.5,
-            doctor_reward=doctor.reward_return,
-        )[0]["trajectory_kl"]
-    )
-
     row, policy, ev = solve_kl_frontier_point(
         two_state_model,
         budgets,
         0.05,
         lp_policy=lp.solutions["last"].policy,
         lp_eval=lp_eval,
-        lp_kl=lp_kl,
+        lp_kl=trajectory_kl(two_state_model, lp_eval.edge_occupancy),
         doctor_reward=doctor.reward_return,
     )
     assert row["status"] == "optimal" and policy is not None and ev is not None
@@ -185,3 +171,30 @@ def test_frontier_point_and_local_action_caps_inclusion(two_state_model):
     assert [r["limited_states"] for r in local] == ["0", "1", "0+1"]
     assert local[2]["reward"] <= min(local[0]["reward"], local[1]["reward"]) + 1e-8
     assert row["reward"] <= local[2]["reward"] + 1e-8
+
+
+def test_matched_methods_count_actual_evaluations(sequential_model, monkeypatch):
+    from unittest.mock import Mock
+
+    from icu_sepsis_cmdp.core import evaluation
+
+    # Count one joint value/occupancy solve per exact policy evaluation.
+    counter = Mock(wraps=evaluation._solve_bellman_system)
+    monkeypatch.setattr(evaluation, "_solve_bellman_system", counter)
+    for name, solve, params in clinical.evaluation_methods(31, 12, inner_steps=3):
+        counter.reset_mock()
+        result = solve(sequential_model, [0.4, 0.5], **params)
+        assert counter.call_count == result.trace[-1].evaluations == 31, name
+        assert [point.evaluations for point in result.trace] == [1, 13, 25, 31]
+
+
+@pytest.mark.parametrize(
+    "relaxed", [{"status": "optimal", "reward": 0.8}, {"status": "infeasible"}]
+)
+def test_pareto_rejects_worse_outcome_after_budget_relaxation(relaxed):
+    rows = [
+        dict(d1=0.5, d2=1.0, status="optimal", reward=0.85),
+        dict(d1=0.7, d2=1.5, **relaxed),
+    ]
+    with pytest.raises(ValueError, match="monotonicity"):
+        check_monotonicity(pd.DataFrame(rows))

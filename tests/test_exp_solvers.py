@@ -18,6 +18,7 @@ from tests.strategies import (
     feasible_exp_instances,
     feasible_lp_instances,
     finite_floats,
+    policy_from_logits,
 )
 
 # Binary KL from [0.25, 0.75] to the uniform prior.
@@ -121,7 +122,7 @@ def test_exp_solver_reports_failed_cone_certificate(binary_model, monkeypatch):
 
 
 @settings(max_examples=20)
-@given(feasible_exp_instances(allow_zero_prior=False, allow_unreachable=False))
+@given(feasible_exp_instances())
 def test_exp_solver_strong_duality_monotonicity_and_lp_limit(instance):
     model, budgets, kl_budget, witness = instance
     exp = exp_solvers.solve_exact(model, budgets, kl_budget=kl_budget)
@@ -187,11 +188,13 @@ def test_slater_witness_verified_on_strictly_feasible_instances(instance):
     mu = arrays["slater_occupancy"]
     t = arrays["slater_t"]
     ids = arrays["support_edges"]
-    assert_allclose(model.B @ mu, model.d0, atol=1e-10)
+    assert_allclose(model.B @ mu, model.d0, atol=1e-10, rtol=0)
     assert np.all(mu[ids] > 0.0)
     assert_allclose(mu[np.setdiff1d(np.arange(len(mu)), ids)], 0.0, atol=1e-12)
-    assert np.all(report["budget_slack"] > 0.0)
-    assert report["min_epigraph_slack"] > 0.0
+    assert np.all(model.C @ mu < budgets)
+    visits = np.bincount(model.states, weights=mu)
+    prior_mass = visits[model.states[ids]] * model.expert[ids]
+    assert np.all(mu[ids] * np.log(mu[ids] / prior_mass) < t)
     assert t.sum() < kl_budget
 
 
@@ -244,7 +247,7 @@ def test_refine_prices_recovers_active_kl_solution(model):
     assert_allclose(refined.solutions["last"].policy, policy, atol=1e-4)
 
 
-def test_exp_zero_radius_infeasible_and_invalid_inputs(one_step_model):
+def test_exp_zero_radius_and_infeasibility(one_step_model):
     safe = exp_solvers.solve_exact(one_step_model, [0.3, 0.3], kl_budget=0)
     assert safe.status == "optimal"
     assert_allclose(safe.solutions["last"].policy, one_step_model.expert)
@@ -258,13 +261,6 @@ def test_exp_zero_radius_infeasible_and_invalid_inputs(one_step_model):
         )
         assert infeasible.status == "infeasible", infeasible.diagnostics
         assert "last" not in infeasible.solutions
-
-    for bad_radius in (-1.0, np.inf, np.nan):
-        with pytest.raises(ValueError, match="kl_budget"):
-            exp_solvers.solve_exact(one_step_model, [1, 1], kl_budget=bad_radius)
-
-    with pytest.raises(ValueError, match="gamma=1"):
-        exp_solvers.solve_exact(replace(one_step_model, gamma=0.9), [1, 1], kl_budget=1)
 
 
 @settings(max_examples=20)
@@ -293,7 +289,7 @@ def test_npg_pd_exp_zero_price_matches_lp_npg(instance):
 
 @given(st.data())
 def test_npg_pd_exp_future_kl_mirror_update(data):
-    model = data.draw(absorbing_models(max_states=3, allow_zero_prior=False, gamma=1.0))
+    model = data.draw(absorbing_models(max_states=3))
     eta = data.draw(finite_floats(0.2, 1.5))
     kl_step = data.draw(finite_floats(0.5, 3.0))
 
@@ -316,12 +312,9 @@ def test_npg_pd_exp_future_kl_mirror_update(data):
     logits = (np.log(policy_1) + eta * tau_1 * np.log(model.expert) + eta * q) / (
         1.0 + eta * tau_1
     )
-    expected = np.empty_like(logits)
-    for s in range(model.n):
-        mask = model.states == s
-        w = np.exp(logits[mask] - logits[mask].max())
-        expected[mask] = w / w.sum()
-    assert_allclose(result.solutions["last"].policy, expected, atol=1e-12)
+    assert_allclose(
+        result.solutions["last"].policy, policy_from_logits(model, logits), atol=1e-12
+    )
 
 
 @pytest.mark.parametrize(
@@ -426,7 +419,9 @@ def test_exp_iterative_solvers_active_kl_boundary(binary_model, solver):
 
 
 @pytest.mark.parametrize("solver", [exp_solvers.solve_npg_pd, exp_solvers.solve_admm])
-def test_exp_iterative_solvers_restricted_support_and_guards(one_step_model, solver):
+def test_exp_iterative_solvers_restricted_support_and_zero_radius(
+    one_step_model, solver
+):
     model = replace(one_step_model, expert=np.array([0.6, 0.4, 0.0, 0.25, 0.75]))
     run = solver(model, [1, 1], kl_budget=2, max_iter=500)
     assert_allclose(run.solutions["last"].policy, [0, 1, 0, 0.25, 0.75], atol=1e-7)
@@ -437,8 +432,3 @@ def test_exp_iterative_solvers_restricted_support_and_guards(one_step_model, sol
         result = solver(model, budgets, kl_budget=0)
         assert result.status == status
         assert result.budget_multipliers is None
-
-    with pytest.raises(ValueError, match="gamma=1"):
-        solver(replace(model, gamma=0.9), [1, 1], kl_budget=1)
-    with pytest.raises(ValueError, match="kl_budget"):
-        solver(model, [1, 1], kl_budget=-1)

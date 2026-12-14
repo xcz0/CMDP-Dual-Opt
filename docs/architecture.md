@@ -40,7 +40,7 @@ flowchart LR
     EXP --> OUT["results/<br/>CSV · JSON · NPZ"]
     OUT --> PLOT["plotting/<br/>clinical · pareto · trajectory · frontier · stability"]
     EXP --> PLOT
-    PLOT --> FIG["results/*.png &<br/>docs/figures/*.png"]
+    PLOT --> FIG["实验输出目录中的 PNG"]
 ```
 
 ---
@@ -49,7 +49,7 @@ flowchart LR
 
 ### 1. 环境加载与模型对象（`core/model.py` & `data/model.py`）
 - `load_tables(data_dir) -> SepsisTables` 与 `build_model(tables, *, gamma, tau_hard, tau_sofa, w_vp, w_iv, with_audit=False) -> LoadedSepsisModel`：将官方 `metadata.json` 与 6 张 CSV/TXT 表的读取校验与安全模型构造解耦，支持参数敏感性扫描一次读盘、多次内存建模；`load_model(...)` 为两步合并入口。
-- `Model` 数据类字段（位于 `core/model.py`）：`n`、`states`、`actions`、`edge_transition`（CSR $M\times N$）、`B`（CSC $N\times M$）、`r`、`C`（$2\times M$）、`d0`、`gamma`、`expert`。`LoadedSepsisModel.model` 保存数学模型，`matrix_s` 记录剂量、临床代价与稀疏矩阵的构造时间。所有配置都运行吸收性检查。仅当 `with_audit=True` 时计算原始医生指标 `raw_metrics` 并生成报告 `audit`，默认两者均为 `None`。
+- `Model` 数据类字段（位于 `core/model.py`）：`n`、`states`、`actions`、`edge_transition`（CSR $M\times N$）、`B`（CSC $N\times M$）、`r`、`C`（$2\times M$）、`d0`、`gamma`、`expert`。`LoadedSepsisModel.model` 保存数学模型，`matrix_s` 记录剂量、临床代价与稀疏矩阵的构造时间。所有配置都运行吸收性检查，`gamma=1` 时拒绝存在封闭瞬态子集的配置。仅当 `with_audit=True` 时计算原始医生指标 `raw_metrics` 并生成报告 `audit`，默认两者均为 `None`。
 - 辅助函数：`action_levels(actions)`（`core/model.py`）解码 `(IV, VP)` 剂量等级；`cluster_features(data_dir, n)`（`data/tables.py`）读取聚类中心血压与乳酸 z 值，SOFA 直接取自已校验的 `SepsisTables.sofa`。
 
 ### 2. MDP 核心算子（`core/`：`evaluation.py`、`kl.py`、`duals.py`）
@@ -71,7 +71,7 @@ flowchart LR
 | `solvers/policy_runner.py` | `PolicyRun` 管理 logit 推进、精确评估、占有测度前缀和与检查点。各方法共用价格投影 `project_multipliers`。EXP 和同支撑对照共用复合镜面增量 `mirror_increment` |
 | `solvers/admm_runner.py` | `ADMMRun` 检查双残差与迭代上限，在首步、定期和终止步重评恢复策略，按当步罚参数还原价格。仅终点保存策略和真实边占有测度 |
 | `solvers/trace.py` | 统一 32 列 `TRACE_COLUMNS`、`FEASIBILITY_TOL`、逐检查点计算热启动对偶界并生成各变体长表行的 `certify_trace`、恢复策略复核与末窗振荡统计 |
-| `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp`、`occupancy_variables` 和原对偶残差复算 `occupancy_residuals` |
+| `solvers/lp/exact.py` | 通过 SciPy/HiGHS 求解占有测度 LP 和独立显式对偶，`diagnostics` 中的 `reduced_cost_residual` 比较复算的对偶松弛与 HiGHS 简约代价，`negative_mass` 记录截断前的最大负质量幅度。支持 `action_caps` 条件概率上限。与饱和半径共用 `solve_occupancy_lp`、`occupancy_variables` 和原对偶残差复算 `occupancy_residuals` |
 | `solvers/lp/policy.py` | PD-PG、NPG-PD、乐观 NPG-PD 和 ALM-NPG 各自的更新循环及预算缩放 |
 | `solvers/lp/admm.py` | 缓存 Cholesky 分解，执行仿射投影、非负投影、超松弛及可选自适应罚参数更新 |
 | `solvers/lp/regularized.py` | 同支撑机制对照求解器：可达正先验子模型构造 `support_model`、固定/退火累计熵与固定 KL 单步/精确内层求解 `solve` |
@@ -88,7 +88,7 @@ flowchart LR
 | `analysis/frontier.py` | 精确边界半径分析 `solve_kl_radii`、前沿边界与单调性核查 `check_kl_frontier`、弦距肘点与局部动作限幅求解 |
 | `analysis/stability.py` | 末次迭代机制对照配置生成 `settings`、平衡点求解 `equilibrium`、解析 Jacobian 局部谱半径与精确内层有限差分复核 `equilibrium_spectra` |
 
-LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificate_arrays` 中。结果的 `solutions` 按 `last`、`avg`、`tail` 索引。每项 `PolicySolution` 配对保存策略和边占有测度。不可行或未通过证书验收的参考解返回空集合，原因见 `status` 与 `diagnostics`。
+LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificate_arrays` 中。结果的 `solutions` 按 `last`、`avg`、`tail` 索引。每项 `PolicySolution` 配对保存策略和边占有测度。精确参考解只在 `status="optimal"` 时提供策略。`infeasible` 表示不可行，`inaccurate` 表示数值证据不足。二阶法即使未通过验收也可保留末次候选策略，使用前需核对 `status` 和 `diagnostics`。
 
 迭代轨迹为 `list[Checkpoint]`。每个检查点共享一次步数、乘子和计时记录，`variants` 按长表列名保存各变体的收益、临床代价、可选 KL 和 ADMM 残差，`solutions` 在指定里程碑及末步保存解；可选字段 `input_prices` 记录生成该步策略所用的更新前价格，供机制内层误差诊断使用。轨迹认证按变体生成 32 列实验表。
 
@@ -123,14 +123,14 @@ LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificat
 | `pareto.py`（`pareto`） | CLI 子命令 | 基于 Joblib（`loky` 后端，显式限制子进程 BLAS 单线程）多进程（`--jobs`）扫描 49 个临床预算点、校验单调性并绘图（支持 `--plot-only`） |
 | `sensitivity.py`（`sensitivity`） | CLI 子命令 | 单次读表缓存下提取混合状态生理画像并扫描安全阈值与剂量权重敏感性 |
 | `reference.py`（`reference`） | CLI 子命令 | 在单预算点对比安全医生、LP 与 EXP，输出完整证书 `exp_reference.json` / `.npz` |
-| `exp_race.py`（`exp-race`） | CLI 子命令 | 五方法统一精度竞速，输出汇总 `summary.csv`、每个半径的 32 列轨迹及首次通过时间图，支持 `--plot-only` |
+| `exp_race.py`（`exp-race`） | CLI 子命令 | 五方法统一精度竞速，默认在 `results/exp_race/` 输出 `benchmark.json`、`summary.csv`、`radius_<半径>/trace.csv` 和 `exp_race.png`。`--plot-only` 读取汇总表 |
 | `trajectory.py`（`trajectory`） | CLI 子命令 | LP vs EXP 手写求解器末次迭代稳定性对照与 `--plot-only` |
 | `stability.py`（`stability`） | CLI 子命令 | 在可达正先验支撑上执行 6 类方法（38 组配置）的末次迭代消融与 52 行平衡点局部谱分析，生成 `config.json`、`trace.csv`、`mechanisms.csv`、`tail.csv`、`spectrum.csv` 及 `spectrum.png`（支持 `--jobs` 与 `--plot-only`） |
 | `frontier.py`（`frontier`） | CLI 子命令 | 精确求解最小可行 KL 与最小饱和半径（导出 `kl_radii.npz` 与 `summary.json` 证书）、扫描 18 个 KL 半径、识别肘点并求解状态 187/648 三个局部限幅 LP（支持 `--plot-only`） |
 
 ### 2. 核心输出文件 Schema
 
-- **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/equal_evaluations/trace.csv`、`results/trajectory_benchmark/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
+- **统一轨迹表 `trace.csv`**（`results/trace.csv`、`results/equal_evaluations/trace.csv`、`results/trajectory_benchmark/trace.csv`、`results/exp_race/radius_*/trace.csv` 与 `results/stability/trace.csv` 共用同一 32 列表头）：
   - `problem`、`method`、`variant` 为字符串，三项计数为 64 位整数，`feasible` 为布尔值，其他列为双精度浮点数。重绘时按相同类型读取。
   - 标识列：`problem`（`LP`/`EXP`）、`method`、`variant`（`last`/`avg`/`tail`）、`iteration`（外层步数）、`updates`（实际策略/投影更新次数）、`evaluations`。
   - 指标列：`reward`、`reward_error`（策略收益减参考最优收益）、`cost1`、`cost2`、`trajectory_kl`、`violation1`、`violation2`、`violation_kl`、`feasible`（全部适用预算偏差 $\le10^{-8}$，表示数值验收）。
@@ -143,12 +143,82 @@ LP 与 EXP 共用 `SolverResult`，锥证书数组随结果保存在 `certificat
 - **策略归档 `policies.npz`**：始终包含安全边索引 `states`、`actions` 与各方法终点策略；临床基准若存在可行 NPG 检查点则额外写入 `best_feasible_npg`。
 - **EXP 证书 `exp_reference.json` 与 `exp_reference.npz`**：
   - JSON 含 `safe_expert`、`lp`、`exp`（内嵌 `kkt` 与 `bellman` 证书）及 `slater` 严格可行报告；无穷偏离序列化为 `"Infinity"`，零半径乘子与证书为 `null`。
-  - NPZ 仅在验收通过时保存 `policy` 与 `edge_occupancy`；同时以 `reachable_states`、`support_edges` 映射紧凑锥数组 `cone_mu`、`cone_t`、`cone_nu`、`cone_dual`（按 `(u, v, w)` 排列）、`cone_flow_dual`、`cone_marginal_dual`，并附全模型索引的 `bellman_value`、`bellman_policy` 以及 `slater_occupancy`、`slater_t`。
+  - NPZ 仅在验收通过时保存 `policy` 与 `edge_occupancy`；同时以 `reachable_states`、`support_edges` 映射紧凑锥数组 `cone_mu`、`cone_t`、`cone_nu`、`cone_dual`（按 `(u, v, w)` 排列）、`cone_flow_dual`、`cone_marginal_dual`、`budget_multipliers`，并附全模型索引的 `bellman_value`、`bellman_policy` 以及 `slater_occupancy`、`slater_t`。
 - **KL 边界半径证书 `results/kl_frontier/summary.json` 与 `kl_radii.npz`**：
-  - `summary.json` 内嵌 `min_feasible_kl`（最小可行 KL 半径的策略指标、预算乘子、锥 KKT 与 $\tau=1$ 独立 Bellman 下界证书）和 `saturation_kl`（另附 `face_certificate` 记录 LP 最优面约化维数、约束矩阵秩、紧预算集合、简约代价分离度与支撑 LP 对偶间隙；有限支撑不可达时标记 `status="no_finite_saturation"` 且 `trajectory_kl="Infinity"`）。
+  - `summary.json` 中的 `min_feasible_kl.min_kl` 与 `saturation_kl.saturation_kl` 给出通过认证的半径。两组结果均含 `clinical_costs`、`budget_deviations` 和 `cone_prices`。摘要内嵌 `min_feasible_kl`（最小可行 KL 半径的策略指标、预算乘子、锥 KKT 与 $\tau=1$ 独立 Bellman 下界证书）和 `saturation_kl`（另附 `face_certificate` 记录 LP 最优面约化维数、约束矩阵秩、紧预算集合、简约代价分离度与支撑 LP 对偶间隙；有限支撑不可达时标记 `status="no_finite_saturation"` 且 `trajectory_kl="Infinity"`）。
   - `kl_radii.npz` 以 `min_kl_*` / `sat_kl_*` 前缀归档两个边界半径的恢复策略、占有测度、紧凑锥原对偶数组及独立 Bellman 价值与策略。执行面约化时，文件另存有限支撑边索引、候选坐标掩码、相对内部原始见证和对偶向量。见证按有限支撑边、两项已缩放预算的松弛量排列；饱和解还保存原 LP 的流量与预算乘子和边界乘子。
 - **机制对照与局部谱产物 `results/stability/`**：
   - `config.json`：记录可达正先验子模型规模（`states`、`edges`）、LP 与精修 EXP 参考价格及收益、`anneal_steps`、`tail_fraction`、`feasibility_tolerance` 与全部 38 组 `settings` 配置。
   - `mechanisms.csv`（8 列）：逐配置、逐检查点记录 `method`、`iteration`、生成当步策略所用的更新前价格（`input_lambda1`、`input_lambda2`）、`temperature`、内层拉格朗日最优值差 `inner_gap`、`inner_bellman_residual` 与旧 logit 保留系数 `logit_retention`。
   - `tail.csv`：按 38 组配置汇总尾窗起始步 `first_iteration`、检查点数 `checkpoints`、末次收益 `reward`、`feasible`、`final_inner_gap` 及各项预算偏差的峰峰值与最大正超额（`*_peak_to_peak`、`*_max_excess`）。
   - `spectrum.csv`：记录 52 行平衡点局部谱分析结果（含退火族的 `frozen_step`），涵盖平衡点温度/收益/价格、对偶曲率极值（`dual_curvature_min/max`）、稳定性分类（`stability`、`unit_tolerance`）、联合与策略块谱半径（`spectral_radius`、`policy_radius`）、投影方向分支区间（`projection`、`branch_radius_min/max`）以及平衡点一步残差、互补残差与精确内层有限差分复核误差（`fd_hessian_error`、`fd_radius_error`）。
+
+## 五、重构复核
+
+### 1. 固定配置与复现命令
+
+将 #10 之前的 `a090a8f` 与 #17 工作树比较。后者的 `src/` 和 `experiments/` 与 `d181d77` 相同。两版使用同一份官方 ICU-Sepsis 数据（713 个瞬态状态、2,238 条安全边）、默认模型、90% 双临床预算和 1 nat/病程的 EXP 参考预算。转移表 SHA-256 为 `f802c197b563d0a23f71239e5285030ab99f453df30931a235ccfd9696cd84ca`。
+
+在仓库根目录执行 `uv sync` 后，可用以下 Bash 命令在同一环境中运行两版。基线通过 `git archive` 提取，`PYTHONPATH` 指向对应版本的源码。实测环境为 Python 3.12.16、NumPy 2.5.5、SciPy 1.18.1、CVXPY 1.9.4、Clarabel 0.11.1、Pandas 3.1.2、Joblib 1.6.0、Matplotlib 3.11.2、Seaborn 0.13.2、Typer 0.29.3。仓库未跟踪 `uv.lock`，新环境解析出的版本可能不同。
+
+```bash
+set -euo pipefail
+export OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
+root=$PWD
+baseline=$(mktemp -d)
+git archive a090a8f | tar -x -C "$baseline"
+ln -s "$root/data" "$baseline/data"
+
+run_comparison() (
+  cd "$1"
+  export PYTHONPATH="$PWD/src"
+  out="$root/results/issue17/$2"
+  python_bin="$root/.venv/bin/python"
+  "$python_bin" -m experiments reference --out-dir "$out/reference"
+  "$python_bin" -m experiments frontier --out-dir "$out/frontier"
+  "$python_bin" -m experiments clinical --out-dir "$out/clinical" \
+    --iterations 50 --admm-iterations 100 --log-every 10 --admm-log-every 10 --repeats 1
+  "$python_bin" -m experiments trajectory --out-dir "$out/trajectory" \
+    --iterations 50 --admm-iterations 100 --log-every 10
+)
+run_comparison "$baseline" before
+run_comparison "$root" after
+```
+
+### 2. 数值结果与限制
+
+两版 `reference/exp_reference.json` 中策略重评结果相同。LP 的固定价格对偶值取自 `clinical/benchmark.json` 的 `reference.dual_value`，EXP 取 `exp.bellman.objective`。两版 Slater 见证均通过。
+
+| 模型 | 收益 | SOFA 代价 | 剂量代价 | KL（nat/病程） | Bellman 对偶值 | 本模型预算验收 |
+|---|---:|---:|---:|---:|---:|---|
+| LP | 0.869009648656 | 0.660687670125 | 1.756060664102 | 12.678761456418 | 0.869009648656 | 两项通过 |
+| EXP | 0.821630569854 | 0.660687670070 | 1.756060664041 | 0.999999967607 | 0.821630570411 | 三项通过 |
+
+- LP 独立显式对偶间隙由 `9.33e-15` 变为 `9.21e-15`，独立对偶目标相差 `1.11e-16`。新增的简约代价残差为 `2.21e-12`，负质量幅度为零。EXP 的独立 Bellman 间隙保持 `5.57e-10`，新增的 `kkt.cone_budget_violation` 为零。
+- 最小可行与饱和 KL 半径分别保持 **0.043646875098** 和 **12.678761456476** nat/病程。两个半径的锥预算松弛量和互补残差仅有舍入差异，最大绝对差小于 `7e-16`。18 个扫描点、102 行状态动作画像与 3 行局部限幅结果逐项相同。0、0.01、0.025 nat 不可行，0.05、0.1 nat 经 Bellman 价格精修通过。
+- 按 `(problem, method, variant, iteration)` 对齐 `trace.csv`，排除 `init_s`、`core_s`、`diagnostic_s`、`elapsed_s`。临床 90 行、LP/EXP 对照 58 行的其余字段逐项相同，含六种手写算法的收益、代价、适用的 KL、乘子、对偶界、间隙与残差。分别有 14 行和 6 行通过预算验收。两份策略归档、EXP 参考证书、KL 半径归档分别有 17、12、18、45 个数组，均逐元素相同。
+- 短跑均达到迭代上限，只检验固定步数下的轨迹。默认长跑结果见 [#16 复核](status.md#六手写求解器重构复核16)。实测各命令并发执行，以上命令为便于检查改为串行。加载审计、LP 建模与离线认证的计时范围有变化，详见[计时口径](assumptions_and_defaults.md#四数值容差与计时口径)。本次不推断性能变化。
+
+### 3. 单次计时记录
+
+下表以秒为单位。LP 取 `clinical/benchmark.json` 中的 `lp_diagnostics.core_s`，EXP 与两个半径取各自的 `solve_time_s`。半径行仅计最终的 Clarabel 锥求解，另行求解的 LP、策略重评与独立证书耗时未计入。
+
+| 求解阶段 | 重构前 | 重构后 |
+|---|---:|---:|
+| 临床 LP 原问题 | 12.754 | 12.727 |
+| 1 nat EXP 主问题 | 18.716 | 18.782 |
+| 最小可行半径 | 2.587 | 2.486 |
+| 饱和半径 | 1.335 | 1.387 |
+
+### 4. Python 源码规模
+
+按 Git 跟踪的 `*.py` 文件统计原始字节数，计入注释、文档字符串和空文件。可在每个提交用 `git ls-tree -rl REV | awk '/\.py$/ {n++; bytes += $4} END {print n, bytes}'` 复算。按实际基线计算，#9 整轮精简比例低于探索目标 35%–47%。保留了独立证书、退化最优面和数值失败回归。
+
+| 范围 | #9 前 `a090a8f` 文件数 / 字节 | #17 前 `d181d77` 文件数 / 字节 | #17 后文件数 / 字节 | 相对 #9 前字节减少 |
+|---|---:|---:|---:|---:|
+| `src/` | 45 / 295,195 | 42 / 255,930 | 42 / 255,930 | 13.30% |
+| `experiments/` | 12 / 80,910 | 12 / 73,578 | 12 / 73,578 | 9.06% |
+| `tests/` | 14 / 116,458 | 14 / 128,664 | 12 / 108,677 | 6.68% |
+| 合计 | 71 / 492,563 | 68 / 458,172 | 66 / 438,185 | **11.04%** |
+
+#17 单独减少 2 个测试文件、19,987 字节，测试源码减少 **15.53%**，全部 Python 源码减少 **4.36%**。[测试说明](../tests/README.md)列出核心回归和实验冒烟的独立命令。

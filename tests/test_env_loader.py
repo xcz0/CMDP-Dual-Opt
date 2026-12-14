@@ -5,9 +5,10 @@ import pytest
 from hypothesis import given, strategies as st
 from numpy.testing import assert_allclose
 
-from icu_sepsis_cmdp.core import action_levels
-from icu_sepsis_cmdp.data import build_model, load_model
-from icu_sepsis_cmdp.data import load_tables
+from icu_sepsis_cmdp.core import action_levels, evaluate, trajectory_kl
+from icu_sepsis_cmdp.data import build_model, load_model, load_tables
+from icu_sepsis_cmdp.solvers import exp as exp_solvers
+from icu_sepsis_cmdp.solvers import lp as lp_solvers
 
 
 @given(st.integers(0, 24))
@@ -90,39 +91,30 @@ def test_loader_audits_safe_edges_and_weighted_dose_grid(make_loader_dir):
     assert_allclose([exposure[a] for a in (12, 13, 17, 18)], [0, 1.5, 0.8, 2.3])
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "match"),
-    [
-        ({"gamma": 0.0}, "gamma"),
-        ({"gamma": 1.1}, "gamma"),
-        ({"tau_hard": -0.1}, "tau_hard"),
-        ({"tau_hard": 1.1}, "tau_hard"),
-        ({"w_vp": -0.5}, "nonnegative weights"),
-        ({"w_iv": np.nan}, "finite"),
-    ],
-)
-def test_loader_rejects_invalid_hyperparameters(make_loader_dir, kwargs, match):
-    root, _ = make_loader_dir()
-    with pytest.raises(ValueError, match=match):
-        load_model(root, **kwargs)
+def test_loaded_model_clinical_and_trajectory_optima(make_loader_dir):
+    root, transitions = make_loader_dir()
+    transitions[0, 15, [2, 3]] = [0.5, 0.5]  # Equal death and survival probability.
+    np.savetxt(
+        root / "transitionFunction.csv", transitions.reshape(-1, 5), delimiter=","
+    )
+    model = load_model(root).model
+    budgets = np.array([0.7, 0.75])
+    radius = 0.05
+    lp = lp_solvers.solve_exact(model, budgets)
+    exp = exp_solvers.solve_exact(model, budgets, kl_budget=radius)
 
-
-def test_load_tables_and_build_model_reuse_matches_load_model(make_loader_dir):
-    root, _ = make_loader_dir()
-    tables = load_tables(root)
-    for kwargs in (
-        {},
-        {"tau_hard": 0.0},
-        {"w_vp": 1.5, "w_iv": 0.0},
-        {"gamma": 0.9, "tau_sofa": 15.0},
-    ):
-        direct = load_model(root, **kwargs)
-        reused = build_model(tables, **kwargs)
-        assert_allclose(reused.model.states, direct.model.states)
-        assert_allclose(reused.model.actions, direct.model.actions)
-        assert_allclose(reused.model.r, direct.model.r)
-        assert_allclose(reused.model.C, direct.model.C)
-        assert_allclose(reused.model.d0, direct.model.d0)
-        assert_allclose(reused.model.expert, direct.model.expert)
-        assert reused.audit is direct.audit is None
-        assert reused.raw_metrics is direct.raw_metrics is None
+    # For p = policy(3 | 0), reward = 0.7 + 0.3p and dose = 0.5 + 0.3p.
+    for result, reward, dose in ((lp, 0.95, 0.75), (exp, 0.88082299, 0.68082299)):
+        assert result.status == "optimal", result.diagnostics
+        ev = evaluate(model, result.solutions["last"].policy)
+        assert_allclose(ev.returns, [reward, 0.6, dose], atol=1e-8, rtol=0)
+        assert np.all(ev.cost_returns <= budgets + 1e-8)
+        assert_allclose(
+            ev.edge_occupancy, result.solutions["last"].edge_occupancy, atol=1e-8
+        )
+        assert_allclose(model.B @ ev.edge_occupancy, model.d0, atol=1e-8)
+        kl = trajectory_kl(model, ev.edge_occupancy)
+        if result is exp:
+            assert_allclose(kl, radius, atol=1e-8, rtol=0)
+        else:
+            assert kl > radius

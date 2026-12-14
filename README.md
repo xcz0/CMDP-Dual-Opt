@@ -21,13 +21,15 @@
 
 ## 开发环境与测试
 
-需要 Python 3.12+（核心依赖为 `numpy`、`scipy`、`cvxpy`、`clarabel`、`pandas`、`matplotlib`、`typer`、`joblib`）。自动化测试使用合成 ICU 表和小型 MDP，无需下载 ICU-Sepsis 数据；`pyright` 类型检查覆盖 `src/` 与 `experiments/`。
+在仓库根目录用 uv 创建 Python 3.12+ 环境。`pyproject.toml` 声明数值与求解依赖 NumPy、SciPy、CVXPY、Clarabel，实验依赖 Pandas、Matplotlib、Seaborn、Typer 和 Joblib。开发依赖包括 pytest、Hypothesis、Ruff 与 Pyright。自动化测试使用合成表，无需 ICU-Sepsis 数据。
 
 ```bash
 uv sync
 uv run ruff check src experiments tests
 uv run ruff format --check src experiments tests
-OPENBLAS_NUM_THREADS=1 uv run python -m pytest
+export OPENBLAS_NUM_THREADS=1
+uv run python -m pytest -q --ignore=tests/test_experiments_cli.py
+HYPOTHESIS_PROFILE=ci uv run python -m pytest -q
 uv run pyright
 ```
 
@@ -36,6 +38,8 @@ uv run pyright
 ## 实验复现
 
 从 [ICU-Sepsis 官方发布页](https://github.com/icu-sepsis/icu-sepsis#model-parameters) 下载 `icu-sepsis-csv-tables.tar.gz`，解压至 Git 忽略的 `data/` 目录并保留 `data/extras/`。默认所有实验结果写入 `results/`（可用 `--out-dir` 指定新目录，各命令支持 `--help` 查看完整参数；报告图表快照保存在 `docs/figures/`）。
+
+数据目录下需有 `metadata.json`、`transitionFunction.csv`、`initialStateDistribution.csv`、`rewardFunction.csv`、`expertPolicy.csv`，以及 `extras/` 中的 `admissibleActions.txt` 和 `sofaScores.csv`。`sensitivity` 还会读取 `extras/stateClusterCenters.csv`。
 
 共用模型参数（`--data-dir`、`--gamma`、`--tau-hard`、`--tau-sofa`、`--w-vp`、`--w-iv`）放在子命令前。`--out-dir` 和实验参数放在子命令后。每个自定义 KL 半径各写一次 `--radii`。
 
@@ -80,17 +84,19 @@ uv run python -m experiments --data-dir ./data frontier --out-dir results/fronti
 
 `frontier` 在临床 LP 最优面上求最小饱和 KL 半径，并用该策略生成饱和段。边界证书见输出目录下的 `summary.json` 和 `kl_radii.npz`。若有限 KL 策略无法达到 LP 最优收益，摘要标记 `no_finite_saturation`。若边界证书或扫描点未通过验收，命令会报错并停止。
 
-**快速冒烟检查与仅重绘图表**：
+### 快速复核与重绘
 
-重绘轨迹图使用当前的 32 列轨迹表。旧实验目录中的轨迹可用对应的实验命令重新生成。
+[重构复核](docs/architecture.md#五重构复核)记录了两版的固定配置、数值差异与源码规模。以下短跑可以快速检查实验流程。重绘只读取对应目录中本版本生成的表格与摘要。使用自定义目录时，重绘也要传入相同的 `--out-dir`。
 
 ```bash
 # 临床 / 轨迹 / 稳定性机制基准快速全流程验证
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments clinical --iterations 50 --admm-iterations 100 --repeats 1 --out-dir results/smoke
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
-OPENBLAS_NUM_THREADS=1 uv run python -m experiments stability --iterations 20 --log-every 10 --out-dir results/stability-smoke
+export OPENBLAS_NUM_THREADS=1
+uv run python -m experiments clinical --iterations 50 --admm-iterations 100 --log-every 10 --admm-log-every 10 --repeats 1 --out-dir results/smoke
+uv run python -m experiments clinical --out-dir results/smoke --plot-only
+uv run python -m experiments trajectory --iterations 50 --admm-iterations 100 --log-every 10 --out-dir results/trajectory_benchmark-smoke
+uv run python -m experiments stability --iterations 20 --log-every 10 --out-dir results/stability-smoke
 
-# 基于当前实验生成的 CSV/JSON 重绘图表
+# 从前文完整实验的默认输出目录重绘
 uv run python -m experiments clinical --plot-only
 uv run python -m experiments clinical --evaluation-budget 5001 --plot-only
 uv run python -m experiments pareto --plot-only

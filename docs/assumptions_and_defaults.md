@@ -11,7 +11,7 @@
 3. **人群期望预算 vs 个体轨迹**：两项临床代理预算和轨迹 KL 预算约束按初始状态分布加权的人群期望累计值，不限制每条患者轨迹或每一状态的最大风险/偏离。SOFA 依据聚类状态均值而非个体阈值；剂量暴露不是毒性事件。死亡和存活均终止计数，提前死亡可能降低累计代价，故还需检查病程长度、结局分层和亚群风险。实际累计时长/步数的解释仅在无折扣情形成立。
 4. **原始医生 vs 安全医生口径**：
    - **原始医生（Raw expert）**：按官方发布的全动作转移表评估；官方表对非容许动作以该状态容许动作的平均转移进行填充。仅在请求审计或生成 Pareto 基线时求解全动作医生的访问量。按该访问量加权，其决策有 **12.10%** 的概率质量落在安全动作集之外。
-    - **安全医生（Safe expert, $\pi_0$）**：将医生策略限制在安全动作集 $\mathcal A_{\mathrm{safe}}(s)$ 内后逐状态重新归一化（若安全集上原医生质量为零，则退回容许集中概率最大的动作并赋予概率 1）。所有优化基准与预算比例均以安全医生为参照。这里“安全”仅指官方容许与行为统计支持，不构成临床安全保证。
+   - **安全医生（Safe expert, $\pi_0$）**：将医生策略限制在安全动作集 $\mathcal A_{\mathrm{safe}}(s)$ 内后逐状态重新归一化（若安全集上原医生质量为零，则退回容许集中概率最大的动作并赋予概率 1）。所有优化基准与预算比例均以安全医生为参照。这里“安全”仅指官方容许与行为统计支持，不构成临床安全保证。
 5. **不可达状态回退规则**：由占有测度恢复策略时，若某状态边缘访问量 $\nu(s) = 0$，策略回退至安全医生 $\pi_0(\cdot \mid s)$。
 6. **轨迹 KL 定义域假设**：轨迹 KL 仅在无折扣情形（$\gamma=1$）下定义；EXP 在从 $d_0$ 出发沿正先验边可达的支撑集上建模，零温度时亦不放开该支撑。零 KL 唯一确定轨迹分布及占有测度，而非不可达状态的策略。
 7. **局部概率上限约束语义**：`action_caps` 通过 $\mu(s,a)\le p\sum_b\mu(s,b)$ 约束实际访问状态的条件概率；零访问状态不受该线性不等式限制，回退策略未必满足概率上限。
@@ -49,17 +49,19 @@
 
 > 策略、动作价值与边占有测度均按安全边索引，条目 `i` 对应 `(model.states[i], model.actions[i])`。
 
+轨迹表中 `dual_lambda1`、`dual_lambda2`、`dual_tau` 是将当前乘子投影到非负域后的认证价格。`reward_error` 和 `dual_suboptimality` 分别用策略收益和 `dual_value` 减去同一参考收益。`exp-race` 使用该半径下首个末点通过验收的方法作为参考，无通过者时这两列留空。`reference` 在 `lp.budget_deviations` 中也列出相对 KL 预算的偏差，评估双预算 LP 的可行性时只看前两项。
+
 ---
 
 ## 三、默认参数配置总表
 
 ### 1. 模型与实验预算默认值
 
-模型选项位于子命令之前，输出目录及其余实验选项位于子命令之后。自定义前沿目标用 `--target-a STATE ACTION` 与 `--target-b STATE ACTION`，每个自定义扫描半径用一次 `--radii`。
+模型选项位于子命令之前，输出目录及其余实验选项位于子命令之后。自定义前沿目标用 `--target-a STATE ACTION` 与 `--target-b STATE ACTION`，每个自定义扫描半径用一次 `--radii`。`frontier` 允许零半径并始终补入 0 和 1 nat。`exp-race` 只接受正半径，按输入顺序去重。
 
 | 参数 | CLI 选项 | 默认值 | 说明 |
 |---|---|---|---|
-| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory` 默认 `results/trajectory_benchmark`，`frontier` 默认 `results/kl_frontier`，`stability` 默认 `results/stability` |
+| 数据目录 / 输出目录 | `--data-dir` / `--out-dir` | `data` / `results` | `trajectory`、`frontier`、`stability`、`exp-race` 分别默认写入 `results/` 下的 `trajectory_benchmark/`、`kl_frontier/`、`stability/`、`exp_race/`。等评估模式在指定输出目录下追加 `equal_evaluations/` |
 | 折扣因子 $\gamma$ | `--gamma` | `1.0` | 无折扣吸收模型；轨迹 KL 实验强制要求 `1.0` |
 | 安全动作频率阈值 $\tau_{\text{hard}}$ | `--tau-hard` | `0.01` | 默认保留 2,238 对安全边（与官方全部容许对一致） |
 | 高危 SOFA 阈值 $\tau_{\text{sofa}}$ | `--tau-sofa` | `10.0` | 默认识别 90 个高危瞬态状态 |
@@ -75,6 +77,7 @@
 | `pareto`（`experiments/pareto.py`） | 双预算比例网格 `0.60, 0.70, ..., 1.20`（$7 \times 7 = 49$ 点） |
 | `sensitivity`（`experiments/sensitivity.py`） | 阈值 $\tau_{\text{hard}} \in \{0.01, 0.02, 0.05, 0.10\}$（固定预算与当组 90% 双口径）；权重 $(w_{\mathrm{VP}}, w_{\mathrm{IV}}) \in \{(1, 0), (1, 0.5), (1, 1)\}$ |
 | `frontier`（`experiments/frontier.py`） | 初始 14 半径 `(0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12)` + 肘点两侧加密 `(3, 5)` + 最小饱和半径与其 1.1 倍（默认共 18 点，无有限饱和半径时跳过这两点）；局部限幅默认目标 `(187, 20)` 与 `(648, 1)` |
+| `exp-race`（`experiments/exp_race.py`） | 0.05、0.1、1、3、4、12 nat/病程，每个半径冷启动五种求解器 |
 | `stability`（`experiments/stability.py`） | 6 类方法族（`lp`、`entropy`、`annealed`、`fixed_kl`、`exact_kl`、`exp`）基准与适用步长/温度单因素 `0.5× / 2×` 扫描（共 38 组配置）；退火族在 `0`、`iterations // 2`、`iterations - 1` 三个冻结点计算局部谱（共 52 行） |
 
 ### 3. 求解器默认超参数（库函数默认 vs 基准实验设置）
@@ -98,9 +101,9 @@
 
 临床预算取安全医生代价的 90%，EXP 半径取 1 nat/病程，默认输出目录为 `results/stability`、并行度 `--jobs 1`（`loky` 后端且显式限制子进程 BLAS 单线程）。在可达正先验边集上重算 LP 和 EXP 参考解，以互补性精修后的 EXP 温度作为匹配的固定 KL 系数。基准步长为 $(\eta_\pi,\eta_\lambda,\eta_\tau)=(0.5,0.02,0.02)$，固定熵初温为 $10^{-3}$，退火周期常数 `ANNEAL_STEPS = 500`。对每种方法，将适用的单个步长或初温乘以 0.5 或 2，其余参数固定，共 38 组。精确内层的 `evaluations` 计入每轮 Soft-Bellman 策略评估和最终返回策略评估；离线计算证书和内层误差的开销另计。默认 5,000 步每 50 步记录一次（含第 0 步），尾窗比例 `TAIL_FRACTION = 0.1`（取末次策略最后 10% 的检查点，向上取整）。
 
----
+### 5. EXP 统一精度对照 `exp-race`
 
-`exp-race` 在 0.05、0.1、1、3、4、12 nat/病程分别冷启动五种求解器。两种二阶法最多 200 步，NPG-PD 与 ADMM 分别沿用 `trajectory` 的 5,000 与 20,000 步上限。二阶法每步、NPG-PD 与 ADMM 默认每 50 步及末点独立认证，Clarabel 认证返回的候选点。汇总表分别给出首次通过的检查点与末点，含核心时间、累计时间、三项有符号偏差和独立间隙。仅绘图可用 `exp-race --plot-only` 从已保存的汇总表重绘。
+`exp.solve_dual_second_order` 默认 `method="newton"`，另可选 `"lbfgsb"`。两种方法均从价格 `(0, 0, 0.1)` 起步，默认 `max_iter=200`。NPG-PD 与 ADMM 分别沿用 `trajectory` 的 5,000 与 20,000 步上限。二阶法每步、NPG-PD 与 ADMM 默认每 50 步及末点独立认证，Clarabel 认证返回的候选点。汇总表分别给出首次通过的检查点与末点，含核心时间、累计时间、三项有符号偏差和独立间隙。`accepted` 要求末次策略的 `max_excess` 和 `abs(duality_gap)` 均不超过 `1e-8`。`first_iteration`、`first_core_s` 和 `first_elapsed_s` 记录首次通过的位置和耗时，未通过时留空。重绘用 `exp-race --plot-only`。
 
 ## 四、数值容差与计时口径
 
@@ -109,7 +112,7 @@
 | 原始数据转移概率 / 初始分布 / 医生策略归一化校验 | `1e-9` | `data/tables.py` |
 | 策略动作概率和校验（`evaluate`） | `1e-10` | `core/evaluation.py` |
 | 占有测度有效动作支撑统计阈值 | `OCCUPANCY_THRESHOLD = 1e-9` | `core/evaluation.py` |
-| HiGHS 原始与对偶可行性容差 | `1e-9` | `solvers/lp/exact.py` |
+| HiGHS 双单纯形原始与对偶可行性容差（含相对内部 LP） | `1e-9` | `solvers/lp/exact.py` |
 | Clarabel 绝对间隙、相对间隙与可行性容差（`qdldl`） | `1e-9` | `solvers/exp/cone_exact.py` |
 | Clarabel 最小可行/饱和 KL 半径及有限支撑 LP 容差（`qdldl`） | `1e-10` | `solvers/exp/radii.py` |
 | 相对内部 LP 原对偶见证与 0/1 指示量验收容差 | `FACE_INDICATOR_TOL = 1e-8` | `solvers/exp/radii.py` |

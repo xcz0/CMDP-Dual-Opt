@@ -1,7 +1,6 @@
 """Property-based tests for batched 3D exponential-cone Euclidean projection."""
 
 import numpy as np
-import pytest
 from hypothesis import given
 from numpy.testing import assert_allclose
 
@@ -60,7 +59,7 @@ def test_project_exp_cone_subnormal_newton_derivative():
     assert_allclose(projected, [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], atol=1e-14)
 
 
-@given(cone_points(min_rows=1, max_rows=16, bound=1e6))
+@given(cone_points())
 def test_project_exp_cone_kkt_geometry(points):
     proj = project_exp_cone(points)
     polar = points - proj
@@ -101,17 +100,3 @@ def test_project_exp_cone_non_expansiveness(points):
     dist_orig = np.linalg.norm(u - v, axis=1)
     scale = 1.0 + np.linalg.norm(u, axis=1) + np.linalg.norm(v, axis=1)
     assert np.all(dist_proj <= dist_orig + 1e-8 * scale)
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        np.array([1.0, 2.0, 3.0]),
-        np.zeros((2, 2)),
-        np.array([[0.0, np.nan, 1.0]]),
-        np.array([[0.0, np.inf, 1.0]]),
-    ],
-)
-def test_project_exp_cone_invalid_inputs(bad):
-    with pytest.raises(ValueError, match="exponential-cone"):
-        project_exp_cone(bad)

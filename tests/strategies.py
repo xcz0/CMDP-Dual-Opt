@@ -97,20 +97,18 @@ def exp_cone_violation(x, y, z) -> np.ndarray:
 def absorbing_models(
     draw,
     *,
-    min_states: int = 2,
     max_states: int = 4,
     min_actions: int = 1,
     max_actions: int = 3,
-    require_branching: bool = True,
     allow_zero_prior: bool = False,
     allow_unreachable: bool = False,
     gamma: float | None = 1.0,
 ) -> Model:
     """Generate strictly absorbing tabular CMDPs with optional zero priors/unreachable states."""
-    n = draw(st.integers(min_states, max_states))
+    n = draw(st.integers(2, max_states))
     counts = [draw(st.integers(min_actions, max_actions)) for _ in range(n)]
-    if require_branching and all(c == 1 for c in counts):
-        counts[0] = max(2, min_actions)
+    if max(counts) == 1:
+        counts[0] = 2
 
     states: list[int] = []
     actions: list[int] = []
@@ -185,7 +183,6 @@ def policies_for(
     draw,
     model: Model,
     *,
-    positive_only: bool = False,
     respect_expert_support: bool = False,
 ) -> np.ndarray:
     """Sample a valid normalized policy on model's safe edges."""
@@ -201,7 +198,7 @@ def policies_for(
             [draw(finite_floats(0.05, 1.0)) for _ in range(len(eligible))],
             dtype=float,
         )
-        if not positive_only and len(eligible) >= 2:
+        if len(eligible) >= 2:
             drop = draw(
                 st.lists(st.booleans(), min_size=len(eligible), max_size=len(eligible))
             )
@@ -217,38 +214,29 @@ def policies_for(
 def feasible_lp_instances(
     draw,
     *,
-    min_states: int = 2,
     max_states: int = 4,
     min_slack: float = 0.05,
-    max_slack: float = 0.5,
-    positive_budgets: bool = False,
     allow_unreachable: bool = False,
 ) -> tuple[Model, np.ndarray, np.ndarray]:
     """Construct an absorbing CMDP with a guaranteed feasible witness policy."""
     model = draw(
         absorbing_models(
-            min_states=min_states,
             max_states=max_states,
             allow_unreachable=allow_unreachable,
-            gamma=1.0,
         )
     )
     witness = draw(policies_for(model))
     ev = evaluate(model, witness)
     slack = np.array(
-        [draw(finite_floats(min_slack, max_slack)) for _ in range(2)], dtype=float
+        [draw(finite_floats(min_slack, 0.5)) for _ in range(2)], dtype=float
     )
-    budgets = ev.cost_returns + slack
-    if positive_budgets:
-        budgets = np.maximum(budgets, min_slack)
-    return model, budgets, witness
+    return model, ev.cost_returns + slack, witness
 
 
 @st.composite
 def feasible_exp_instances(
     draw,
     *,
-    min_states: int = 2,
     max_states: int = 4,
     allow_zero_prior: bool = False,
     allow_unreachable: bool = False,
@@ -256,11 +244,9 @@ def feasible_exp_instances(
     """Construct a strictly Slater-feasible trajectory-KL CMDP instance."""
     model = draw(
         absorbing_models(
-            min_states=min_states,
             max_states=max_states,
             allow_zero_prior=allow_zero_prior,
             allow_unreachable=allow_unreachable,
-            gamma=1.0,
         )
     )
     base = draw(policies_for(model, respect_expert_support=True))

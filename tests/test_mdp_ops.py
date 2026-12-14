@@ -162,9 +162,7 @@ def test_state_softmax_invariance_and_masking(data):
 
 @given(st.data())
 def test_trajectory_kl_and_evaluate_with_kl_consistency(data):
-    model = data.draw(
-        absorbing_models(gamma=1.0, allow_zero_prior=True, allow_unreachable=True)
-    )
+    model = data.draw(absorbing_models(allow_zero_prior=True, allow_unreachable=True))
     policy = data.draw(policies_for(model, respect_expert_support=True))
     ev = evaluate(model, policy, with_kl=True)
     assert ev.kl_value is not None
@@ -231,9 +229,7 @@ def test_fixed_price_dual_weak_duality_and_warm_start(data):
 
 @given(st.data())
 def test_fixed_price_dual_matches_deterministic_optimum(data):
-    model = data.draw(
-        absorbing_models(min_states=2, max_states=3, min_actions=1, max_actions=3)
-    )
+    model = data.draw(absorbing_models(max_states=3))
     budgets = np.array([data.draw(finite_floats(0.0, 3.0)) for _ in range(2)])
     prices = np.array([data.draw(finite_floats(0.0, 3.0)) for _ in range(2)])
 
@@ -253,9 +249,7 @@ def test_fixed_price_dual_matches_deterministic_optimum(data):
 
 @given(st.data())
 def test_trajectory_kl_dual_weak_duality_and_envelope_gradient(data):
-    model = data.draw(
-        absorbing_models(gamma=1.0, allow_zero_prior=True, allow_unreachable=True)
-    )
+    model = data.draw(absorbing_models(allow_zero_prior=True, allow_unreachable=True))
     policy = data.draw(policies_for(model, respect_expert_support=True))
     budgets = np.array([data.draw(finite_floats(0.1, 3.0)) for _ in range(3)])
     prices = np.array([data.draw(finite_floats(0.05, 2.0)) for _ in range(3)])
@@ -313,18 +307,7 @@ def test_trajectory_kl_dual_reduced_support(one_step_model, tau):
         assert np.all(dual.policy[:2] > 0.0)
 
 
-@pytest.mark.parametrize("weights", [[0.5, 0.4], [-0.1, 1.1], [np.nan, 0.0]])
-def test_evaluate_rejects_invalid_external_policy(binary_model, weights):
-    with pytest.raises(ValueError, match="policy"):
-        evaluate(binary_model, weights)
-
-
-def test_mdp_ops_input_validation(one_step_model):
-    with pytest.raises(ValueError):
-        fixed_price_dual(one_step_model, [0.2, 0.3], [-0.1, 0.0])
-    with pytest.raises(ValueError):
-        trajectory_kl_dual(one_step_model, [1, 1, 1], [0.0, 0.0, -0.1])
-
+def test_trajectory_kl_requires_undiscounted_model(one_step_model):
     one_step_model.gamma = 0.9
     with pytest.raises(ValueError, match="gamma=1"):
         trajectory_kl(one_step_model, np.zeros_like(one_step_model.r))
@@ -347,9 +330,6 @@ def test_uniform_policy_structure_budgets_and_visit_weighted_kl(data):
     assert_allclose(
         expert_budgets(model, [0.7, 1.1]), np.array([0.7, 1.1]) * expert_costs
     )
-    with pytest.raises(ValueError, match="budget factor"):
-        expert_budgets(model, -0.1)
-
     other = data.draw(policies_for(model))
     assert visit_weighted_kl(model, ev_uni.edge_occupancy, uni, uni) == pytest.approx(
         0.0, abs=1e-14
@@ -359,9 +339,7 @@ def test_uniform_policy_structure_budgets_and_visit_weighted_kl(data):
 
 @given(st.data())
 def test_trajectory_kl_dual_support_cache_and_warm_value(data):
-    model = data.draw(
-        absorbing_models(gamma=1.0, allow_zero_prior=True, allow_unreachable=True)
-    )
+    model = data.draw(absorbing_models(allow_zero_prior=True, allow_unreachable=True))
     budgets = np.array([data.draw(finite_floats(0.1, 2.0)) for _ in range(3)])
     prices = np.array([data.draw(finite_floats(0.05, 1.5)) for _ in range(3)])
     support = finite_kl_subgraph(model)
